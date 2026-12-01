@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte'
-  import { app, call, start, openCalls, btAnswer } from './state.svelte.js'
+  import { app, call, start, openCalls, btAnswer, pairEnd } from './state.svelte.js'
   import Contacts from './Contacts.svelte'
   import { event as peopleEvent, loadLocal } from './people.svelte.js'
   import Chats from './Chats.svelte'
@@ -15,7 +15,7 @@
   const busy = $derived(app.status.call?.state === 'ringing' || app.status.call?.state === 'active')
   const nav = $derived([['chats', 'Chats', 'chat', unread], ['calls', 'Calls', 'phone', 0], ['contacts', 'Contacts', 'people', 0], ['notifs', 'Notifications', 'bell', app.status.notifs.length]])
   const go = (v) => (v === 'calls' ? openCalls() : (app.view = v))
-  const pairing = $derived(app.pairing || app.code || (!app.status.peer && app.view !== 'settings'))
+  const pairing = $derived(app.pairStep || app.code || (!app.status.peer && app.view !== 'settings'))
 
   function keys(e) {
     if (e.key === 'Escape' && app.ask) { app.ask.done(false); return }
@@ -37,9 +37,9 @@
 {#if busy && !(app.view === 'calls' && app.status.call.state === 'active')}<CallBar />{/if}
 <main>
   <nav aria-label="Main">
-    {#each nav as [v, label, icon, n]}<button class:on={app.view === v || (v === 'chats' && app.view === 'new')} aria-current={app.view === v ? 'page' : undefined} onclick={() => go(v)}><span class="ic"><Icon name={icon} size={22} />{#if n}<b>{n > 99 ? '99+' : n}</b>{/if}</span>{label}</button>{/each}
+    {#each nav as [v, label, icon, n]}<button class:on={app.view === v || (v === 'chats' && app.view === 'new')} aria-current={app.view === v ? 'page' : undefined} onclick={() => { if (app.pairStep) pairEnd(); go(v) }}><span class="ic"><Icon name={icon} size={22} />{#if n}<b>{n > 99 ? '99+' : n}</b>{/if}</span>{label}</button>{/each}
     <span class="gap"></span>
-    <button class:on={app.view === 'settings'} onclick={() => (app.view = 'settings')}><span class="ic"><Icon name="gear" size={22} /></span>Settings</button>
+    <button class:on={app.view === 'settings'} onclick={() => { if (app.pairStep) pairEnd(); app.view = 'settings' }}><span class="ic"><Icon name="gear" size={22} /></span>Settings</button>
     <button class="link-state" class:up={app.status.via} title={app.status.peer ?? ''} onclick={() => (app.view = 'settings')}><span class="ic"><Icon name={app.status.via === 'bluetooth' ? 'bt' : 'wifi'} size={20} /></span>{app.status.via ? 'Connected' : app.status.peer ? 'Offline' : 'No phone'}</button>
   </nav>
   {#if pairing}<Pair />

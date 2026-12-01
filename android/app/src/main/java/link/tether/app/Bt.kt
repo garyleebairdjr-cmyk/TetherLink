@@ -49,6 +49,13 @@ object Bt {
         return if (d.bondState == BluetoothDevice.BOND_BONDED) null else "Bluetooth pairing was not completed. Confirm the code on both devices."
     }
 
+    /** Computers this phone is paired with in Bluetooth settings. */
+    fun computers(c: Context): List<BluetoothDevice> {
+        if (!allowed(c)) return emptyList()
+        return adapter(c)?.takeIf { it.isEnabled }?.bondedDevices.orEmpty().filter { it.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.COMPUTER }
+    }
+    fun name(d: BluetoothDevice): String = d.name ?: "Computer"
+
     /** Connects to Tether Link on a bonded computer. */
     fun dial(d: BluetoothDevice, key: DeviceKey, pin: ByteArray?): TlsStream {
         val s = d.createRfcommSocketToServiceRecord(LinkService.BT_UUID)

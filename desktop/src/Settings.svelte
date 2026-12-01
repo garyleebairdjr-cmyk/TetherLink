@@ -1,5 +1,5 @@
 <script>
-  import { app, call, saveConfig, loadSettings, loadNet, pair, confirm, btStart, refresh, loadThreads, copy, say } from './state.svelte.js'
+  import { app, call, saveConfig, loadSettings, loadNet, pair, confirm, refresh, loadThreads, copy, say } from './state.svelte.js'
   import Toggle from './Toggle.svelte'
   import Firewall from './Firewall.svelte'
   let tab = $state('connection'), port = $state('')
@@ -21,7 +21,7 @@
     {#if tab === 'connection'}
       <div class="card"><h2>Phone</h2>
         <p>{#if app.status.peer}<b>{app.status.peer}</b>, {app.status.via ? (app.status.via === 'bluetooth' ? 'connected by Bluetooth' : 'connected by Wi-Fi') : 'not connected'}{:else}No phone is paired.{/if}</p>
-        <div class="acts"><button onclick={pair}>{app.status.peer ? 'Pair a different phone' : 'Pair phone'}</button>{#if app.status.peer}<button class="danger" onclick={forget}>Unpair and delete messages</button>{/if}</div></div>
+        <div class="acts"><button onclick={() => pair()}>{app.status.peer ? 'Pair again or another phone' : 'Pair phone'}</button>{#if app.status.peer}<button class="danger" onclick={forget}>Unpair and delete messages</button>{/if}</div></div>
       <div class="card"><h2>Wi-Fi</h2>
         <Toggle label="Connect over Wi-Fi" note="Fastest. Uses one port on this computer." on={c.wifi} change={(v) => toggleLink('wifi', v)} />
         {#if c.wifi}
@@ -35,8 +35,7 @@
       <div class="card"><h2>Bluetooth</h2>
         <Toggle label="Connect over Bluetooth" note={app.settings.bluetoothSupported ? 'Used when Wi-Fi is not available. Needs no port or firewall change.' : 'Not available on this system yet.'} on={c.bluetooth} disabled={!app.settings.bluetoothSupported} change={(v) => toggleLink('bluetooth', v)} />
         {#if c.bluetooth && app.settings.bluetoothSupported}
-          {#if app.bt}<p>{app.bt.confirmed ? 'Finishing…' : app.bt.asked ? 'Your phone is being asked to pair. Accept on the phone (check its notifications), then compare the code here.' : 'Pairing mode is on for two minutes. On the phone, open Settings, Bluetooth and choose this computer.'}</p><div class="acts"><button onclick={() => call('bt_stop')}>Stop</button></div>
-          {:else}<div class="acts"><button class="primary" onclick={btStart}>Pair by Bluetooth</button></div><p class="dim">{app.status.via ? 'Your phone will ask you to confirm.' : 'Makes this computer visible to nearby phones for two minutes.'}</p>{/if}
+          <div class="acts"><button class="primary" onclick={() => pair('bt')}>Pair by Bluetooth</button></div><p class="dim">Choose your phone from a list, or let the phone find this computer.</p>
         {/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>

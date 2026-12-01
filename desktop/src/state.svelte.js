@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, code: null, ask: null, bt: null, goto: null, now: Date.now(),
+  pairing: null, pairStep: null, code: null, ask: null, bt: null, goto: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -26,7 +26,14 @@ export async function saveConfig(change) {
   await loadSettings()
   return ok
 }
-export async function pair() { app.code = null; app.pairing = (await call('pair_open')) ?? null; loadNet() }
+/** Steps: choose, wifi (code), bt (pick a phone), btcode (code). */
+export async function pair(step = 'choose') {
+  app.code = null; app.pairing = null; app.pairStep = step
+  loadNet()
+  if (step === 'wifi' || step === 'btcode') { app.pairing = (await call('pair_open', { via: step === 'wifi' ? 'wifi' : 'bluetooth' })) ?? null; if (!app.pairing) app.pairStep = 'choose' }
+  if (step === 'bt') btStart()
+}
+export function pairEnd() { app.pairing = null; app.pairStep = null; app.code = null; app.bt = null; call('pair_close') }
 export const fetchCalls = (contacts) => app.status.via && call('calls_get', { contacts })
 export function openCalls(number = '', name = '') {
   app.view = 'calls'
@@ -46,10 +53,11 @@ export async function dial() {
 }
 export const act = (action) => call('call_action', { action })
 export async function btStart() {
+  app.bt = { devices: [], code: null, name: '', connecting: '', error: '', on: true, asked: false }
   const asked = await call('bt_start')
-  if (asked !== undefined) app.bt = { waiting: true, code: app.bt?.code ?? null, name: app.bt?.name ?? '', asked }
+  app.bt = { ...app.bt, on: asked !== undefined && app.bt.on, asked: !!asked }
 }
-export function btAnswer(yes) { call('bt_answer', { yes }); if (yes) app.bt = { ...app.bt, code: null, confirmed: true }; else app.bt = null }
+export function btAnswer(yes) { call('bt_answer', { yes }); app.bt = { ...app.bt, code: null } }
 /** An in-app yes/no question. */
 export const confirm = (text, yes) => new Promise((done) => (app.ask = { text, yes, done: (v) => { app.ask = null; done(v) } }))
 
@@ -80,13 +88,21 @@ export function start(extra) {
     if (e.t === 'status' && app.view === 'calls') refresh().then(() => fetchCalls(false))
     if (e.t === 'net') loadNet()
     if (e.t === 'pair.code') app.code = e
-    if (e.t === 'bt.waiting') app.bt = { waiting: true, code: null, name: '' }
-    if (e.t === 'bt.code') app.bt = { waiting: true, code: e.code, name: e.name }
-    if (e.t === 'bt.paired') { app.bt = null; say('Bluetooth is paired with ' + e.name) }
-    if (e.t === 'bt.result' && !e.ok) { say(e.error); call('bt_stop') }
-    if (e.t === 'bt.ended') { app.bt = null; if (e.error) say('Bluetooth pairing: ' + e.error) }
-    if (e.t === 'pair.ended') { app.code = null; app.pairing = null; say('Pairing was cancelled') }
-    if (e.t === 'paired') { app.code = null; app.pairing = null; refresh(); say('Paired with ' + e.name) }
+    const bt = (v) => (app.bt = { devices: [], code: null, name: '', connecting: '', error: '', ...(app.bt ?? {}), ...v })
+    if (e.t === 'bt.waiting') bt({ on: true })
+    if (e.t === 'bt.devices') bt({ devices: e.devices })
+    if (e.t === 'bt.connecting') bt({ connecting: e.name, error: '' })
+    if (e.t === 'bt.code') bt({ code: e.code, name: e.name })
+    if (e.t === 'bt.failed') bt({ connecting: '', code: null, error: e.error })
+    if (e.t === 'bt.paired' && app.pairStep) {
+      call('bt_stop')
+      // Bluetooth is only the path; the phone still has to prove itself to Tether Link.
+      if (app.pairStep === 'bt') { if (app.status.peer && app.status.via) { pairEnd(); say('Bluetooth is ready with ' + e.name) } else pair('btcode') }
+    }
+    if (e.t === 'bt.result' && !e.ok) bt({ error: e.error })
+    if (e.t === 'bt.ended') bt({ on: false, code: null, connecting: '', error: e.error || app.bt?.error || '' })
+    if (e.t === 'pair.ended') { app.code = null; app.pairing = null; app.pairStep = null; say('Pairing was cancelled') }
+    if (e.t === 'paired') { app.code = null; app.pairing = null; app.pairStep = null; app.bt = null; call('bt_stop'); refresh(); say('Paired with ' + e.name) }
     extra(e)
   })
   return () => { clearInterval(tick); off.then((f) => f()) }

@@ -2,7 +2,7 @@
 use bluer::rfcomm::{Profile, ReqError, Role};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use tetherlink_core::hub::{Hub, BT_UUID};
 use tokio::sync::oneshot;
@@ -57,6 +57,8 @@ async fn listen(hub: &Arc<Hub>) -> bluer::Result<()> {
 pub struct Pairing {
     stop: Mutex<Option<oneshot::Sender<()>>>,
     answer: Mutex<Option<oneshot::Sender<bool>>>,
+    /// A phone the user picked from the list.
+    pick: Mutex<Option<tokio::sync::mpsc::Sender<bluer::Address>>>,
 }
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -65,6 +67,12 @@ impl Pairing {
     pub fn stop(&self) {
         held(&self.stop).take();
         held(&self.answer).take();
+        held(&self.pick).take();
+    }
+    pub fn pick(&self, addr: &str) -> Result<(), String> {
+        let a = addr.parse().map_err(|_| "That device cannot be used".to_string())?;
+        let tx = held(&self.pick).clone().ok_or("Bluetooth pairing is no longer on. Start it again.")?;
+        tx.try_send(a).map_err(|_| "Already connecting".to_string())
     }
     pub fn answer(&self, yes: bool) {
         if let Some(tx) = held(&self.answer).take() {
@@ -73,7 +81,8 @@ impl Pairing {
     }
 }
 
-const WINDOW: Duration = Duration::from_secs(120);
+static GEN: AtomicU64 = AtomicU64::new(0);
+const WINDOW: Duration = Duration::from_secs(180);
 
 /// This computer's Bluetooth address, turning Bluetooth on if needed.
 pub async fn address() -> Result<String, String> {
@@ -87,18 +96,24 @@ pub async fn address() -> Result<String, String> {
 
 /// Accepts Bluetooth pairing for two minutes. Every request needs the user to confirm the code.
 pub fn start(app: AppHandle) {
+    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = oneshot::channel();
     let state = app.state::<Pairing>();
     state.stop();
     *held(&state.stop) = Some(tx);
+    let (ptx, prx) = tokio::sync::mpsc::channel(1);
+    *held(&state.pick) = Some(ptx);
     tauri::async_runtime::spawn(async move {
         let say = |v: Value| { let _ = app.emit("hub", v); };
         let end = tokio::select! {
-            r = window(app.clone()) => r,
+            r = window(app.clone(), prx) => r,
             _ = rx => Ok(()),
             _ = tokio::time::sleep(WINDOW) => Ok(()),
         };
-        held(&app.state::<Pairing>().answer).take();
+        if GEN.load(Ordering::SeqCst) != gen {
+            return; // replaced by a newer pairing mode
+        }
+        app.state::<Pairing>().stop();
         say(json!({"t":"bt.ended","error":end.err().unwrap_or_default()}));
     });
 }
@@ -115,8 +130,10 @@ impl Drop for Restore {
     }
 }
 
-async fn window(app: AppHandle) -> Result<(), String> {
+async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Address>) -> Result<(), String> {
     let e = |x: bluer::Error| x.to_string();
+    // Let an earlier pairing mode finish restoring the adapter first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let session = bluer::Session::new().await.map_err(e)?;
     let a = session.default_adapter().await.map_err(|_| "No Bluetooth adapter was found".to_string())?;
     let _restore = Restore(a.clone(), a.is_discoverable().await.unwrap_or(false), a.is_pairable().await.unwrap_or(false));
@@ -139,9 +156,7 @@ async fn window(app: AppHandle) -> Result<(), String> {
                     for _ in 0..40 {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         if dev.is_paired().await.unwrap_or(false) {
-                            let _ = dev.set_trusted(true).await;
-                            let _ = app.emit("hub", json!({"t":"bt.paired","name":name}));
-                            app.state::<Pairing>().stop();
+                            bonded(&app, &dev).await;
                             return;
                         }
                     }
@@ -157,5 +172,65 @@ async fn window(app: AppHandle) -> Result<(), String> {
     a.set_discoverable_timeout(WINDOW.as_secs() as u32).await.map_err(e)?;
     a.set_discoverable(true).await.map_err(e)?;
     let _ = app.emit("hub", json!({"t":"bt.waiting"}));
-    std::future::pending().await
+    loop {
+        // Look for phones until the user picks one; searching would slow pairing down.
+        let addr = tokio::select! {
+            a = picks.recv() => match a { Some(a) => a, None => return std::future::pending().await },
+            x = search(&app, &a) => { x?; continue }
+        };
+        let dev = a.device(addr).map_err(e)?;
+        let name = label(&dev).await;
+        if !dev.is_paired().await.unwrap_or(false) {
+            let _ = app.emit("hub", json!({"t":"bt.connecting","name":name}));
+            if let Err(x) = dev.pair().await {
+                let why = match x.kind {
+                    bluer::ErrorKind::AuthenticationCanceled | bluer::ErrorKind::AuthenticationRejected | bluer::ErrorKind::AuthenticationFailed => "the code was not confirmed on both devices".to_string(),
+                    bluer::ErrorKind::AuthenticationTimeout => "nobody confirmed the code in time".into(),
+                    bluer::ErrorKind::ConnectionAttemptFailed => "the phone did not answer. Keep its Bluetooth settings page open".into(),
+                    _ => x.message,
+                };
+                let _ = app.emit("hub", json!({"t":"bt.failed","error":format!("{name} was not paired: {why}.")}));
+                continue;
+            }
+        }
+        bonded(&app, &dev).await;
+    }
+}
+
+async fn label(d: &bluer::Device) -> String {
+    d.alias().await.unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect()
+}
+async fn bonded(app: &AppHandle, d: &bluer::Device) {
+    let _ = d.set_trusted(true).await;
+    let _ = app.emit("hub", json!({"t":"bt.paired","name":label(d).await}));
+}
+/// Lists phones: the ones already paired and the ones nearby that can be seen right now.
+async fn search(app: &AppHandle, a: &bluer::Adapter) -> Result<(), String> {
+    let mut found = a.discover_devices().await.map_err(|e| e.to_string())?;
+    let mut shown = Value::Null;
+    loop {
+        let tick = tokio::time::sleep(Duration::from_millis(1200));
+        tokio::pin!(tick);
+        loop {
+            tokio::select! { _ = &mut tick => break, x = found.next() => if x.is_none() { tick.as_mut().await; break } }
+        }
+        let mut list = vec![];
+        for addr in a.device_addresses().await.unwrap_or_default() {
+            let Ok(d) = a.device(addr) else { continue };
+            let class = d.class().await.ok().flatten().unwrap_or(0);
+            let phone = (class >> 8) & 0x1f == 2 || d.icon().await.ok().flatten().as_deref() == Some("phone");
+            let paired = d.is_paired().await.unwrap_or(false);
+            // BlueZ remembers devices for a while; a signal reading means it is here now.
+            let here = d.rssi().await.ok().flatten().is_some();
+            if phone && (paired || here) {
+                list.push(json!({"addr":addr.to_string(),"name":label(&d).await,"paired":paired}));
+            }
+        }
+        list.sort_by_key(|d| (d["paired"] != true, d["name"].as_str().unwrap_or("").to_lowercase()));
+        let now = Value::from(list);
+        if now != shown {
+            let _ = app.emit("hub", json!({"t":"bt.devices","devices":now}));
+            shown = now;
+        }
+    }
 }

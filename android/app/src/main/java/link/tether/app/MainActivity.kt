@@ -140,11 +140,31 @@ private fun Screen(a: MainActivity) {
 
             if (!paired) Panel {
                 Text("Pair with your computer", style = MaterialTheme.typography.titleMedium)
-                Text("1. Join the Wi-Fi network your computer is on.\n2. On the computer, open Tether Link and choose Show pairing code.\n3. Scan it here.")
+                Text("On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.")
                 Button({ scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the code on your computer")) },
                     Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text("Scan code") }
                 HorizontalDivider()
-                Text("No camera?", style = MaterialTheme.typography.titleSmall)
+                Text("By Bluetooth", style = MaterialTheme.typography.titleSmall)
+                val found = Bt.computers(a)
+                if (found.isEmpty()) Text(if (!Bt.allowed(a)) "Allow Nearby devices below first." else "No computer is paired by Bluetooth yet. On the computer, choose Bluetooth in Tether Link. Keep this phone's Bluetooth settings open meanwhile.",
+                    style = MaterialTheme.typography.bodySmall)
+                found.forEach { d ->
+                    OutlinedButton({
+                        pairing("Connecting by Bluetooth. The computer must be showing its code.") {
+                            val key = Keys.device()
+                            Bt.dial(d, key, null).use { tls ->
+                                prefs.pair(Pairing.byCode(tls, key, LinkService.deviceName(a)) { n, code ->
+                                    val f = CompletableFuture<Boolean>()
+                                    a.runOnUiThread { ask = Triple(n, code, f) }
+                                    f.get()
+                                }, emptyList())
+                            }
+                        }
+                    }, Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text(Bt.name(d)) }
+                }
+                TextButton({ a.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) { Text("Open Bluetooth settings") }
+                HorizontalDivider()
+                Text("By address", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(manual, { manual = it }, Modifier.fillMaxWidth(), label = { Text("Address shown on the computer") }, singleLine = true)
                 OutlinedButton({
                     pairing("Pairing…") {
