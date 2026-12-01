@@ -47,6 +47,7 @@ class LinkService : Service() {
         prefs = Prefs(this)
         backend = Backend(this)
         backend.watchSpeaker(true)
+        LinkService.running = this
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel("link", "Connection", NotificationManager.IMPORTANCE_LOW))
         foreground("Looking for your computer")
@@ -72,6 +73,7 @@ class LinkService : Service() {
         contentResolver.unregisterContentObserver(observer)
         unregisterReceiver(callReceiver)
         backend.watchSpeaker(false)
+        if (LinkService.running === this) LinkService.running = null
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
         nsd?.let { try { getSystemService(NsdManager::class.java).stopServiceDiscovery(it) } catch (_: Exception) {} }
         state = "Stopped"
@@ -244,6 +246,7 @@ class LinkService : Service() {
     companion object {
         val BT_UUID: UUID = UUID.fromString("6b1f6f2e-7c0d-4f5e-9d0a-546574684c6b")
         @Volatile var session: Active? = null
+        @Volatile var running: LinkService? = null
         @Volatile var state = "Stopped"
         private var repo: Messages? = null
         @Synchronized fun messages(c: Context) = repo ?: Messages(c.applicationContext).also { repo = it }
@@ -326,13 +329,19 @@ class Backend(private val c: LinkService) : PhoneBackend {
     }
 
     @Suppress("DEPRECATION")
-    fun speaker(): Boolean =
+    fun speaker(): Boolean = CallService.live?.speaker() ?:
         if (Build.VERSION.SDK_INT >= 31) audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         else audio.isSpeakerphoneOn
 
     /** Android may give the Phone app priority, so this reports success only if the speaker really changed. */
     @Suppress("DEPRECATION")
     private fun setSpeaker(on: Boolean): String? {
+        CallService.live?.takeIf { it.speaker() != null }?.let { s ->
+            c.mainExecutor.execute { s.setSpeaker(on) }
+            val ok = became(on)
+            c.speakerChanged()
+            return if (ok) null else "The phone did not switch the speaker. Use the phone's own button."
+        }
         fun use(type: Int) {
             if (Build.VERSION.SDK_INT >= 31) audio.availableCommunicationDevices.find { it.type == type }?.let(audio::setCommunicationDevice)
         }
@@ -346,7 +355,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
         val ok = became(on)
         if (!ok) releaseSpeaker() // Leave no request behind that could take effect later.
         c.speakerChanged()
-        return if (ok) null else "Android did not let Tether Link switch the speaker. Use the phone's own button."
+        return if (ok) null else "Speaker control needs a one-time setup on this phone (\"Manage ongoing calls\"). Until then, use the phone's own button."
     }
     private fun became(on: Boolean): Boolean {
         repeat(10) { if (speaker() == on) return true; Thread.sleep(100) }

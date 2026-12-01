@@ -35,6 +35,13 @@ Open Tether Link and tap **Allow** on each row. If Android says a setting is res
 App info → ⋮ → **Allow restricted settings**, then try again. On Samsung also check
 Settings → Battery → Background usage limits → **Never sleeping apps**.
 
+For **speaker on/off** during calls, Android has no settings screen. Once, over USB:
+
+    adb shell appops set link.tether.app MANAGE_ONGOING_CALLS allow
+
+This lets Tether Link see and control calls in progress; it uses that only for the speaker.
+Undo with `default` in place of `allow`. Uninstalling also removes it.
+
 ## 4. Pair
 On the computer choose **Pair phone**; on the phone **Scan code**. Both must be on the same
 Wi-Fi. Without a camera, type the address shown under the code and compare six digits.
