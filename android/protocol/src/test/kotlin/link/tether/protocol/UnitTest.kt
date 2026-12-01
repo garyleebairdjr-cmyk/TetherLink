@@ -5,6 +5,12 @@ import java.io.*
 import kotlin.test.*
 
 class UnitTest {
+    @Test fun dialingIsLimitedToPlainNumbers() {
+        assertEquals("+15550100123", Dial.clean(" +1 (555) 010-0123 "))
+        for (bad in listOf("", "*21*5550100#", "#31#555", "5550100,1", "5550100;1", "mom", "1", "1+2", "++12", "1234567890123456", "٥٥٥٠١٠٠")) assertNull(Dial.clean(bad), bad)
+        assertTrue(Dial.emergency("911")); assertFalse(Dial.emergency("9115550100"))
+    }
+
     @Test fun unreachableReasons() {
         val refused = java.net.ConnectException("failed to connect: ECONNREFUSED (Connection refused)")
         val slow = java.net.SocketTimeoutException("timeout")

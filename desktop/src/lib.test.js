@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -23,4 +23,20 @@ test('speaker button', () => {
   assert.equal(speakerButton({ state: 'active', speaker: true }).action, 'speaker.off')
   assert.equal(speakerButton({ state: 'ringing', speaker: false }), null)
   assert.equal(speakerButton({ state: 'active' }), null)
+})
+
+test('only plain numbers can be dialed', () => {
+  assert.equal(dialable(' +1 (555) 010-0123 '), '+15550100123')
+  for (const bad of ['', '*21*5550100#', '#31#5', '5550100,1', 'mom', '1', '1+2', '1234567890123456']) assert.equal(dialable(bad), null, bad)
+})
+test('people are found by name or by digits', () => {
+  const rows = [{ name: 'Ana', number: '+1 555-0100' }, { name: '', number: '5550199' }]
+  assert.deepEqual(findPeople(rows, 'an'), [rows[0]])
+  assert.deepEqual(findPeople(rows, '555-01'), rows)
+  assert.deepEqual(findPeople(rows, 'zed'), [])
+  assert.deepEqual(findPeople(rows, ' '), rows)
+})
+test('call descriptions', () => {
+  assert.equal(callKind({ type: 'missed', duration: 0 }), 'Missed')
+  assert.equal(callKind({ type: 'outgoing', duration: 125 }), 'Outgoing · 2 min')
 })

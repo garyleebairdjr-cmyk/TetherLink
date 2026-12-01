@@ -58,6 +58,7 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 7 | Group RCS chat with no notification | Cannot send, and says why |
 | 8 | WhatsApp message | Under Notifications; Reply works |
 | 9 | Call the phone | Banner with caller; try Silence, Decline, Answer on phone; during the call, **Turn speaker on** and **off** |
+| 9b | **Calls**: pick a recent call or contact, or use the dial pad, then **Call** | The phone places the call; the call bar appears |
 | 10 | Turn the phone's Wi-Fi off and on | Reconnects without duplicate messages |
 | 11 | Pair by Bluetooth in both systems' settings, then turn Wi-Fi off | "Connected by Bluetooth" within about two minutes |
 | 12 | Settings → Unpair | Messages are gone from the computer |

@@ -65,7 +65,10 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
 | `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active) |
 | `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off` |
-| `call.result` | P | `action`, `ok`, `error` |
+| `calls.get` | D | `contacts` (also send contacts) |
+| `calls` | P | `calls` (up to 100, newest first), `contacts` if asked, `error`. Not stored by the computer |
+| `call.dial` | D | `cid` (a repeat is ignored), `number`. No `*`/`#` codes or emergency numbers |
+| `call.result` | P | `action` (or `dial`), `ok`, `error` |
 | `unpair` | both | |
 
 **At most once:** the phone records a `cid` durably *before* sending and never sends the

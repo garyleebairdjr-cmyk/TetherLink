@@ -319,6 +319,22 @@ class Backend(private val c: LinkService) : PhoneBackend {
         }
     } catch (e: SecurityException) { "Not allowed. Check Tether Link's permissions on the phone." }
 
+    override fun recentCalls() = m.recentCalls()
+    override fun contacts() = m.contactList()
+
+    @SuppressLint("MissingPermission")
+    override fun dial(number: String): String? {
+        if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED)
+            return "Allow Calls in Tether Link on the phone to place calls."
+        val tm = c.getSystemService(TelecomManager::class.java)
+        if (c.call().str("state") != "idle" || tm.isInCall) return "The phone is already in a call."
+        val tel = c.getSystemService(TelephonyManager::class.java)
+        // Asks the phone too, since emergency numbers differ by country and carrier.
+        if (try { tel.isEmergencyNumber(number) } catch (_: Exception) { false }) return "Dial emergency numbers on the phone itself."
+        tm.placeCall(Uri.fromParts("tel", number, null), null)
+        return null
+    }
+
     // ---- speakerphone ----
     private val speakerListener by lazy { AudioManager.OnCommunicationDeviceChangedListener { c.speakerChanged() } }
 

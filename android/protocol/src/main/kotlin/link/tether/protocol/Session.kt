@@ -22,6 +22,11 @@ interface PhoneBackend {
     fun notifDismiss(key: String)
     /** Null on success, otherwise a message for the user. */
     fun callAction(action: String): String?
+    /** Recent calls, newest first. Throws SecurityException without permission. */
+    fun recentCalls(): JsonArray
+    fun contacts(): JsonArray
+    /** Starts a call to a number accepted by [Dial.clean]. Null on success. */
+    fun dial(number: String): String?
     /** Notifications, routes and call state to announce on connect. */
     fun current(): List<JsonObject>
 }
@@ -136,6 +141,32 @@ class Session(
             "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
             "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
             "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            "calls.get" -> {
+                val calls = try { backend.recentCalls() } catch (e: SecurityException) { null }
+                val people = if (m["contacts"] == JsonPrimitive(true)) try { backend.contacts() } catch (e: SecurityException) { null } else JsonArray(emptyList())
+                send(buildJsonObject {
+                    put("t", "calls"); put("calls", calls ?: JsonArray(emptyList()))
+                    if (m["contacts"] == JsonPrimitive(true)) put("contacts", people ?: JsonArray(emptyList()))
+                    put("error", when {
+                        calls == null -> "Allow Calls in Tether Link on the phone to see recent calls."
+                        people == null -> "Allow Texts and contacts in Tether Link on the phone to see contacts."
+                        else -> ""
+                    })
+                })
+            }
+            // A repeated id is ignored, so one click can never place two calls.
+            "call.dial" -> if (ledger.claim(m.str("cid"))) {
+                val n = Dial.clean(m.str("number"))
+                val err = try {
+                    when {
+                        n == null -> "That is not a number Tether Link can call."
+                        Dial.emergency(n) -> "Dial emergency numbers on the phone itself."
+                        else -> backend.dial(n)
+                    }
+                } catch (e: Exception) { "The phone could not place the call." }
+                ledger.finish(m.str("cid"), if (err == null) "handed" else "failed", err ?: "")
+                send(buildJsonObject { put("t", "call.result"); put("action", "dial"); put("ok", err == null); put("error", err ?: "") })
+            }
             "call.action" -> {
                 val a = m.str("action")
                 val err = backend.callAction(a)

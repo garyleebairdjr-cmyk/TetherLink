@@ -35,3 +35,24 @@ export function speakerButton(call) {
   if (call?.state !== 'active' || typeof call.speaker !== 'boolean') return null
   return call.speaker ? { action: 'speaker.off', label: 'Turn speaker off' } : { action: 'speaker.on', label: 'Turn speaker on' }
 }
+
+/** The number to dial, or null. Codes with * or # are not allowed; the phone checks again. */
+export function dialable(text) {
+  const s = (text ?? '').replace(/[\s\-().]/g, '')
+  return /^\+?\d{2,15}$/.test(s) ? s : null
+}
+
+/** Entries whose name contains the text, or whose number contains its digits. */
+export function findPeople(rows, text) {
+  const q = text.trim().toLowerCase()
+  if (!q) return rows
+  const digits = /^[\d\s\-+().]+$/.test(q) ? q.replace(/\D/g, '') : ''
+  return rows.filter((r) => r.name.toLowerCase().includes(q) || (digits && r.number.replace(/\D/g, '').includes(digits)))
+}
+
+const KINDS = { incoming: 'Incoming', outgoing: 'Outgoing', missed: 'Missed', declined: 'Declined', blocked: 'Blocked', voicemail: 'Voicemail', other: 'Call' }
+export function callKind(c) {
+  const s = c.duration
+  const len = s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`
+  return (KINDS[c.type] ?? 'Call') + (s > 0 ? ' · ' + len : '')
+}

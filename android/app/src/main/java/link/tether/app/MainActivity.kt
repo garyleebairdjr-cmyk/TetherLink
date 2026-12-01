@@ -47,7 +47,8 @@ class MainActivity : ComponentActivity() {
 
 private val TEXTS = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS,
     Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)
-private val CALLS = arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS)
+private val CALLS = arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS,
+    Manifest.permission.CALL_PHONE)
 private val OTHER = buildList {
     if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
     if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -105,7 +106,7 @@ private fun Screen(a: MainActivity) {
 
             Heading("Permissions")
             Step("Texts and contacts", "Read and send texts, show names", has(TEXTS)) { perms.launch(TEXTS) }
-            Step("Calls", "Show callers, answer and decline", has(CALLS)) { perms.launch(CALLS) }
+            Step("Calls", "Show callers and recent calls, answer, decline and place calls", has(CALLS)) { perms.launch(CALLS) }
             Step("Bluetooth and notifications", "Fallback connection, status", has(OTHER)) { perms.launch(OTHER) }
             val listener = Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
                 .contains(ComponentName(a, NotifService::class.java).flattenToString())

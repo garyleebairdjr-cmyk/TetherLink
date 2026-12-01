@@ -77,6 +77,16 @@ fn notif_dismiss(h: H, key: String) -> Res<()> {
 fn call_action(h: H, action: String) -> Res<()> {
     need(h.request(json!({"t":"call.action","action":action})))
 }
+/// Asks the phone for recent calls, and contacts if wanted; they are shown but never stored.
+#[tauri::command]
+fn calls_get(h: H, contacts: bool) -> Res<()> {
+    need(h.request(json!({"t":"calls.get","contacts":contacts})))
+}
+#[tauri::command]
+fn dial(h: H, number: String) -> Res<()> {
+    let cid = pairing::b64(&pairing::random32()[..16]);
+    need(h.request(json!({"t":"call.dial","cid":cid,"number":number})))
+}
 /// A picture as a data URL, or null after asking the phone for it.
 #[tauri::command]
 fn part(h: H, id: i64, mime: String) -> Res<Option<String>> {
@@ -172,7 +182,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, part, save_part,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url
         ])
         .setup(|app| {

@@ -79,6 +79,10 @@ class InteropTest {
         override fun notifReply(key: String, text: String) = "handed" to ""
         override fun notifDismiss(key: String) {}
         override fun callAction(action: String): String? = null
+        val dialed = CopyOnWriteArrayList<String>()
+        override fun recentCalls() = buildJsonArray { addJsonObject { put("id", 1); put("number", "+15550100"); put("name", "Mom"); put("type", "missed") } }
+        override fun contacts() = buildJsonArray { addJsonObject { put("name", "Ana"); put("number", "+15550101"); put("label", "Mobile") } }
+        override fun dial(number: String): String? { dialed += number; return null }
         override fun current() = listOf(buildJsonObject { put("t", "call"); put("state", "ringing"); put("number", "+1555"); put("name", "Mom") })
     }
     private val disk = ConcurrentHashMap<String, String>()
@@ -128,6 +132,22 @@ class InteropTest {
         cmd("call speaker.on"); assertTrue("\"ok\":true" in wait("call.result"))
         cmd("call speaker.off"); wait("refused")
         assertEquals(listOf("speaker.on", "speaker.off"), seen.toList())
+    }
+    @Test fun recentCallsContactsAndDialing() {
+        val p = pair(); val f = Fake()
+        session(p, f); wait("\"t\":\"threads\"")
+        cmd("calls true"); wait("\"t\":\"calls\"").let { assertTrue("missed" in it && "Ana" in it, it) }
+        cmd("dial a 555-0100"); assertTrue("\"ok\":true" in wait("call.result"))
+        cmd("dial a 555-0100") // the same click again: ignored
+        cmd("dial b *21*5550100#"); assertTrue("\"ok\":false" in wait("call.result"))
+        cmd("dial c 911"); assertTrue("emergency" in wait("call.result"))
+        assertEquals(listOf("5550100"), f.dialed.toList())
+    }
+    @Test fun callsWithoutPermissionSayWhy() {
+        val p = pair()
+        session(p, object : PhoneBackend by Fake() { override fun recentCalls(): JsonArray = throw SecurityException() })
+        wait("\"t\":\"threads\"")
+        cmd("calls true"); wait("\"t\":\"calls\"").let { assertTrue("Allow Calls" in it && "Ana" in it, it) }
     }
     @Test fun reconnectResumes() {
         val p = pair(); val f = Fake()

@@ -15,6 +15,8 @@
   to ordinary apps, so it was removed.
 - **Calls.** Audio stays on the phone. Speaker on/off needs the special access "Manage
   ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline use deprecated Android APIs.
+- **Placing calls.** Emergency numbers and `*`/`#` codes are refused. No keypad tones during a
+  call. With two SIMs the phone may ask which to use.
 - **Local cache** is not encrypted on disk; it is readable only by your user account.
 - **Code pairing** trusts you to compare the digits. QR pairing does not need that.
 - **GNOME** has no inline reply, and tray clicks open a menu.

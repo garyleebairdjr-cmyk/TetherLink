@@ -3,6 +3,7 @@ package link.tether.app
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telephony.PhoneNumberUtils
@@ -214,6 +215,54 @@ class Messages(private val c: Context) {
         val book = contacts ?: synchronized(this) { contacts ?: readContacts().also { contacts = it } }
         return book[key(address)]?.ifEmpty { null }
     }
+    fun recentCalls(): JsonArray {
+        val u = CallLog.Calls.CONTENT_URI.buildUpon().appendQueryParameter(CallLog.Calls.LIMIT_PARAM_KEY, "100").build()
+        val cols = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DATE,
+            CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.NUMBER_PRESENTATION)
+        return buildJsonArray {
+            c.contentResolver.query(u, cols, null, null, "${CallLog.Calls.DATE} DESC")?.use { q ->
+                var n = 0
+                while (q.moveToNext() && n++ < 100) addJsonObject {
+                    val num = if (q.getInt(6) == CallLog.Calls.PRESENTATION_ALLOWED) q.getString(1).orEmpty() else ""
+                    put("id", q.getLong(0)); put("number", num)
+                    put("name", (nameOf(num) ?: q.getString(2).orEmpty()).take(100))
+                    put("date", q.getLong(3)); put("duration", q.getLong(4))
+                    put("type", when (q.getInt(5)) {
+                        CallLog.Calls.INCOMING_TYPE, CallLog.Calls.ANSWERED_EXTERNALLY_TYPE -> "incoming"
+                        CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+                        CallLog.Calls.MISSED_TYPE -> "missed"
+                        CallLog.Calls.REJECTED_TYPE -> "declined"
+                        CallLog.Calls.BLOCKED_TYPE -> "blocked"
+                        CallLog.Calls.VOICEMAIL_TYPE -> "voicemail"
+                        else -> "other"
+                    })
+                }
+            }
+        }
+    }
+
+    /** Every contact with a phone number, by name. */
+    fun contactList(): JsonArray {
+        val k = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        val cols = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.LABEL)
+        val seen = HashSet<Pair<String, String>>()
+        return buildJsonArray {
+            c.contentResolver.query(k, cols, null, null, "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE LOCALIZED")?.use { q ->
+                while (q.moveToNext() && seen.size < 5000) {
+                    val name = q.getString(0).orEmpty().take(100)
+                    val num = q.getString(1).orEmpty().take(40)
+                    // The same number is often stored once per account.
+                    if (num.isEmpty() || !seen.add(name to key(num))) continue
+                    addJsonObject {
+                        put("name", name); put("number", num)
+                        put("label", ContactsContract.CommonDataKinds.Phone.getTypeLabel(c.resources, q.getInt(2), q.getString(3)).toString().take(40))
+                    }
+                }
+            }
+        }
+    }
+
     fun forgetNames() { contacts = null }
 
     @Volatile private var contacts: Map<String, String>? = null

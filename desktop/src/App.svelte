@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { onMount, tick } from 'svelte'
-  import { linkify, sendModes, when, speakerButton } from './lib.js'
+  import { linkify, sendModes, when, speakerButton, dialable, findPeople, callKind } from './lib.js'
 
   let status = $state({ peer: null, via: null, routes: [], notifs: [], call: {} })
   let threads = $state([])
@@ -21,12 +21,23 @@
   let images = $state({})
   let replies = $state({})
   let newTo = $state('')
-  let list, box, find
+  let recent = $state([])
+  let people = $state([])
+  let callsNote = $state('')
+  let callsLoaded = $state(false)
+  let callTab = $state('recent')
+  let callFind = $state('')
+  let number = $state('')
+  let pickedName = $state('')
+  let dialing = $state(false)
+  let list, box, find, dialBox
 
   const shown = $derived(threads.filter((t) => (t.title + t.snippet).toLowerCase().includes(search.toLowerCase())))
   const modes = $derived(view === 'new' ? [{ mode: 'sms', label: 'Send as SMS', note: 'Carrier rates may apply.' }] : sendModes(current, status.routes))
   const mode = $derived(modes.find((m) => m.mode === chosen) ?? modes[0])
   const speaker = $derived(speakerButton(status.call))
+  const callRows = $derived(findPeople(callTab === 'recent' ? recent : people, callFind))
+  const canDial = $derived(dialable(number) && status.via && !dialing && (status.call?.state ?? 'idle') === 'idle')
   const ringing = $derived(status.call?.state === 'ringing' || status.call?.state === 'active')
 
   const call = (c, a) => invoke(c, a).catch((e) => say(String(e)))
@@ -79,6 +90,17 @@
     const text = (replies[n.key] ?? '').trim()
     if (text && (await call('notif_reply', { key: n.key, text })) !== undefined) replies[n.key] = ''
   }
+  function openCalls() { view = 'calls'; if (status.via) call('calls_get', { contacts: true }) }
+  function pick(r) { number = r.number; pickedName = r.name; dialBox?.focus() }
+  function press(d) { number += d; pickedName = ''; dialBox?.focus() }
+  let dialTimer
+  async function dial() {
+    const n = dialable(number)
+    if (!n || !canDial) return
+    dialing = true
+    clearTimeout(dialTimer); dialTimer = setTimeout(() => (dialing = false), 8000)
+    if ((await call('dial', { number: n })) === undefined) dialing = false
+  }
   async function pair() { code = null; pairing = await call('pair_open') }
   async function forget() {
     if (confirm('Unpair this phone and delete all its messages from this computer?')) { await call('forget'); current = null; threads = []; refresh() }
@@ -87,6 +109,7 @@
   function keys(e) {
     if (e.ctrlKey && e.key === 'k') { e.preventDefault(); find?.focus(); find?.select() }
     else if (e.ctrlKey && e.key === 'n') { e.preventDefault(); view = 'new'; current = null }
+    else if (e.ctrlKey && e.key === 'd') { e.preventDefault(); openCalls() }
     else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault()
       const i = shown.findIndex((t) => t.id === current?.id) + (e.key === 'ArrowDown' ? 1 : -1)
@@ -103,7 +126,14 @@
       if (e.t === 'page' && e.thread === current?.id) { atEnd = e.end; loadMsgs() }
       if (e.t === 'part') { if (e.error) images[e.part] = null; else for (const m of msgs) for (const p of m.parts) if (p.id === e.part) loadPart(p) }
       if (e.t === 'send.result' && e.state === 'failed') say('Not sent: ' + e.error)
-      if (e.t === 'call.result' && !e.ok) say(e.error)
+      if (e.t === 'call.result') {
+        if (e.action === 'dial') { dialing = false; if (e.ok) say('Calling on your phone') }
+        if (!e.ok) say(e.error)
+      }
+      if (e.t === 'calls') { recent = e.calls; if (e.contacts) people = e.contacts; callsNote = e.error; callsLoaded = true }
+      // The call log is written shortly after a call ends.
+      if (e.t === 'call' && e.state === 'idle' && view === 'calls') setTimeout(() => status.via && call('calls_get', { contacts: false }), 2000)
+      if (e.t === 'status' && view === 'calls') refresh().then(() => status.via && call('calls_get', { contacts: true }))
       if (e.t === 'pair.code') code = e
       if (e.t === 'pair.ended') { code = null; pairing = null; say('Pairing was cancelled') }
       if (e.t === 'paired') { code = null; pairing = null; refresh(); say('Paired with ' + e.name) }
@@ -138,6 +168,7 @@
     </header>
     <nav>
       <button class:on={view === 'chats'} onclick={() => (view = 'chats')}>Chats</button>
+      <button class:on={view === 'calls'} onclick={openCalls}>Calls</button>
       <button class:on={view === 'notifs'} onclick={() => (view = 'notifs')}>Notifications{status.notifs.length ? ` (${status.notifs.length})` : ''}</button>
       <button class:on={view === 'settings'} onclick={() => (view = 'settings')}>Settings</button>
     </nav>
@@ -178,7 +209,36 @@
         <p class="dim">Messages are kept on this computer in a file only your user account can read. The file is not encrypted on disk.</p>
         <p><button onclick={pair}>Pair a different phone</button> <button onclick={forget}>Unpair and delete messages</button></p>
         <h3>Keyboard</h3>
-        <p class="dim">Ctrl+K search · Ctrl+N new SMS · Alt+↑/↓ previous or next chat · Enter send · Shift+Enter new line · Esc back</p>
+        <p class="dim">Ctrl+K search · Ctrl+N new SMS · Ctrl+D calls · Alt+↑/↓ previous or next chat · Enter send · Shift+Enter new line · Esc back</p>
+      </div>
+    {:else if view === 'calls'}
+      <div class="calls">
+        <div class="people">
+          <div class="tabs">
+            <button class:on={callTab === 'recent'} aria-pressed={callTab === 'recent'} onclick={() => (callTab = 'recent')}>Recent</button>
+            <button class:on={callTab === 'contacts'} aria-pressed={callTab === 'contacts'} onclick={() => (callTab = 'contacts')}>Contacts</button>
+          </div>
+          <input bind:value={callFind} placeholder="Search name or number" aria-label="Search calls and contacts" />
+          {#if callsNote}<p class="warn">{callsNote}</p>{/if}
+          <div class="scroll rows">
+            {#each callRows as r, i (callTab + i)}
+              <button class="person" class:on={r.number && r.number === number} disabled={!dialable(r.number)} onclick={() => pick(r)}>
+                <span class="row"><span class="title">{r.name || r.number || 'Private number'}</span>{#if r.date}<span class="dim">{when(r.date)}</span>{/if}</span>
+                <span class="row"><span class="snip" class:warn={r.type === 'missed'}>{r.type ? callKind(r) : r.label}</span><span class="dim">{r.name ? r.number : ''}</span></span>
+              </button>
+            {:else}<p class="dim">{!status.via ? 'Phone is not connected.' : !callsLoaded ? 'Loading from your phone…' : callFind ? 'No matches.' : callsNote ? '' : callTab === 'recent' ? 'No recent calls.' : 'No contacts with a phone number.'}</p>{/each}
+          </div>
+        </div>
+        <form class="pad2" onsubmit={(e) => { e.preventDefault(); dial() }}>
+          <input class="num" bind:this={dialBox} bind:value={number} oninput={() => (pickedName = '')} placeholder="Number" inputmode="tel" aria-label="Number to call" />
+          <div class="dim picked">{pickedName}</div>
+          <div class="keys">
+            {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '0'] as d}<button type="button" onclick={() => press(d)}>{d}</button>{/each}
+            <button type="button" aria-label="Delete last digit" onclick={() => { number = number.slice(0, -1); pickedName = '' }}>⌫</button>
+          </div>
+          <button class="primary" disabled={!canDial}>{dialing ? 'Calling…' : 'Call'}</button>
+          <p class="dim">The call is made by your phone, and you talk on the phone.</p>
+        </form>
       </div>
     {:else if view === 'notifs'}
       <div class="pad scroll">
@@ -250,8 +310,8 @@
   main { display: grid; grid-template-columns: 300px 1fr; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
   aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
   header { padding: 14px 16px 6px; display: flex; flex-direction: column; }
-  nav { display: flex; gap: 4px; padding: 4px 12px; }
-  nav button { border: 0; padding: 4px 8px; color: var(--dim); }
+  nav { display: flex; gap: 2px; padding: 4px 12px; }
+  nav button { border: 0; padding: 4px 6px; color: var(--dim); }
   nav button.on { color: var(--ink); box-shadow: inset 0 -2px var(--accent); border-radius: 0; }
   .find { padding: 8px 12px; }
   .threads { overflow-y: auto; flex: 1; }
@@ -285,6 +345,18 @@
   .code { font-size: 44px; letter-spacing: 4px; font-variant-numeric: tabular-nums; margin: 8px 0 20px; }
   .pad { padding: 20px 28px; max-width: 720px; } .scroll { overflow-y: auto; }
   article { border-bottom: 1px solid var(--line); padding: 12px 0; display: grid; gap: 4px; }
+  .calls { display: grid; grid-template-columns: minmax(0, 1fr) 260px; flex: 1; min-height: 0; }
+  .people { display: flex; flex-direction: column; gap: 10px; padding: 16px 20px 0; min-height: 0; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button { border: 0; background: none; color: var(--dim); } .tabs button.on { color: var(--ink); box-shadow: inset 0 -2px var(--accent); border-radius: 0; }
+  .rows { flex: 1; min-height: 0; margin: 0 -8px; }
+  .person { display: block; width: 100%; border: 0; border-radius: 6px; background: none; text-align: left; padding: 8px; }
+  .person.on { background: var(--mine); }
+  .warn { color: var(--warn); }
+  .pad2 { border-left: 1px solid var(--line); background: var(--panel); padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .num { font-size: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+  .picked { min-height: 20px; text-align: center; overflow-wrap: anywhere; }
+  .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .keys button { font-size: 20px; padding: 10px 0; }
   .call { display: flex; gap: 12px; align-items: center; padding: 10px 20px; background: var(--accent); color: var(--on-accent); }
   .call button { color: var(--ink); background: var(--panel); border-color: transparent; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 8px; }
