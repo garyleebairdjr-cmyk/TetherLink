@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -f /var/lib/tether-link/open-ports ]; then
+  while read -r p; do /usr/lib/tether-link/firewall close "$p" >/dev/null 2>&1 || true; done < /var/lib/tether-link/open-ports
+fi

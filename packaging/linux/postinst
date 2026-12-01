@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+FW=/usr/lib/tether-link/firewall
+CONF=/etc/tether-link/config.json
+case "$1" in configure|reconfigure)
+  db_get tether-link/connection; mode=$RET
+  db_get tether-link/port; port=$RET
+  wifi=true; bt=true
+  case $mode in "Wi-Fi only") bt=false ;; "Bluetooth only") wifi=false ;; esac
+  old=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$CONF" 2>/dev/null || true)
+  mkdir -p /etc/tether-link
+  printf '{"port": %s, "wifi": %s, "bluetooth": %s}\n' "$port" "$wifi" "$bt" > "$CONF.new"
+  chmod 644 "$CONF.new"; mv "$CONF.new" "$CONF"
+  if [ -n "$old" ] && { [ "$old" != "$port" ] || [ $wifi = false ]; }; then "$FW" close "$old" >/dev/null 2>&1 || true; fi
+  if [ $wifi = true ]; then
+    need=no
+    case $("$FW" detect) in
+      ufw|firewalld)
+        db_get tether-link/firewall
+        if [ "$RET" = true ]; then "$FW" open "$port" >/dev/null 2>&1 || need=yes; else need=yes; fi ;;
+      other) need=yes ;;
+    esac
+    if [ $need = yes ]; then
+      db_subst tether-link/admin port "$port"
+      db_input high tether-link/admin || true
+      db_go || true
+    fi
+  fi ;;
+esac
+db_stop
+exit 0

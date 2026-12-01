@@ -8,8 +8,10 @@ use tetherlink_core::hub::{now_ms, Hub};
 static CALL_ID: AtomicU32 = AtomicU32::new(0);
 
 pub fn event(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
+    let cfg = app.state::<crate::Settings>().cfg.borrow().clone();
+    let hide = |s: String, instead: &str| if cfg.hide_content { instead.to_string() } else { s };
     match v["t"].as_str().unwrap_or("") {
-        "incoming" => {
+        "incoming" if cfg.notify_messages => {
             if app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false) {
                 return;
             }
@@ -23,14 +25,15 @@ pub fn event(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
                 None => sender.into(),
             };
             let body = m["body"].as_str().filter(|b| !b.is_empty()).unwrap_or("Attachment");
-            toast(app, head, body.into(), json!({"t":"open","thread":thread}));
+            toast(app, head, hide(body.into(), "New message"), json!({"t":"open","thread":thread}));
         }
         // Texts already matched to a chat are announced by "incoming".
-        "notif.posted" if v["thread"].is_null() && now_ms() - v["time"].as_i64().unwrap_or(0) < 60_000 => {
+        "notif.posted" if cfg.notify_apps && v["thread"].is_null() && now_ms() - v["time"].as_i64().unwrap_or(0) < 60_000 => {
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            toast(app, format!("{}: {}", s("app"), s("title")), s("text"), json!({"t":"open","thread":-1}));
+            toast(app, if cfg.hide_content { s("app") } else { format!("{}: {}", s("app"), s("title")) }, hide(s("text"), "New notification"), json!({"t":"open","thread":-1}));
         }
-        "call" => call(app, hub, v),
+        // An old ringing notification must still be cleared when calls are turned off.
+        "call" if cfg.notify_calls || v["state"] != "ringing" => call(app, hub, v),
         _ => {}
     }
 }

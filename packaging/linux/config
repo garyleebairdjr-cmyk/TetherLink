@@ -1,0 +1,29 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+db_version 2.0
+fw=none
+if [ -r /etc/ufw/ufw.conf ] && grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf; then fw=ufw
+elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then fw=firewalld; fi
+db_input high tether-link/connection || true
+db_go || true
+db_get tether-link/connection
+[ "$RET" != "Bluetooth only" ] || exit 0
+while :; do
+  db_input high tether-link/port || true
+  db_go || true
+  db_get tether-link/port
+  case $RET in ''|0*|*[!0-9]*) ok=no ;; *) if [ ${#RET} -le 5 ] && [ "$RET" -ge 1024 ] && [ "$RET" -le 65535 ]; then ok=yes; else ok=no; fi ;; esac
+  [ $ok = no ] || break
+  db_reset tether-link/port
+  db_fset tether-link/port seen false
+  db_input critical tether-link/bad-port || { db_go || true; break; }
+  db_go || true
+done
+db_get tether-link/port; port=$RET
+if [ $fw != none ]; then
+  db_subst tether-link/firewall port "$port"
+  db_subst tether-link/firewall firewall "$fw"
+  db_input high tether-link/firewall || true
+  db_go || true
+fi

@@ -1,0 +1,42 @@
+Template: tether-link/connection
+Type: select
+Choices: Wi-Fi and Bluetooth, Wi-Fi only, Bluetooth only
+Default: Wi-Fi and Bluetooth
+Description: How should this computer connect to your phone?
+ Wi-Fi is faster and needs one network port on this computer. Bluetooth has a
+ shorter range and needs no port and no firewall change.
+ .
+ Each user can change this later in the app under Settings, Connection.
+
+Template: tether-link/port
+Type: string
+Default: 47110
+Description: Network port for the Wi-Fi connection:
+ Your phone connects to this port on your local network. Keep the suggested
+ port unless another program uses it or your administrator asks for a different
+ one. It must be between 1024 and 65535.
+
+Template: tether-link/bad-port
+Type: error
+Description: That is not a usable port
+ Enter a number between 1024 and 65535.
+
+Template: tether-link/firewall
+Type: boolean
+Default: true
+Description: Open TCP port ${port} in the firewall (${firewall})?
+ The firewall on this computer is on and will block your phone unless the port
+ is open. It will be opened for private local networks only, not the internet,
+ and closed again when Tether Link is removed.
+
+Template: tether-link/admin
+Type: note
+Description: This computer's firewall may need a change
+ Tether Link cannot change this firewall itself. If your phone cannot connect
+ over Wi-Fi, ask your computer administrator to make this change:
+ .
+ Allow incoming TCP connections to port ${port} from the local network (program
+ /usr/bin/tetherlink). Optionally allow UDP port 5353 (mDNS), which lets the
+ phone find this computer when its address changes.
+ .
+ Bluetooth works without any change.

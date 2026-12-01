@@ -113,7 +113,7 @@ class LinkService : Service() {
             callState = buildJsonObject {
                 put("t", "call"); put("state", s); put("number", num)
                 put("name", if (num.isEmpty()) "" else messages(c).nameOf(num) ?: "")
-                if (s == "active") put("speaker", backend.speaker())
+                if (s == "active") backend.liveFields().forEach { (k, v) -> put(k, v) }
             }
             val now = callState
             post { now }
@@ -121,11 +121,11 @@ class LinkService : Service() {
     }
     fun call() = callState
 
-    /** Tells the computer when the speaker is switched from anywhere, including the phone itself. */
-    fun speakerChanged() = handler.post {
-        val on = backend.speaker()
-        if (callState.str("state") != "active" || callState["speaker"] == JsonPrimitive(on)) return@post
-        val now = JsonObject(callState + ("speaker" to JsonPrimitive(on)))
+    /** Tells the computer about speaker, mute, hold and so on, wherever they were changed. */
+    fun callChanged() = handler.post {
+        if (callState.str("state") != "active") return@post
+        val now = JsonObject(callState - "ctl" + backend.liveFields())
+        if (now == callState) return@post
         callState = now
         post { now }
     }
@@ -191,6 +191,9 @@ class LinkService : Service() {
             Thread.sleep(300)
         }
     }
+
+    /** The computer is about to use other addresses, for example after a port change. */
+    fun moved(addresses: List<Pair<String, Int>>) { prefs.addresses = addresses + prefs.addresses }
 
     private val failures = ArrayList<Throwable>()
 
@@ -315,7 +318,11 @@ class Backend(private val c: LinkService) : PhoneBackend {
             }
             "speaker.on", "speaker.off" ->
                 if (c.call().str("state") != "active") "There is no call in progress" else setSpeaker(action == "speaker.on")
-            else -> "Unknown action"
+            "mic.off", "mic.on" -> inCall { s -> s.setMuted(action == "mic.off"); { s.controls()?.get("muted") == JsonPrimitive(action == "mic.off") } }
+            "hold.on", "hold.off" -> inCall { s -> s.setHold(action == "hold.on"); { s.controls()?.str("phase") == if (action == "hold.on") "held" else "active" } }
+            else -> if (action.startsWith("tone.") && action.length == 6 && action[5] in "0123456789*#")
+                inCall { s -> s.tone(action[5]); { true } }
+            else "Unknown action"
         }
     } catch (e: SecurityException) { "Not allowed. Check Tether Link's permissions on the phone." }
 
@@ -335,8 +342,26 @@ class Backend(private val c: LinkService) : PhoneBackend {
         return null
     }
 
+    override fun moved(addresses: List<Pair<String, Int>>) = c.moved(addresses)
+
+    /** Runs [f] on the main thread, then waits for the check it returns. */
+    private fun inCall(f: (CallService) -> (() -> Boolean)): String? {
+        if (c.call().str("state") != "active") return "There is no call in progress"
+        val s = CallService.live ?: return NEEDS_SETUP
+        val check = java.util.concurrent.CompletableFuture<() -> Boolean>()
+        c.mainExecutor.execute { try { check.complete(f(s)) } catch (e: Exception) { check.completeExceptionally(e) } }
+        val done = try { check.get(3, TimeUnit.SECONDS) } catch (_: Exception) { return "The phone did not do that." }
+        repeat(20) { if (done()) { c.callChanged(); return null }; Thread.sleep(100) }
+        c.callChanged()
+        return "The phone did not do that."
+    }
+    fun liveFields(): Map<String, JsonElement> = buildMap {
+        put("speaker", JsonPrimitive(speaker()))
+        CallService.live?.controls()?.let { put("ctl", it) }
+    }
+
     // ---- speakerphone ----
-    private val speakerListener by lazy { AudioManager.OnCommunicationDeviceChangedListener { c.speakerChanged() } }
+    private val speakerListener by lazy { AudioManager.OnCommunicationDeviceChangedListener { c.callChanged() } }
 
     fun watchSpeaker(on: Boolean) {
         if (Build.VERSION.SDK_INT < 31) return
@@ -355,7 +380,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
         CallService.live?.takeIf { it.speaker() != null }?.let { s ->
             c.mainExecutor.execute { s.setSpeaker(on) }
             val ok = became(on)
-            c.speakerChanged()
+            c.callChanged()
             return if (ok) null else "The phone did not switch the speaker. Use the phone's own button."
         }
         fun use(type: Int) {
@@ -370,8 +395,8 @@ class Backend(private val c: LinkService) : PhoneBackend {
         }
         val ok = became(on)
         if (!ok) releaseSpeaker() // Leave no request behind that could take effect later.
-        c.speakerChanged()
-        return if (ok) null else "Speaker control needs a one-time setup on this phone (\"Manage ongoing calls\"). Until then, use the phone's own button."
+        c.callChanged()
+        return if (ok) null else NEEDS_SETUP
     }
     private fun became(on: Boolean): Boolean {
         repeat(10) { if (speaker() == on) return true; Thread.sleep(100) }
@@ -391,6 +416,9 @@ class Backend(private val c: LinkService) : PhoneBackend {
     override fun current(): List<JsonObject> =
         NotifService.shown.values.mapNotNull { it.json } + NotifService.routesJson() + c.call()
 }
+
+private const val NEEDS_SETUP =
+    "In-call controls need a one-time setup on this phone (\"Manage ongoing calls\"). Until then, use the phone's own buttons."
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {

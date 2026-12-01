@@ -413,6 +413,11 @@ impl Hub {
         }
         Ok(cid)
     }
+    /// Ends the current connection if it uses this kind of link.
+    pub fn disconnect(&self, via: &str) {
+        lock(&self.conn).take_if(|c| c.via == via);
+        self.emit(json!({"t":"status"}));
+    }
     /// Removes the pairing and all cached data from this computer.
     pub fn forget(&self) -> Result<()> {
         lock(&self.conn).take();

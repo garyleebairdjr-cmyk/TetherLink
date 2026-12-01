@@ -1,15 +1,15 @@
 //! Wi-Fi listener and mDNS announcement.
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use std::{net::IpAddr, sync::Arc};
-use tetherlink_core::{hub::{Hub, DEFAULT_PORT}, pairing};
+use tetherlink_core::{hub::Hub, pairing};
 use tokio::net::TcpListener;
 
-/// Uses the default port, or any free one if it is taken.
-pub async fn bind() -> std::io::Result<TcpListener> {
-    match TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).await {
-        Ok(l) => Ok(l),
-        Err(_) => TcpListener::bind(("0.0.0.0", 0)).await,
-    }
+pub async fn bind(port: u16) -> Result<TcpListener, String> {
+    TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AddrInUse => format!("Port {port} is used by another program. Choose a different port."),
+        std::io::ErrorKind::PermissionDenied => format!("This system does not allow Tether Link to use port {port}. Choose a different port."),
+        _ => format!("Could not listen on port {port}: {e}"),
+    })
 }
 
 pub fn addresses(port: u16) -> Vec<String> {

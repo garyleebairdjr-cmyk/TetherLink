@@ -25,6 +25,8 @@ interface PhoneBackend {
     /** Recent calls, newest first. Throws SecurityException without permission. */
     fun recentCalls(): JsonArray
     fun contacts(): JsonArray
+    /** The computer will be reachable at these addresses from now on. */
+    fun moved(addresses: List<Pair<String, Int>>) {}
     /** Starts a call to a number accepted by [Dial.clean]. Null on success. */
     fun dial(number: String): String?
     /** Notifications, routes and call state to announce on connect. */
@@ -141,6 +143,10 @@ class Session(
             "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
             "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
             "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            "addrs" -> m.strings("addrs").take(8).mapNotNull { a ->
+                val host = a.substringBeforeLast(':', "")
+                a.substringAfterLast(':').toIntOrNull()?.takeIf { host.isNotEmpty() && it in 1..65535 }?.let { host to it }
+            }.takeIf { it.isNotEmpty() }?.let(backend::moved)
             "calls.get" -> {
                 val calls = try { backend.recentCalls() } catch (e: SecurityException) { null }
                 val people = if (m["contacts"] == JsonPrimitive(true)) try { backend.contacts() } catch (e: SecurityException) { null } else JsonArray(emptyList())

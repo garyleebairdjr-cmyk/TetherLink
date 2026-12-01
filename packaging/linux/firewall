@@ -1,0 +1,47 @@
+#!/bin/sh
+# Opens or closes Tether Link's TCP port for private networks only. Runs as root, from the
+# installer or (with the user's password) from the app. Exit 3: no firewall it can manage.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+STATE=/var/lib/tether-link/open-ports
+NETS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+usage() { echo "usage: firewall open|close PORT | detect" >&2; exit 2; }
+detect() {
+  if [ -r /etc/ufw/ufw.conf ] && grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf; then echo ufw
+  elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then echo firewalld
+  elif [ "$(id -u)" = 0 ] && command -v nft >/dev/null 2>&1 && nft list ruleset 2>/dev/null | grep -q 'hook input.*policy drop'; then echo other
+  else echo none; fi
+}
+[ $# -ge 1 ] || usage
+if [ "$1" = detect ]; then detect; exit 0; fi
+[ $# -eq 2 ] || usage
+port=$2
+case $port in ''|0*|*[!0-9]*) usage ;; esac
+[ ${#port} -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || usage
+[ "$(id -u)" = 0 ] || { echo "must run as root" >&2; exit 4; }
+fw=$(detect)
+each() { # each add|delete
+  for n in $NETS; do
+    case $fw in
+      ufw) if [ "$1" = add ]; then ufw allow proto tcp from "$n" to any port "$port" comment 'Tether Link' >/dev/null
+           else ufw delete allow proto tcp from "$n" to any port "$port" >/dev/null 2>&1 || true; fi ;;
+      firewalld)
+        r="rule family=\"ipv4\" source address=\"$n\" port port=\"$port\" protocol=\"tcp\" accept"
+        if [ "$1" = add ]; then firewall-cmd --quiet --permanent --add-rich-rule="$r"; firewall-cmd --quiet --add-rich-rule="$r"
+        else firewall-cmd --quiet --permanent --remove-rich-rule="$r" || true; firewall-cmd --quiet --remove-rich-rule="$r" || true; fi ;;
+    esac
+  done
+}
+forget() { if [ -f "$STATE" ]; then grep -vx "$port" "$STATE" > "$STATE.new" || true; mv "$STATE.new" "$STATE"; fi; }
+case $1 in
+  open)
+    case $fw in none|other) exit 3 ;; esac
+    each add
+    mkdir -p "${STATE%/*}"; forget; echo "$port" >> "$STATE"; chmod 644 "$STATE" ;;
+  close)
+    # Only ports this script opened.
+    grep -qx "$port" "$STATE" 2>/dev/null || exit 0
+    case $fw in ufw|firewalld) each delete ;; esac
+    forget ;;
+  *) usage ;;
+esac

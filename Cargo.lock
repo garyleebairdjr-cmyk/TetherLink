@@ -4299,6 +4299,7 @@ dependencies = [
  "notify-rust",
  "open",
  "qrcode",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

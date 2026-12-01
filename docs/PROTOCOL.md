@@ -63,8 +63,9 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `routes` | P | `threads`: [{`thread`, `live`}] that can be answered through Google Messages |
 | `notif.posted` / `notif.removed` | P | `key`, `pkg`, `app`, `title`, `text`, `time`, `reply`, `thread` |
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
-| `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active) |
-| `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off` |
+| `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`} when the phone allows in-call control |
+| `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off`/`mic.on`/`mic.off`/`hold.on`/`hold.off`/`tone.` + one of `0-9*#` |
+| `addrs` | D | `addrs`: where the computer will listen from now on |
 | `calls.get` | D | `contacts` (also send contacts) |
 | `calls` | P | `calls` (up to 100, newest first), `contacts` if asked, `error`. Not stored by the computer |
 | `call.dial` | D | `cid` (a repeat is ignored), `number`. No `*`/`#` codes or emergency numbers |

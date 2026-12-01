@@ -143,6 +143,13 @@ class InteropTest {
         cmd("dial c 911"); assertTrue("emergency" in wait("call.result"))
         assertEquals(listOf("5550100"), f.dialed.toList())
     }
+    @Test fun phoneLearnsNewAddresses() {
+        val p = pair(); val got = LinkedBlockingQueue<List<Pair<String, Int>>>()
+        session(p, object : PhoneBackend by Fake() { override fun moved(addresses: List<Pair<String, Int>>) { got += addresses } })
+        wait("\"t\":\"threads\"")
+        cmd("addrs 10.0.0.2:50000"); assertEquals(listOf("10.0.0.2" to 50000), got.poll(10, TimeUnit.SECONDS))
+        cmd("addrs junk"); assertNull(got.poll(1, TimeUnit.SECONDS))
+    }
     @Test fun callsWithoutPermissionSayWhy() {
         val p = pair()
         session(p, object : PhoneBackend by Fake() { override fun recentCalls(): JsonArray = throw SecurityException() })

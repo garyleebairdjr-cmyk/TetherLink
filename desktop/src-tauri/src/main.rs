@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
 mod bluetooth;
+mod config;
+mod firewall;
 mod lan;
+mod net;
 mod notify;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::{atomic::{AtomicU16, Ordering}, Arc}};
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU16, Ordering}, Arc}};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -17,7 +20,16 @@ use tetherlink_core::{hub::{now_ms, Hub}, pairing};
 
 type H<'a> = State<'a, Arc<Hub>>;
 type Res<T> = Result<T, String>;
-static PORT: AtomicU16 = AtomicU16::new(0);
+/// The port in use, or 0 when not listening on Wi-Fi.
+pub static PORT: AtomicU16 = AtomicU16::new(0);
+static UPDATED: AtomicBool = AtomicBool::new(false);
+
+pub struct Settings {
+    dir: PathBuf,
+    pub cfg: tokio::sync::watch::Sender<config::Config>,
+    pub net_error: std::sync::Mutex<String>,
+}
+type S<'a> = State<'a, Settings>;
 
 fn e(x: impl std::fmt::Display) -> String {
     x.to_string()
@@ -28,7 +40,66 @@ fn need(ok: bool) -> Res<()> {
 
 #[tauri::command]
 fn status(h: H) -> Value {
-    h.status()
+    let mut v = h.status();
+    v["updated"] = json!(UPDATED.load(Ordering::SeqCst));
+    v
+}
+#[tauri::command]
+fn settings_get(app: AppHandle, s: S) -> Value {
+    json!({"config": *s.cfg.borrow(), "autostart": config::autostart::enabled(), "autostartSupported": config::autostart::supported(),
+           "version": app.package_info().version.to_string(), "os": std::env::consts::OS, "bluetoothSupported": cfg!(target_os = "linux")})
+}
+#[tauri::command]
+fn settings_set(s: S, h: H, config: config::Config) -> Res<()> {
+    config.check()?;
+    let old = s.cfg.borrow().clone();
+    if config.wifi && (config.port != old.port || !old.wifi) {
+        // Refuse a port that is taken before giving up the one that works.
+        std::net::TcpListener::bind(("0.0.0.0", config.port)).map_err(|_| format!("Port {} is used by another program", config.port))?;
+    }
+    config.save(&s.dir).map_err(e)?;
+    if config.wifi && config.port != old.port {
+        h.request(json!({"t":"addrs","addrs":lan::addresses(config.port)}));
+    }
+    s.cfg.send_replace(config);
+    Ok(())
+}
+#[tauri::command]
+fn autostart_set(on: bool) -> Res<()> {
+    config::autostart::set(on)
+}
+/// Connection details. Runs system tools, so it stays off the main thread.
+#[tauri::command(async)]
+fn net_info(s: S) -> Value {
+    let c = s.cfg.borrow().clone();
+    let port = PORT.load(Ordering::SeqCst);
+    json!({"listening": port != 0, "port": c.port, "error": *s.net_error.lock().unwrap_or_else(|x| x.into_inner()),
+           "addrs": if port == 0 { vec![] } else { lan::addresses(port) }, "wifiName": firewall::wifi_name(),
+           "firewall": c.wifi.then(|| firewall::report(c.port))})
+}
+#[tauri::command(async)]
+fn firewall_fix(s: S) -> Res<()> {
+    let port = s.cfg.borrow().port;
+    firewall::fix(port)
+}
+#[tauri::command]
+fn restart(app: AppHandle) {
+    app.restart()
+}
+/// Notices when the installer has replaced this program, since a running copy stays old.
+async fn watch_update(app: AppHandle) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let stamp = || std::fs::metadata(&exe).and_then(|m| m.modified()).ok();
+    let first = stamp();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        let now = stamp();
+        if now.is_some() && now != first {
+            UPDATED.store(true, Ordering::SeqCst);
+            let _ = app.emit("hub", json!({"t":"status"}));
+            return;
+        }
+    }
 }
 #[tauri::command]
 fn threads(h: H) -> Res<Value> {
@@ -133,6 +204,9 @@ fn free_path(dir: PathBuf, name: &str) -> PathBuf {
 }
 #[tauri::command]
 fn pair_open(h: H) -> Res<Value> {
+    if PORT.load(Ordering::SeqCst) == 0 {
+        return Err("Pairing needs Wi-Fi. Turn it on under Settings, Connection; you can switch to Bluetooth afterwards.".into());
+    }
     let addrs = lan::addresses(PORT.load(Ordering::SeqCst));
     let text = h.open_pairing(&addrs);
     let svg = qrcode::QrCode::new(text.as_bytes()).map_err(e)?.render::<qrcode::render::svg::Color>().min_dimensions(280, 280).build();
@@ -183,7 +257,8 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, part, save_part,
-            pair_open, pair_close, pair_answer, forget, open_url
+            pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
+            firewall_fix, restart
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
@@ -196,19 +271,25 @@ fn main() {
             let hub = Hub::new(&dir, &gethostname::gethostname().to_string_lossy())?;
             app.manage(hub.clone());
 
-            let hidden = std::env::args().any(|a| a == "--hidden");
+            let (cfg, cfg_rx) = tokio::sync::watch::channel(config::Config::load(&config::Config::layers(&dir)));
+            let hidden = std::env::args().any(|a| a == "--hidden") || cfg.borrow().start_hidden;
+            app.manage(Settings { dir: dir.clone(), cfg, net_error: Default::default() });
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Tether Link")
                 .inner_size(1000.0, 680.0)
                 .min_inner_size(640.0, 420.0)
                 .visible(!hidden)
                 .build()?;
-            // Closing the window keeps running in the tray.
+            // Closing the window keeps running in the tray, unless the user chose otherwise.
             let w2 = win.clone();
             win.on_window_event(move |ev| {
                 if let WindowEvent::CloseRequested { api, .. } = ev {
-                    api.prevent_close();
-                    let _ = w2.hide();
+                    if w2.state::<Settings>().cfg.borrow().close_to_tray {
+                        api.prevent_close();
+                        let _ = w2.hide();
+                    } else {
+                        w2.app_handle().exit(0);
+                    }
                 }
             });
 
@@ -224,20 +305,8 @@ fn main() {
                 })
                 .build(app)?;
 
-            let h2 = hub.clone();
-            tauri::async_runtime::spawn(async move {
-                match lan::bind().await {
-                    Ok(l) => {
-                        let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
-                        PORT.store(port, Ordering::SeqCst);
-                        let _mdns = lan::announce(port);
-                        lan::run(h2, l).await;
-                    }
-                    Err(x) => eprintln!("cannot listen: {x}"),
-                }
-            });
-            #[cfg(target_os = "linux")]
-            tauri::async_runtime::spawn(bluetooth::run(hub.clone()));
+            tauri::async_runtime::spawn(net::run(app.handle().clone(), hub.clone(), cfg_rx));
+            tauri::async_runtime::spawn(watch_update(app.handle().clone()));
 
             let handle = app.handle().clone();
             let mut events = hub.events();
