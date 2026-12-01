@@ -5,13 +5,13 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.telephony.PhoneNumberUtils
 import kotlinx.serialization.json.*
 import link.tether.protocol.Routes
 import java.util.concurrent.ConcurrentHashMap
 
 /** Reads Android's message database, including RCS chats that Google Messages copies there. */
 class Messages(private val c: Context) {
-    private val names = ConcurrentHashMap<String, String>()
     private val groupMembers = ConcurrentHashMap<Long, Pair<Long, List<String>>>()
 
     private fun <T> query(uri: Uri, cols: Array<String>, sel: String? = null, order: String? = null, each: (Cursor) -> T): List<T> =
@@ -185,15 +185,21 @@ class Messages(private val c: Context) {
     /** The people who wrote recently in a group RCS thread; cached until it changes. */
     private fun members(thread: Long, date: Long): List<String> {
         groupMembers[thread]?.let { if (it.first == date) return it.second }
-        val ids = query(MMS, arrayOf("_id"), "thread_id=$thread AND msg_box=1", "date DESC LIMIT 40") { it.getLong(0) }
+        val ids = query(MMS, arrayOf("_id"), "thread_id=$thread AND msg_box=1", "date DESC LIMIT 12") { it.getLong(0) }
         val m = ids.map(::sender).filter { it.isNotEmpty() }.distinct()
         groupMembers[thread] = date to m
         return m
     }
 
-    fun addresses(thread: Long): List<String> = threads().map { it.jsonObject }
-        .firstOrNull { it["id"]!!.jsonPrimitive.long == thread }
-        ?.get("addresses")?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+    /** Real recipients of one conversation; empty for group RCS, which SMS cannot reach. */
+    fun addresses(thread: Long): List<String> {
+        val ids = query(Uri.parse("content://mms-sms/conversations?simple=true"), arrayOf("recipient_ids"), "_id=$thread") { it.getString(0) ?: "" }
+            .firstOrNull()?.split(' ')?.mapNotNull { it.toLongOrNull() } ?: return emptyList()
+        val canon = query(Uri.parse("content://mms-sms/canonical-addresses"), arrayOf("_id", "address")) { it.getLong(0) to (it.getString(1) ?: "") }.toMap()
+        // All or nothing: a partly resolved group must not be sent to.
+        val a = ids.map { canon[it] ?: return emptyList() }
+        return if (a.all(::isPhone)) a else emptyList()
+    }
 
     /** The newest incoming messages, for matching notifications to conversations. */
     fun recentIncoming(): List<Routes.Incoming> {
@@ -202,16 +208,34 @@ class Messages(private val c: Context) {
             .filter { !it.out }.map { Routes.Incoming(it.thread, it.body, it.date, it.sender) }
     }
 
+    /** Contact name for a number. All contacts are read once: one lookup per number took seconds. */
     fun nameOf(address: String): String? {
         if (!isPhone(address)) return null
-        val n = names.getOrPut(address) {
-            val u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address))
-            try { query(u, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME)) { it.getString(0) ?: "" }.firstOrNull() ?: "" }
-            catch (e: SecurityException) { "" }
-        }
-        return n.ifEmpty { null }
+        val book = contacts ?: synchronized(this) { contacts ?: readContacts().also { contacts = it } }
+        return book[key(address)]?.ifEmpty { null }
     }
-    fun forgetNames() = names.clear()
+    fun forgetNames() { contacts = null }
+
+    @Volatile private var contacts: Map<String, String>? = null
+    private val country by lazy {
+        (c.getSystemService(android.telephony.TelephonyManager::class.java)?.simCountryIso?.ifEmpty { null } ?: java.util.Locale.getDefault().country).uppercase()
+    }
+    private val keys = ConcurrentHashMap<String, String>()
+    private fun key(a: String) = keys.getOrPut(a) { PhoneNumberUtils.formatNumberToE164(a, country) ?: a.filter { it.isDigit() } }
+
+    private fun readContacts(): Map<String, String> {
+        val out = HashMap<String, String>()
+        val p = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        try {
+            query(p, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)) {
+                val n = it.getString(2) ?: return@query
+                val k = it.getString(1) ?: it.getString(0)?.let(::key) ?: return@query
+                // Two contacts sharing a number: show the number, since names also decide routing.
+                out.merge(k, n) { x, y -> if (x == y) x else "" }
+            }
+        } catch (e: SecurityException) { return emptyMap() }
+        return out
+    }
 
     companion object {
         val SMS: Uri = Telephony.Sms.CONTENT_URI
