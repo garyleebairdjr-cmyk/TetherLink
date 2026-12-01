@@ -15,19 +15,14 @@
   to ordinary apps, so it was removed.
 - **Calls.** Audio stays on the phone. Speaker on/off needs the special access "Manage
   ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline use deprecated Android APIs.
-- **Placing calls.** Emergency numbers and `*`/`#` codes are refused. No keypad tones during a
-  call. With two SIMs the phone may ask which to use.
+- **Placing calls.** Emergency numbers and `*`/`#` codes are refused. With two SIMs the phone may ask which to use.
 - **Local cache** is not encrypted on disk; it is readable only by your user account.
 - **Code pairing** trusts you to compare the digits. QR pairing does not need that.
 - **GNOME** has no inline reply, and tray clicks open a menu.
-- **Windows and macOS** are untested. Bluetooth is Linux-only.
-
-# To do
-- **Show the Wi-Fi name when pairing (desktop).** On the pairing screen, show the Wi-Fi network
-  this computer is on, if available, and tell the user to make sure the phone is connected to
-  the same one. With no name available (wired, Wi-Fi off, unreadable), fall back to a plain
-  "same network" message. Found in first real pairing attempt: the phone and computer were on
-  different networks, and nothing on screen said so.
+- **Windows and macOS** are untested, including firewall detection there, and have no installer
+  yet. Bluetooth and start at login are Linux-only.
+- **Firewall on Linux.** Only ufw and firewalld are recognized. Rules made by hand cannot be read
+  without administrator rights, so the app may say a port is closed when it is open.
 
 # Later (v2)
 - **Call audio** by Bluetooth hands-free. Linux: needs a newer PipeWire than Ubuntu 24.04 has.

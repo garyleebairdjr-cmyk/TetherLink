@@ -15,14 +15,14 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.1.0_amd64.deb
+    sudo apt install ./dist/tether-link_0.2.0_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
-If a firewall is on (`sudo ufw status`), allow your own network, for example:
-
-    sudo ufw allow from 192.168.0.0/16 to any port 47110 proto tcp
-    sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp
+The installer asks how to connect and which port to use, and offers to open the port if ufw or
+firewalld is on. Ask again with `sudo dpkg-reconfigure tether-link`. Later changes are under
+Settings → Connection, which also writes a request for an administrator if the app cannot
+change the firewall itself. Bluetooth needs no port.
 
 Phone (USB debugging on):
 
@@ -43,7 +43,7 @@ This lets Tether Link see and control calls in progress; it uses that only for t
 Undo with `default` in place of `allow`. Uninstalling also removes it.
 
 ## 4. Pair
-On the computer choose **Pair phone**; on the phone **Scan code**. Both must be on the same
+On the computer choose **Show pairing code**; on the phone **Scan code**. Both must be on the same
 Wi-Fi. Without a camera, type the address shown under the code and compare six digits.
 
 ## 5. Check
@@ -59,6 +59,8 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 8 | WhatsApp message | Under Notifications; Reply works |
 | 9 | Call the phone | Banner with caller; try Silence, Decline, Answer on phone; during the call, **Turn speaker on** and **off** |
 | 9b | **Calls**: pick a recent call or contact, or use the dial pad, then **Call** | The phone places the call; the call bar appears |
+| 9c | During a call: Mute, Keypad, Speaker, Hold | Each works and the panel follows the phone |
+| 9d | Settings → Connection: change the port while connected | The phone reconnects on the new port |
 | 10 | Turn the phone's Wi-Fi off and on | Reconnects without duplicate messages |
 | 11 | Pair by Bluetooth in both systems' settings, then turn Wi-Fi off | "Connected by Bluetooth" within about two minutes |
 | 12 | Settings → Unpair | Messages are gone from the computer |
