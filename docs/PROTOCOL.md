@@ -1,0 +1,84 @@
+# Tether Link protocol, version 1
+
+## Transport
+The **desktop listens, the phone connects**, over TCP (default port 47110, announced
+by mDNS as `_tetherlink._tcp`) or Bluetooth RFCOMM
+(service UUID `6b1f6f2e-7c0d-4f5e-9d0a-546574684c6b`).
+The same TLS stream runs over both.
+
+## Encryption
+Mutual TLS 1.3 only. Each device has a self-signed ECDSA P-256 certificate. A device's
+identity is its *fingerprint*: SHA-256 of the DER certificate.
+Both sides always prove possession of their key (TLS CertificateVerify).
+The phone only continues if the desktop's fingerprint is the pinned one (except in code
+pairing, below). The desktop accepts any certificate at the TLS level, but a phone whose
+fingerprint is not paired may only send `pair.*` messages, and only while the user has
+pairing mode open.
+
+## Framing
+4-byte big-endian length, then that many bytes of UTF-8 JSON. Maximum 4 MiB.
+Each message is an object with a string field `t` (type). Unknown types and unknown
+fields are ignored.
+
+## Pairing by QR
+QR text: `tetherlink://pair?v=1&fp=<fpD>&s=<secret>&n=<name>&a=<ip:port,...>`
+`fp` and `s` are unpadded base64url of 32 bytes. The secret is one-time, expires after
+two minutes, and is discarded after three wrong proofs.
+
+1. Phone connects, requiring fingerprint `fpD`.
+2. Phone: `pair.qr {name, proof}`, proof = HMAC-SHA256(secret, "tl1-qr-phone" ‖ fpD ‖ fpP)
+3. Desktop: `pair.ok {name, proof}`, proof = HMAC-SHA256(secret, "tl1-qr-desktop" ‖ fpD ‖ fpP)
+
+The desktop stores fpP; the phone checks the proof, then stores fpD.
+
+## Pairing by code (no camera)
+1. Phone: `pair.code {name, commit}`, commit = SHA-256("tl1-commit" ‖ nonceP), 32-byte nonce
+2. Desktop: `pair.nonce {name, nonce: nonceD}`
+3. Phone: `pair.reveal {nonce: nonceP}`; desktop checks the commitment
+4. Both show: first 4 bytes of SHA-256("tl1-code" ‖ fpD ‖ fpP ‖ nonceD ‖ nonceP) as a
+   big-endian integer, modulo 1 000 000, six digits
+5. Each side sends `pair.confirm` when its user says the codes match. A side stores the
+   other only after its own user agreed **and** the other side confirmed.
+
+The commitment stops an attacker in the middle from searching for nonces that produce
+matching codes; they get one 1-in-a-million guess per attempt.
+
+Binary values in JSON are unpadded base64url.
+
+## Session
+Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence closes.
+
+| Type | From | Fields |
+|---|---|---|
+| `sync.pull` | D | `sms`, `mms`: highest row ids stored (0 = nothing), `epoch` |
+| `sync.batch` | P | `messages`, `sms`, `mms` (new cursors), `more`, `reset`, `epoch` |
+| `sync.threads` | P | `threads` (complete list, newest first) |
+| `thread.get` | D | `thread`, `before` (ms), `limit` |
+| `thread.page` | P | `thread`, `before`, `messages` (newest first), `end` |
+| `part.get` | D | `part` |
+| `part.data` | P | `part`, `seq`, `data` (base64), `last`, `error` |
+| `send` | D | `cid`, `thread`, `addresses`, `text`, `mode` = `reply` or `sms` |
+| `send.result` | P | `cid`, `state` = `handed`/`sent`/`failed`/`unknown`, `error` |
+| `send.status` | D | `cids` |
+| `routes` | P | `threads`: [{`thread`, `live`}] that can be answered through Google Messages |
+| `notif.posted` / `notif.removed` | P | `key`, `pkg`, `app`, `title`, `text`, `time`, `reply`, `thread` |
+| `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
+| `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name` |
+| `call.action` | D | `action` = `answer`/`decline`/`mute` |
+| `call.result` | P | `action`, `ok`, `error` |
+| `unpair` | both | |
+
+**At most once:** the phone records a `cid` durably *before* sending and never sends the
+same `cid` twice. The desktop never resends automatically; after a dropped connection it
+asks with `send.status`.
+
+**Message object:** `kind` (`sms`/`mms`), `id`, `thread`, `date` (ms), `out`, `sender`,
+`body`, `rcs`, `read`, `status`, `parts` [{`id`, `mime`, `name`}].
+**Thread object:** `id`, `title`, `addresses`, `group`, `snippet`, `date`, `unread`, `sms`
+(whether SMS/MMS sending is possible).
+
+`epoch` identifies the phone's message database. If it changes, or a cursor is beyond the
+phone's highest id, the phone sets `reset` and the desktop clears its cache.
+`kind=mms` includes RCS chats that Google Messages copies into the MMS table. Group RCS
+threads have one synthetic recipient, so `sender` always comes from the message's own
+address rows.
