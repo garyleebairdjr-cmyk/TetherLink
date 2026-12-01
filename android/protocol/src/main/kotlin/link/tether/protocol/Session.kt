@@ -1,0 +1,149 @@
+package link.tether.protocol
+
+import kotlinx.serialization.json.*
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/** What the phone can do; implemented by the app and by a fake in tests. Called on one worker thread. */
+interface PhoneBackend {
+    fun batch(sms: Long, mms: Long, epoch: String): JsonObject
+    fun threads(): JsonArray
+    fun page(thread: Long, before: Long, limit: Int): JsonObject
+    /** Calls [chunk] for consecutive pieces; throws when the part does not exist. */
+    fun part(id: Long, chunk: (ByteArray, last: Boolean) -> Unit)
+    /** Sends once. Must not throw for ordinary failures; returns (state, error). */
+    fun send(cid: String, thread: Long, addresses: List<String>, text: String, mode: String): Pair<String, String>
+    fun notifReply(key: String, text: String): Pair<String, String>
+    fun notifDismiss(key: String)
+    /** Null on success, otherwise a message for the user. */
+    fun callAction(action: String): String?
+    /** Notifications, routes and call state to announce on connect. */
+    fun current(): List<JsonObject>
+}
+
+/** Remembers each client id before acting on it, so nothing is ever sent twice. */
+class SendLedger(private val load: (String) -> String?, private val save: (String, String) -> Unit) {
+    /** True exactly once per id. The write happens before the caller may send. */
+    @Synchronized fun claim(cid: String): Boolean {
+        if (cid.isEmpty() || load(cid) != null) return false
+        save(cid, "unknown")
+        return true
+    }
+    @Synchronized fun finish(cid: String, state: String, error: String) = save(cid, "$state|$error")
+    /** Null when this id was never claimed, which means it was certainly not sent. */
+    fun result(cid: String): Pair<String, String>? = load(cid)?.let { it.substringBefore('|') to it.substringAfter('|', "") }
+}
+
+class Session(
+    private val tls: TlsStream,
+    private val myName: String,
+    private val backend: PhoneBackend,
+    private val ledger: SendLedger,
+) {
+    var unpaired = false; private set
+    private val worker = Executors.newSingleThreadExecutor()
+    private val timer = Executors.newSingleThreadScheduledExecutor()
+    private val heard = AtomicLong(System.nanoTime())
+    @Volatile private var pulled: Triple<Long, Long, String>? = null
+
+    fun send(v: JsonObject) = synchronized(this) { Frame.write(tls.output, v) }
+
+    /** Queues an announcement; failures end the session through the read loop. */
+    fun post(v: () -> JsonObject) = run { send(v()) }
+
+    /** The message database changed: send what is new. */
+    fun changed() = run {
+        pulled?.let { (s, m, e) -> sendBatch(s, m, e) }
+        sendThreads()
+    }
+
+    private fun run(f: () -> Unit) {
+        try { worker.execute { try { f() } catch (e: Exception) { tls.close() } } } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    }
+
+    /** Blocks until the connection ends. */
+    fun loop(onReady: () -> Unit = {}) {
+        try {
+            send(buildJsonObject { put("t", "hello"); put("v", 1); put("name", myName) })
+            val h = Frame.read(tls.input)
+            if (h.type == "unpaired") { unpaired = true; return }
+            if (h.type != "hello" || h.long("v") != 1L) throw ProtocolException("unsupported computer version")
+            onReady()
+            run { sendThreads(); backend.current().forEach(::send) }
+            timer.scheduleWithFixedDelay({
+                if (System.nanoTime() - heard.get() > 60_000_000_000L) tls.close()
+                else run { send(buildJsonObject { put("t", "ping") }) }
+            }, 20, 20, TimeUnit.SECONDS)
+            while (true) {
+                val m = Frame.read(tls.input)
+                heard.set(System.nanoTime())
+                if (m.type == "unpair") { unpaired = true; return }
+                run { handle(m) }
+            }
+        } finally {
+            worker.shutdownNow(); timer.shutdownNow(); tls.close()
+        }
+    }
+
+    private fun sendThreads() = send(buildJsonObject { put("t", "sync.threads"); put("threads", backend.threads()) })
+
+    private fun sendBatch(sms: Long, mms: Long, epoch: String) {
+        val b = backend.batch(sms, mms, epoch)
+        pulled = Triple(b.long("sms"), b.long("mms"), b.str("epoch"))
+        send(JsonObject(b + ("t" to JsonPrimitive("sync.batch"))))
+    }
+
+    private fun result(cid: String, r: Pair<String, String>) = send(buildJsonObject {
+        put("t", "send.result"); put("cid", cid); put("state", r.first); put("error", r.second)
+    })
+
+    /** Claims, acts, records. Also used for notification replies. */
+    private fun once(cid: String, f: () -> Pair<String, String>) {
+        if (!ledger.claim(cid)) return result(cid, ledger.result(cid) ?: ("failed" to "bad id"))
+        val r = try { f() } catch (e: Exception) { "unknown" to (e.message ?: "error") }
+        ledger.finish(cid, r.first, r.second)
+        result(cid, r)
+    }
+
+    private fun handle(m: JsonObject) {
+        when (m.type) {
+            "ping" -> send(buildJsonObject { put("t", "pong") })
+            "sync.pull" -> sendBatch(m.long("sms"), m.long("mms"), m.str("epoch"))
+            "thread.get" -> {
+                val p = backend.page(m.long("thread"), m.long("before"), m.long("limit").toInt().coerceIn(1, 200))
+                send(JsonObject(p + mapOf("t" to JsonPrimitive("thread.page"),
+                    "thread" to JsonPrimitive(m.long("thread")), "before" to JsonPrimitive(m.long("before")))))
+            }
+            "part.get" -> sendPart(m.long("part"))
+            "send" -> once(m.str("cid")) {
+                backend.send(m.str("cid"), m.long("thread"), m.strings("addresses"), m.str("text"), m.str("mode"))
+            }
+            "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
+            "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
+            "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            "call.action" -> {
+                val a = m.str("action")
+                val err = backend.callAction(a)
+                send(buildJsonObject { put("t", "call.result"); put("action", a); put("ok", err == null); put("error", err ?: "") })
+            }
+        }
+    }
+
+    private fun sendPart(id: Long) {
+        var seq = 0L
+        try {
+            backend.part(id) { data, last ->
+                try {
+                    send(buildJsonObject {
+                        put("t", "part.data"); put("part", id); put("seq", seq++); put("last", last)
+                        put("data", java.util.Base64.getEncoder().encodeToString(data))
+                    })
+                } catch (e: IOException) { tls.close(); throw e }
+            }
+        } catch (e: Exception) {
+            send(buildJsonObject { put("t", "part.data"); put("part", id); put("error", "Attachment is not available") })
+        }
+    }
+}

@@ -1,0 +1,167 @@
+package link.tether.protocol
+
+import kotlinx.serialization.json.*
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.cert.jcajce.*
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Timeout
+import java.math.BigInteger
+import java.net.Socket
+import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.util.Date
+import java.util.concurrent.*
+import kotlin.concurrent.thread
+import kotlin.test.*
+
+/** Kotlin phone against the real Rust desktop core. */
+@Timeout(90)
+class InteropTest {
+    private val bin = System.getenv("TETHERLINK_INTEROP")
+    private lateinit var proc: Process
+    private val lines = LinkedBlockingQueue<String>()
+    private var port = 0
+    private val me = newKey()
+
+    private fun newKey(): DeviceKey {
+        val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val n = X500Name("CN=tetherlink")
+        val c = JcaX509v3CertificateBuilder(n, BigInteger.ONE, Date(0), Date(4102444800000), n, kp.public)
+            .build(JcaContentSignerBuilder("SHA256withECDSA").build(kp.private))
+        return DeviceKey(kp.private, JcaX509CertificateConverter().getCertificate(c))
+    }
+
+    @BeforeTest fun start() {
+        assumeTrue(bin != null, "TETHERLINK_INTEROP not set")
+        proc = ProcessBuilder(bin, Files.createTempDirectory("tl").toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        thread(isDaemon = true) { proc.inputStream.bufferedReader().forEachLine(lines::add) }
+        port = wait("PORT").substringAfter(' ').toInt()
+    }
+    @AfterTest fun stop() { if (::proc.isInitialized) proc.destroyForcibly() }
+
+    private fun cmd(s: String) { proc.outputStream.write("$s\n".toByteArray()); proc.outputStream.flush() }
+    private fun wait(has: String): String {
+        while (true) { val l = lines.poll(15, TimeUnit.SECONDS) ?: fail("no '$has' from server"); if (has in l) return l }
+    }
+    private fun open(pin: ByteArray?, key: DeviceKey = me): TlsStream {
+        val s = Socket("127.0.0.1", port)
+        return TlsStream(s.getInputStream(), s.getOutputStream(), key, pin).also { it.handshake() }
+    }
+    private fun qr(): PairQr { cmd("pair"); return PairQr.parse(wait("QR ").substringAfter("QR ")) }
+    private fun pair(): Paired { val q = qr(); return open(q.fingerprint).use { Pairing.byQr(it, me, q, "Pixel") } }
+
+    private class Fake : PhoneBackend {
+        val sent = CopyOnWriteArrayList<String>()
+        @Volatile var top = 3
+        override fun batch(sms: Long, mms: Long, epoch: String) = buildJsonObject {
+            val from = if (epoch == "e1") mms.toInt() else 0
+            // Two at a time, to exercise paging.
+            val ids = (from + 1..top).take(2)
+            putJsonArray("messages") { ids.forEach { add(msg(it)) } }
+            put("sms", 0); put("mms", ids.lastOrNull() ?: from); put("epoch", "e1")
+            put("more", (ids.lastOrNull() ?: from) < top); put("reset", epoch != "e1")
+        }
+        fun msg(i: Int) = buildJsonObject {
+            put("kind", "mms"); put("id", i); put("thread", 1); put("date", System.currentTimeMillis() - 1000 + i)
+            put("body", "m$i 👋"); put("rcs", true); put("sender", "+1555000$i")
+        }
+        override fun threads() = buildJsonArray { addJsonObject { put("id", 1); put("title", "Family"); put("group", true); put("unread", 2) } }
+        override fun page(thread: Long, before: Long, limit: Int) = buildJsonObject { putJsonArray("messages") { add(msg(3)); add(msg(2)) }; put("end", false) }
+        override fun part(id: Long, chunk: (ByteArray, Boolean) -> Unit) {
+            if (id != 7L) error("none")
+            val half = ByteArray(300_000) { 7 }; chunk(half, false); chunk(half, true)
+        }
+        override fun send(cid: String, thread: Long, addresses: List<String>, text: String, mode: String): Pair<String, String> {
+            sent += "$mode:$text"; return "sent" to ""
+        }
+        override fun notifReply(key: String, text: String) = "handed" to ""
+        override fun notifDismiss(key: String) {}
+        override fun callAction(action: String): String? = null
+        override fun current() = listOf(buildJsonObject { put("t", "call"); put("state", "ringing"); put("number", "+1555"); put("name", "Mom") })
+    }
+    private val disk = ConcurrentHashMap<String, String>()
+    private fun session(p: Paired, b: PhoneBackend): Session {
+        val s = Session(open(p.fingerprint), "Pixel", b, SendLedger(disk::get) { k, v -> disk[k] = v })
+        thread(isDaemon = true) { try { s.loop() } catch (_: Exception) {} }
+        return s
+    }
+
+    @Test fun qrPairThenSyncSendAndAttachment() {
+        val p = pair()
+        assertEquals("Interop", p.name)
+        val f = Fake()
+        val s = session(p, f)
+        wait("\"t\":\"threads\""); wait("\"t\":\"call\"")
+        eventuallyDump(3)
+        cmd("send reply hello there"); wait("\"state\":\"sent\"")
+        assertEquals(listOf("reply:hello there"), f.sent.toList())
+        cmd("part"); wait("\"t\":\"part\"")
+        cmd("page"); wait("\"t\":\"page\"")
+        f.top = 4
+        s.changed()
+        val inc = wait("\"t\":\"incoming\"")
+        assertTrue("m4 👋" in inc, inc)
+    }
+    @Test fun reconnectResumes() {
+        val p = pair(); val f = Fake()
+        session(p, f); eventuallyDump(3)
+        f.top = 5
+        session(p, f); eventuallyDump(5)
+    }
+    private fun eventuallyDump(n: Int) {
+        repeat(50) {
+            cmd("dump")
+            if (Json.parseToJsonElement(wait("DUMP ").substringAfter("DUMP ")).jsonArray.size == n) return
+            Thread.sleep(100)
+        }
+        fail("never reached $n messages")
+    }
+    @Test fun wrongPinRefused() {
+        assertFailsWith<java.io.IOException> { open(ByteArray(32)) }
+    }
+    @Test fun wrongSecretRefused() {
+        val q = qr()
+        val bad = PairQr(q.fingerprint, ByteArray(32), q.name, q.addresses)
+        assertFailsWith<ProtocolException> { open(q.fingerprint).use { Pairing.byQr(it, me, bad, "x") } }
+    }
+    @Test fun strangerIsToldToPair() {
+        val p = pair()
+        val s = Session(open(p.fingerprint, newKey()), "Mallory", Fake(), SendLedger({ null }, { _, _ -> }))
+        s.loop()
+        assertTrue(s.unpaired)
+    }
+    @Test fun codePairing() {
+        val q = qr()
+        val p = open(null).use { tls ->
+            Pairing.byCode(tls, me, "Pixel") { _, code ->
+                val e = wait("pair.code")
+                assertTrue("\"code\":\"$code\"" in e, e)
+                cmd("yes"); true
+            }
+        }
+        assertContentEquals(q.fingerprint, p.fingerprint)
+        session(p, Fake()); wait("\"t\":\"threads\"")
+    }
+    @Test fun codePairingRejectedOnDesktop() {
+        qr()
+        assertFailsWith<java.io.IOException> { open(null).use { Pairing.byCode(it, me, "x") { _, _ -> wait("pair.code"); cmd("no"); true } } }
+    }
+    @Test fun desktopUnpairEndsSession() {
+        val p = pair()
+        val s = Session(open(p.fingerprint), "Pixel", Fake(), SendLedger(disk::get) { k, v -> disk[k] = v })
+        val done = CompletableFuture<Boolean>()
+        thread { try { s.loop { cmd("unpair") } } catch (_: Exception) {}; done.complete(s.unpaired) }
+        assertTrue(done.get(15, TimeUnit.SECONDS))
+    }
+    @Test fun trafficIsNotReadable() {
+        // A plain socket sees TLS, never JSON.
+        Socket("127.0.0.1", port).use { s ->
+            s.getOutputStream().write("""{"t":"hello"}""".toByteArray())
+            s.soTimeout = 15000
+            val b = s.getInputStream().readNBytes(64)
+            assertFalse("\"t\"" in String(b, Charsets.ISO_8859_1))
+        }
+    }
+}
