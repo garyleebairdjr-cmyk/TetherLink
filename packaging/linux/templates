@@ -1,7 +1,7 @@
 Template: tether-link/connection
 Type: select
-Choices: Wi-Fi and Bluetooth, Wi-Fi only, Bluetooth only
-Default: Wi-Fi and Bluetooth
+Choices: Wi-Fi only, Wi-Fi and Bluetooth, Bluetooth only
+Default: Wi-Fi only
 Description: How should this computer connect to your phone?
  Wi-Fi is faster and needs one network port on this computer. Bluetooth has a
  shorter range and needs no port and no firewall change.

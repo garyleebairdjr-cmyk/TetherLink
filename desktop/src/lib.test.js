@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -74,4 +74,8 @@ test('contact edits are checked before saving', () => {
   assert.match(contactProblem(e({})), /name or a number/)
   assert.match(contactProblem(e({ phones: [{ value: 'call me' }] })), /not a phone/)
   assert.match(contactProblem(e({ emails: [{ value: 'x' }] })), /not an e-mail/)
+})
+
+test('every system has setup guidance', () => {
+  for (const os of ['linux', 'windows', 'macos', 'other', undefined]) for (const k of ['name', 'bluetooth', 'wifi']) assert.ok(osGuide(os)[k])
 })

@@ -21,7 +21,7 @@
     {#if tab === 'connection'}
       <div class="card"><h2>Phone</h2>
         <p>{#if app.status.peer}<b>{app.status.peer}</b>, {app.status.via ? (app.status.via === 'bluetooth' ? 'connected by Bluetooth' : 'connected by Wi-Fi') : 'not connected'}{:else}No phone is paired.{/if}</p>
-        <div class="acts"><button onclick={() => pair()}>{app.status.peer ? 'Pair again or another phone' : 'Pair phone'}</button>{#if app.status.peer}<button class="danger" onclick={forget}>Unpair and delete messages</button>{/if}</div></div>
+        <div class="acts"><button onclick={() => pair()}>{app.status.peer ? 'Set up again or another phone…' : 'Connect a phone…'}</button>{#if app.status.peer}<button class="danger" onclick={forget}>Unpair and delete messages</button>{/if}</div></div>
       <div class="card"><h2>Wi-Fi</h2>
         <Toggle label="Connect over Wi-Fi" note="Fastest. Uses one port on this computer." on={c.wifi} change={(v) => toggleLink('wifi', v)} />
         {#if c.wifi}
@@ -33,9 +33,9 @@
           <Firewall />
         {/if}</div>
       <div class="card"><h2>Bluetooth</h2>
-        <Toggle label="Connect over Bluetooth" note={app.settings.bluetoothSupported ? 'Used when Wi-Fi is not available. Needs no port or firewall change.' : 'Not available on this system yet.'} on={c.bluetooth} disabled={!app.settings.bluetoothSupported} change={(v) => toggleLink('bluetooth', v)} />
+        <Toggle label="Connect over Bluetooth" note={app.settings.bluetoothSupported ? 'Off unless you turn it on. Used when Wi-Fi is not available. Needs no port or firewall change.' : 'Not available on this system yet.'} on={c.bluetooth} disabled={!app.settings.bluetoothSupported} change={(v) => toggleLink('bluetooth', v)} />
         {#if c.bluetooth && app.settings.bluetoothSupported}
-          <div class="acts"><button class="primary" onclick={() => pair('bt')}>Pair by Bluetooth</button></div><p class="dim">Choose your phone from a list, or let the phone find this computer.</p>
+          <div class="acts"><button onclick={() => pair('btready')}>Set up Bluetooth…</button></div>
         {/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>

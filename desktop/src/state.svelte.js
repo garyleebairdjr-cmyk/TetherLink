@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, pairStep: null, code: null, ask: null, bt: null, goto: null, now: Date.now(),
+  pairing: null, pairStep: null, code: null, ask: null, bt: null, btState: null, goto: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -12,7 +12,11 @@ let sayTimer
 export function say(t) { app.toast = t; clearTimeout(sayTimer); sayTimer = setTimeout(() => (app.toast = ''), 6000) }
 /** Undefined means it failed and the user was told. */
 export const call = (c, a) => invoke(c, a).catch((e) => { say(String(e)); return undefined })
-export const refresh = async () => { app.status = (await call('status')) ?? app.status }
+export const refresh = async () => {
+  app.status = (await call('status')) ?? app.status
+  // The phone can connect by itself while the guide is open.
+  if (app.status.via && ['btcode', 'wifi'].includes(app.pairStep)) { app.pairing = null; app.pairStep = 'done' }
+}
 export async function loadThreads() {
   app.threads = (await call('threads')) ?? app.threads
   if (app.current) app.current = app.threads.find((t) => t.id === app.current.id) ?? null
@@ -26,13 +30,20 @@ export async function saveConfig(change) {
   await loadSettings()
   return ok
 }
-/** Steps: choose, wifi (code), bt (pick a phone), btcode (code). */
+/** Steps: choose, btready (checks), bt (pick a phone), btcode or wifi (scan), done (verify). */
 export async function pair(step = 'choose') {
   app.code = null; app.pairing = null; app.pairStep = step
   loadNet()
   if (step === 'wifi' || step === 'btcode') { app.pairing = (await call('pair_open', { via: step === 'wifi' ? 'wifi' : 'bluetooth' })) ?? null; if (!app.pairing) app.pairStep = 'choose' }
   if (step === 'bt') btStart()
+  if (step === 'btready') btCheck()
 }
+/** Bluetooth is off until the user chooses it here. */
+export async function btEnable() {
+  if (!app.settings?.config.bluetooth) { if (!(await saveConfig({ bluetooth: true }))) return; await new Promise((r) => setTimeout(r, 1200)) }
+  pair('bt')
+}
+export async function btCheck() { app.btState = (await call('bt_state')) ?? null }
 export function pairEnd() { app.pairing = null; app.pairStep = null; app.code = null; app.bt = null; call('pair_close') }
 export const fetchCalls = (contacts) => app.status.via && call('calls_get', { contacts })
 export function openCalls(number = '', name = '') {
@@ -96,12 +107,12 @@ export function start(extra) {
     if (e.t === 'bt.failed') bt({ connecting: '', code: null, error: e.error })
     if (e.t === 'bt.paired' && app.pairStep === 'bt') {
       // Bluetooth is only the path; the phone still has to prove itself to Tether Link.
-      if (app.status.peer && app.status.via) { pairEnd(); say('Bluetooth is ready with ' + e.name) } else pair('btcode')
+      if (app.status.peer && app.status.via) { app.pairStep = 'done' } else pair('btcode')
     }
     if (e.t === 'bt.result' && !e.ok) bt({ error: e.error })
     if (e.t === 'bt.ended') bt({ on: false, code: null, connecting: '', error: e.error || app.bt?.error || '' })
     if (e.t === 'pair.ended') { app.code = null; app.pairing = null; app.pairStep = null; say('Pairing was cancelled') }
-    if (e.t === 'paired') { app.code = null; app.pairing = null; app.pairStep = null; app.bt = null; call('bt_stop'); refresh(); say('Paired with ' + e.name) }
+    if (e.t === 'paired') { app.code = null; app.pairing = null; app.pairStep = 'done'; refresh() }
     extra(e)
   })
   return () => { clearInterval(tick); off.then((f) => f()) }

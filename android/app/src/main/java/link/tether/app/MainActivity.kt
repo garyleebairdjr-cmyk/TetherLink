@@ -146,8 +146,13 @@ private fun Screen(a: MainActivity) {
                 HorizontalDivider()
                 Text("By Bluetooth", style = MaterialTheme.typography.titleSmall)
                 val found = Bt.computers(a)
-                if (found.isEmpty()) Text(if (!Bt.allowed(a)) "Allow Nearby devices below first." else "No computer is paired by Bluetooth yet. On the computer, choose Bluetooth in Tether Link. Keep this phone's Bluetooth settings open meanwhile.",
-                    style = MaterialTheme.typography.bodySmall)
+                val radio = a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true
+                Text("Only if you choose Bluetooth on the computer.", style = MaterialTheme.typography.bodySmall)
+                Check(Bt.allowed(a), "Nearby devices allowed", "Allow it under Setup below.")
+                Check(radio, "Bluetooth is on", "Open Bluetooth settings and turn it on.")
+                Check(found.isNotEmpty(), "Paired with a computer by Bluetooth", "Open Bluetooth settings and stay on that page while the computer looks for this phone.")
+                TextButton({ a.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) { Text("Open Bluetooth settings") }
+                if (found.isNotEmpty()) Text("Then scan the code above, or tap your computer while it shows its code:", style = MaterialTheme.typography.bodySmall)
                 found.forEach { d ->
                     OutlinedButton({
                         pairing("Connecting by Bluetooth. The computer must be showing its code.") {
@@ -162,7 +167,6 @@ private fun Screen(a: MainActivity) {
                         }
                     }, Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text(Bt.name(d)) }
                 }
-                TextButton({ a.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) { Text("Open Bluetooth settings") }
                 HorizontalDivider()
                 Text("By address", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(manual, { manual = it }, Modifier.fillMaxWidth(), label = { Text("Address shown on the computer") }, singleLine = true)
@@ -263,6 +267,11 @@ private class Todo(val title: String, val why: String, val done: Boolean, val go
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(18.dp), color) {
         Column(Modifier.padding(18.dp), Arrangement.spacedBy(10.dp), content = inner)
     }
+
+@Composable private fun Check(ok: Boolean, what: String, otherwise: String) = Column {
+    Text((if (ok) "✓  " else "○  ") + what, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    if (!ok) Text(otherwise, Modifier.padding(start = 22.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
 
 @Composable private fun Step(t: Todo) {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

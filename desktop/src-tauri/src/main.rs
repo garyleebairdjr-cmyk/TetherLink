@@ -284,6 +284,14 @@ async fn bt_forget(addr: String) -> Res<()> {
         Err("Bluetooth is not available on this system yet".into())
     }
 }
+/// Whether this computer's Bluetooth is on, for the setup guide. Changes nothing.
+#[tauri::command]
+async fn bt_state() -> Value {
+    #[cfg(target_os = "linux")]
+    return bluetooth::state().await;
+    #[cfg(not(target_os = "linux"))]
+    json!({"adapter": false, "on": false, "name": ""})
+}
 #[tauri::command]
 fn bt_answer(app: AppHandle, yes: bool) {
     #[cfg(target_os = "linux")]
@@ -365,7 +373,7 @@ fn main() {
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_answer
+            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

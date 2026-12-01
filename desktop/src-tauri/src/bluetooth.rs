@@ -94,6 +94,13 @@ pub async fn address() -> Result<String, String> {
     a.address().await.map(|x| x.to_string()).map_err(|e| e.to_string())
 }
 
+/// Adapter state for the setup guide.
+pub async fn state() -> Value {
+    let Ok(s) = bluer::Session::new().await else { return json!({"adapter": false, "on": false, "name": ""}) };
+    let Ok(a) = s.default_adapter().await else { return json!({"adapter": false, "on": false, "name": ""}) };
+    json!({"adapter": true, "on": a.is_powered().await.unwrap_or(false), "name": a.alias().await.unwrap_or_default()})
+}
+
 /// Accepts Bluetooth pairing for a few minutes. Every request needs the user to confirm the code.
 /// `look` also searches for phones; searching is left out while a phone is connecting.
 pub fn start(app: AppHandle, look: bool) {

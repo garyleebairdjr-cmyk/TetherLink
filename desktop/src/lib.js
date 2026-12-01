@@ -128,3 +128,12 @@ export function contactProblem(e) {
   if (![e.first, e.last, e.company, ...e.phones.map((p) => p.value), ...e.emails.map((m) => m.value)].some((s) => s.trim())) return 'Enter a name or a number.'
   return ''
 }
+
+/** What the user may have to do on this computer, by system. */
+export function osGuide(os) {
+  return {
+    linux: { name: 'Linux', bluetooth: 'If it does not turn on: Ubuntu Settings, Bluetooth.', wifi: 'If the phone cannot connect, the firewall may need a change. Tether Link checks this below.' },
+    windows: { name: 'Windows', bluetooth: 'Windows Settings, Bluetooth & devices, Bluetooth: On.', wifi: 'If Windows asks, allow Tether Link on Private networks. Do not allow Public networks.' },
+    macos: { name: 'macOS', bluetooth: 'System Settings, Bluetooth: On.', wifi: 'If macOS asks, allow Tether Link to find devices on your local network and to accept incoming connections.' },
+  }[os] ?? { name: 'this computer', bluetooth: 'Turn on Bluetooth in the system settings.', wifi: 'If the system asks, allow Tether Link on your local network.' }
+}

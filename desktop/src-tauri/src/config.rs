@@ -22,7 +22,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            port: DEFAULT_PORT, wifi: true, bluetooth: true, theme: "system".into(), notify_messages: true,
+            port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, hide_content: false, close_to_tray: true, start_hidden: false,
         }
     }
