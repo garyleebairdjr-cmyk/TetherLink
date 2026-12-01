@@ -29,3 +29,9 @@ export function when(ms, now = Date.now()) {
     ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(now - ms > 300 * 864e5 ? { year: 'numeric' } : {}) })
 }
+
+/** Speaker toggle for a call in progress; null when the phone does not report its speaker. */
+export function speakerButton(call) {
+  if (call?.state !== 'active' || typeof call.speaker !== 'boolean') return null
+  return call.speaker ? { action: 'speaker.off', label: 'Turn speaker off' } : { action: 'speaker.on', label: 'Turn speaker on' }
+}

@@ -33,6 +33,7 @@ async fn main() {
                 "no" => h.answer_code(false),
                 "send" => { let m = w.next().unwrap().to_string(); h.send_text(1, &["+15550100".into()], w.next().unwrap(), &m).unwrap(); }
                 "page" => { h.request(json!({"t":"thread.get","thread":1,"before":now_ms(),"limit":50})); }
+                "call" => { let a = w.next().unwrap(); h.request(json!({"t":"call.action","action":a})); }
                 "part" => { h.request(json!({"t":"part.get","part":7})); }
                 "dump" => { let m = serde_json::to_string(&h.store().messages(1, 99).unwrap()).unwrap(); say(format!("DUMP {m}")) }
                 "unpair" => { h.request(json!({"t":"unpair"})); }

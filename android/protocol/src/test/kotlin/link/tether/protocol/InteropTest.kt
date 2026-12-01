@@ -117,6 +117,18 @@ class InteropTest {
         assertTrue(s.denied)
         session(p, f); eventuallyDump(3) // after permission is granted and the phone reconnects
     }
+    @Test fun speakerToggleReachesPhoneAndReportsBack() {
+        val p = pair()
+        val seen = CopyOnWriteArrayList<String>()
+        session(p, object : PhoneBackend by Fake() {
+            override fun callAction(action: String): String? { seen += action; return if (action == "speaker.off") "refused" else null }
+            override fun current() = listOf(buildJsonObject { put("t", "call"); put("state", "active"); put("speaker", false) })
+        })
+        assertTrue("\"speaker\":false" in wait("\"t\":\"call\""))
+        cmd("call speaker.on"); assertTrue("\"ok\":true" in wait("call.result"))
+        cmd("call speaker.off"); wait("refused")
+        assertEquals(listOf("speaker.on", "speaker.off"), seen.toList())
+    }
     @Test fun reconnectResumes() {
         val p = pair(); val f = Fake()
         session(p, f); eventuallyDump(3)

@@ -2,7 +2,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { onMount, tick } from 'svelte'
-  import { linkify, sendModes, when } from './lib.js'
+  import { linkify, sendModes, when, speakerButton } from './lib.js'
 
   let status = $state({ peer: null, via: null, routes: [], notifs: [], call: {} })
   let threads = $state([])
@@ -26,6 +26,7 @@
   const shown = $derived(threads.filter((t) => (t.title + t.snippet).toLowerCase().includes(search.toLowerCase())))
   const modes = $derived(view === 'new' ? [{ mode: 'sms', label: 'Send as SMS', note: 'Carrier rates may apply.' }] : sendModes(current, status.routes))
   const mode = $derived(modes.find((m) => m.mode === chosen) ?? modes[0])
+  const speaker = $derived(speakerButton(status.call))
   const ringing = $derived(status.call?.state === 'ringing' || status.call?.state === 'active')
 
   const call = (c, a) => invoke(c, a).catch((e) => say(String(e)))
@@ -122,6 +123,8 @@
     {#if status.call.state === 'ringing'}
       <button class="primary" onclick={() => call('call_action', { action: 'answer' })}>Answer on phone</button>
       <button onclick={() => call('call_action', { action: 'mute' })}>Silence</button>
+    {:else if speaker}
+      <button onclick={() => call('call_action', { action: speaker.action })}>{speaker.label}</button>
     {/if}
     <button onclick={() => call('call_action', { action: 'decline' })}>{status.call.state === 'ringing' ? 'Decline' : 'Hang up'}</button>
   </div>

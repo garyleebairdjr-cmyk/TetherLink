@@ -9,6 +9,7 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -45,6 +46,7 @@ class LinkService : Service() {
     override fun onCreate() {
         prefs = Prefs(this)
         backend = Backend(this)
+        backend.watchSpeaker(true)
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel("link", "Connection", NotificationManager.IMPORTANCE_LOW))
         foreground("Looking for your computer")
@@ -69,6 +71,7 @@ class LinkService : Service() {
         wake.offer(Unit)
         contentResolver.unregisterContentObserver(observer)
         unregisterReceiver(callReceiver)
+        backend.watchSpeaker(false)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
         nsd?.let { try { getSystemService(NsdManager::class.java).stopServiceDiscovery(it) } catch (_: Exception) {} }
         state = "Stopped"
@@ -92,7 +95,7 @@ class LinkService : Service() {
         }
     }
 
-    private var callState = buildJsonObject { put("t", "call"); put("state", "idle") }
+    @Volatile private var callState = buildJsonObject { put("t", "call"); put("state", "idle") }
     private val callReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         override fun onReceive(c: Context, i: Intent) {
@@ -104,15 +107,26 @@ class LinkService : Service() {
             // Sent twice, once without the number; keep the number across both and into "active".
             val num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: if (s == "idle") "" else callState.str("number")
             if (s != "ringing") backend.unmute()
+            if (s == "idle") backend.releaseSpeaker()
             callState = buildJsonObject {
                 put("t", "call"); put("state", s); put("number", num)
                 put("name", if (num.isEmpty()) "" else messages(c).nameOf(num) ?: "")
+                if (s == "active") put("speaker", backend.speaker())
             }
             val now = callState
             post { now }
         }
     }
     fun call() = callState
+
+    /** Tells the computer when the speaker is switched from anywhere, including the phone itself. */
+    fun speakerChanged() = handler.post {
+        val on = backend.speaker()
+        if (callState.str("state") != "active" || callState["speaker"] == JsonPrimitive(on)) return@post
+        val now = JsonObject(callState + ("speaker" to JsonPrimitive(on)))
+        callState = now
+        post { now }
+    }
 
     // ---- finding and reaching the computer ----
     private val network = object : ConnectivityManager.NetworkCallback() {
@@ -296,9 +310,52 @@ class Backend(private val c: LinkService) : PhoneBackend {
             "mute" -> if (c.call().str("state") != "ringing") "The call is no longer ringing" else {
                 audio.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0); muted = true; null
             }
+            "speaker.on", "speaker.off" ->
+                if (c.call().str("state") != "active") "There is no call in progress" else setSpeaker(action == "speaker.on")
             else -> "Unknown action"
         }
     } catch (e: SecurityException) { "Not allowed. Check Tether Link's permissions on the phone." }
+
+    // ---- speakerphone ----
+    private val speakerListener by lazy { AudioManager.OnCommunicationDeviceChangedListener { c.speakerChanged() } }
+
+    fun watchSpeaker(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 31) return
+        if (on) audio.addOnCommunicationDeviceChangedListener(c.mainExecutor, speakerListener)
+        else audio.removeOnCommunicationDeviceChangedListener(speakerListener)
+    }
+
+    @Suppress("DEPRECATION")
+    fun speaker(): Boolean =
+        if (Build.VERSION.SDK_INT >= 31) audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        else audio.isSpeakerphoneOn
+
+    /** Android may give the Phone app priority, so this reports success only if the speaker really changed. */
+    @Suppress("DEPRECATION")
+    private fun setSpeaker(on: Boolean): String? {
+        fun use(type: Int) {
+            if (Build.VERSION.SDK_INT >= 31) audio.availableCommunicationDevices.find { it.type == type }?.let(audio::setCommunicationDevice)
+        }
+        if (Build.VERSION.SDK_INT < 31) audio.isSpeakerphoneOn = on
+        else if (on) use(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        else {
+            // Dropping our request returns to a headset if there is one.
+            audio.clearCommunicationDevice()
+            if (!became(false)) use(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        }
+        val ok = became(on)
+        if (!ok) releaseSpeaker() // Leave no request behind that could take effect later.
+        c.speakerChanged()
+        return if (ok) null else "Android did not let Tether Link switch the speaker. Use the phone's own button."
+    }
+    private fun became(on: Boolean): Boolean {
+        repeat(10) { if (speaker() == on) return true; Thread.sleep(100) }
+        return speaker() == on
+    }
+    @Suppress("DEPRECATION")
+    fun releaseSpeaker() {
+        if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+    }
 
     fun unmute() {
         if (!muted) return

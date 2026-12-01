@@ -13,7 +13,8 @@
 - **One-time codes.** Android 15+ hides them from notification mirroring, and Android 17 can
   delay them. Self-managed companion registration is not open
   to ordinary apps, so it was removed.
-- **Calls.** Audio stays on the phone. Answer/decline use deprecated Android APIs.
+- **Calls.** Audio stays on the phone. Speaker on/off may be refused: Android can reserve
+  audio routing for the Phone app. The computer then says so. Answer/decline use deprecated Android APIs.
 - **Local cache** is not encrypted on disk; it is readable only by your user account.
 - **Code pairing** trusts you to compare the digits. QR pairing does not need that.
 - **GNOME** has no inline reply, and tray clicks open a menu.

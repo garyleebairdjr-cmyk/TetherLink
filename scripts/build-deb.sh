@@ -5,8 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../desktop"
 npm ci --no-audit --no-fund
-npx tauri build --no-bundle
+npm run build
 cd ..
+# Same as "tauri build --no-bundle", which fails when the system is out of file watchers.
+cargo build --release -p tetherlink --features tauri/custom-protocol
 ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 chmod 755 "$root"
