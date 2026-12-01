@@ -15,3 +15,5 @@ Status: early development. Developed on Ubuntu; Windows and macOS are planned.
 | `testvectors/` | Values both implementations must reproduce |
 
 "Tether Link" is a working name and may change before any public release.
+
+Start with [docs/TESTING.md](docs/TESTING.md), then [docs/LIMITS.md](docs/LIMITS.md).

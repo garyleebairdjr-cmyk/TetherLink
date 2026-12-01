@@ -1,0 +1,61 @@
+# Testing on Ubuntu with an Android phone
+
+## 1. Automated tests
+    ./scripts/test.sh
+Needs Rust, Node, a JDK (17+) and the Android SDK. No phone needed.
+
+Optional, on a connected phone (reports counts only, sends nothing). Install the debug app
+and the test APK, grant `READ_SMS` and `READ_CONTACTS`, then:
+
+    adb shell am instrument -w link.tether.app.test/androidx.test.runner.AndroidJUnitRunner
+
+The pairing test is skipped unless you pass it a running interop server.
+
+## 2. Install
+Computer:
+
+    ./scripts/build-deb.sh
+    sudo apt install ./dist/tether-link_0.1.0_amd64.deb
+Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
+environment makes GTK programs abort.
+
+If a firewall is on (`sudo ufw status`), allow your own network, for example:
+
+    sudo ufw allow from 192.168.0.0/16 to any port 47110 proto tcp
+    sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp
+
+Phone (USB debugging on):
+
+    cd android
+    ANDROID_HOME=~/Android/Sdk ./gradlew :app:assembleDebug
+    adb install -r app/build/outputs/apk/debug/app-debug.apk
+
+## 3. Set up the phone
+Open Tether Link and tap **Allow** on each row. If Android says a setting is restricted:
+App info → ⋮ → **Allow restricted settings**, then try again. On Samsung also check
+Settings → Battery → Background usage limits → **Never sleeping apps**.
+
+## 4. Pair
+On the computer choose **Pair phone**; on the phone **Scan code**. Both must be on the same
+Wi-Fi. Without a camera, type the address shown under the code and compare six digits.
+
+## 5. Check
+| # | Do | Expect |
+|---|---|---|
+| 1 | Wait after pairing | Chats appear within about 30 seconds the first time |
+| 2 | Open the family RCS group | Text and the right sender names |
+| 3 | Have someone text you | Desktop notification, badge and tray dot |
+| 4 | Answer with **Reply via Messages** | Google Messages sends it; check it says RCS there |
+| 5 | Dismiss that notification on the phone, reply again | May work or fail; either way it must not go out as SMS |
+| 6 | Open a chat with no notification | Button says **Send as SMS** |
+| 7 | Group RCS chat with no notification | Cannot send, and says why |
+| 8 | WhatsApp message | Under Notifications; Reply works |
+| 9 | Call the phone | Banner with caller; try Silence, Decline, Answer on phone |
+| 10 | Turn the phone's Wi-Fi off and on | Reconnects without duplicate messages |
+| 11 | Pair by Bluetooth in both systems' settings, then turn Wi-Fi off | "Connected by Bluetooth" within about two minutes |
+| 12 | Settings → Unpair | Messages are gone from the computer |
+
+For 4 to 6, use a contact who knows you are testing.
+
+Logs: `adb logcat -s TetherLink` on the phone; run `tetherlink` in a normal terminal on the
+computer. Neither logs message content.
