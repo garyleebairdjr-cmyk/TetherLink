@@ -1,16 +1,18 @@
 <script>
   import { app, dial, act, idle } from './state.svelte.js'
   import { dialable, findPeople, callKind, formatPhone, clock, dayLabel } from './lib.js'
+  import { people, byNumber, newContact } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   let tab = $state('recent'), find = $state(''), pad = $state(false), typed = $state(''), box = $state()
   const K = app.calls
+  const book = $derived(people.list.flatMap((c) => c.phones.map((p) => ({ name: c.name, number: p.value, label: p.type === 'custom' ? p.label : p.type[0].toUpperCase() + p.type.slice(1) }))))
   const c = $derived(app.status.call ?? {})
   const inCall = $derived(c.state === 'active')
-  const source = $derived(tab === 'recent' ? K.recent : tab === 'missed' ? K.recent.filter((r) => r.type === 'missed') : K.people)
+  const source = $derived(tab === 'recent' ? K.recent : tab === 'missed' ? K.recent.filter((r) => r.type === 'missed') : book)
   const rows = $derived(findPeople(source, find))
   const ok = $derived(dialable(K.number) && app.status.via && !K.dialing && idle())
-  const match = $derived(K.name || (dialable(K.number)?.length >= 7 ? findPeople(K.people, K.number)[0]?.name : '') || '')
+  const match = $derived(K.name || (dialable(K.number)?.length >= 7 ? byNumber(K.number)?.name : '') || '')
   const keys = [['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'], ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'], ['*', ''], ['0', '+'], ['#', '']]
   const arrow = { incoming: 'in', outgoing: 'out', missed: 'missed', declined: 'x', blocked: 'block' }
   $effect(() => { if (!inCall) { pad = false; typed = '' } })
@@ -26,23 +28,23 @@
     <h1>Calls</h1>
     <label class="search"><Icon name="search" size={18} /><input bind:value={find} placeholder="Search name or number" aria-label="Search calls and contacts" /></label>
     <div class="seg" role="group">{#each [['recent', 'Recent'], ['missed', 'Missed'], ['contacts', 'Contacts']] as [k, t]}<button class:on={tab === k} aria-pressed={tab === k} onclick={() => (tab = k)}>{t}</button>{/each}</div>
-    {#if K.note}<p class="note">{K.note}</p>{/if}
+    {#if tab === 'contacts' ? people.error : K.note}<p class="note">{tab === 'contacts' ? people.error : K.note}</p>{/if}
     <div class="rows">
       {#each rows as r, i (tab + i)}
         {#if tab !== 'contacts' && (i === 0 || dayLabel(rows[i - 1].date) !== dayLabel(r.date))}<div class="day">{dayLabel(r.date)}</div>{/if}
         {#if tab === 'contacts' && (i === 0 || (rows[i - 1].name[0] ?? '').toUpperCase() !== (r.name[0] ?? '').toUpperCase())}<div class="day">{(r.name[0] ?? '#').toUpperCase()}</div>{/if}
         <button class="person" class:on={r.number && r.number === K.number} disabled={!dialable(r.number)} onclick={() => pick(r)}>
-          <Avatar name={r.name} />
+          <Avatar name={r.name} number={r.number} />
           <span class="mid"><span class="name" class:miss={r.type === 'missed'}>{r.name || formatPhone(r.number) || 'Private number'}</span>
             <span class="sub">{#if r.type}<Icon name={arrow[r.type] ?? 'phone'} size={14} /> {callKind(r)}{:else}{r.label} · {formatPhone(r.number)}{/if}</span></span>
           {#if r.date}<span class="sub">{new Date(r.date).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>{/if}
         </button>
-      {:else}<p class="empty">{!app.status.via ? 'Your phone is not connected.' : !K.loaded ? 'Loading from your phone…' : find ? 'No matches.' : K.note ? '' : tab === 'contacts' ? 'No contacts with a phone number.' : tab === 'missed' ? 'No missed calls.' : 'No recent calls.'}</p>{/each}
+      {:else}<p class="empty">{!app.status.via ? 'Your phone is not connected.' : !(tab === 'contacts' ? people.loaded : K.loaded) ? 'Loading from your phone…' : find ? 'No matches.' : K.note ? '' : tab === 'contacts' ? 'No contacts with a phone number.' : tab === 'missed' ? 'No missed calls.' : 'No recent calls.'}</p>{/each}
     </div>
   </div>
   <div class="right">
     {#if inCall}
-      <Avatar name={c.name} size={96} />
+      <Avatar name={c.name} number={c.number} size={96} />
       <h2>{c.name || formatPhone(c.number) || 'Unknown number'}</h2>
       <p class="sub">{c.name ? formatPhone(c.number) : ''}</p>
       <p class="timer">{c.ctl?.phase === 'dialing' ? 'Calling…' : c.ctl?.phase === 'held' ? 'On hold' : c.ctl?.since > 0 ? clock(app.now - c.ctl.since) : 'On your phone'}</p>
@@ -63,7 +65,7 @@
     {:else}
       <form onsubmit={(e) => { e.preventDefault(); dial() }}>
         <input class="display" bind:this={box} value={K.number} oninput={(e) => { K.number = e.target.value; K.name = '' }} onblur={() => { if (dialable(K.number)) K.number = formatPhone(dialable(K.number)) }} placeholder="Enter a number" inputmode="tel" aria-label="Number to call" />
-        <div class="match">{match}</div>
+        <div class="match">{#if match}{match}{:else if dialable(K.number)?.length >= 7 && people.loaded && people.canEdit}<button type="button" class="link" onclick={() => newContact(dialable(K.number))}>Add to contacts</button>{/if}</div>
         <div class="keys">{#each keys as [d, l]}
           <button type="button" class="key" disabled={d === '*' || d === '#'} title={d === '*' || d === '#' ? 'Available during a call' : d === '0' ? 'Hold for +' : undefined}
             onpointerdown={() => down(d)} onpointerleave={() => clearTimeout(timer)} onclick={() => tap(d)} aria-label={d}><b>{d}</b><small>{l}</small></button>{/each}</div>

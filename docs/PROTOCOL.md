@@ -65,6 +65,14 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
 | `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`} when the phone allows in-call control |
 | `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off`/`mic.on`/`mic.off`/`hold.on`/`hold.off`/`tone.` + one of `0-9*#` |
+| `contacts.get` | D | |
+| `contacts` | P | `seq`, `last`, `contacts`, `error`; first piece also `accounts`, `canEdit` |
+| `contacts.changed` | P | |
+| `contact.save` | D | `cid`, `id` (0 = new), `rev`, `first`, `last`, `company`, `starred`, `phones`, `emails`, `accountType`, `accountName` |
+| `contact.delete` | D | `cid`, `id`, `rev` |
+| `contact.photo.set` | D | `cid`, `id`, `rev`, `data` (base64 JPEG, empty removes) |
+| `contact.result` | P | `cid`, `ok`, `error`, `id`. A stale `rev` is refused |
+| `contact.photo.get` / `contact.photo` | D / P | `ids` / `id`, `data` |
 | `bt.pair` | D | `addr`: ask the phone to bond with this Bluetooth address |
 | `bt.result` | P | `ok`, `error` |
 | `addrs` | D | `addrs`: where the computer will listen from now on |

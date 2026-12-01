@@ -91,3 +91,40 @@ export function layout(msgs) {
     return { m, day, first }
   })
 }
+
+/** Same key for the same number written differently; empty when it is not a full number. */
+export function numberKey(n) {
+  const d = (n ?? '').replace(/\D/g, '')
+  const k = d.length === 11 && d[0] === '1' ? d.slice(1) : d
+  return k.length >= 3 && k.length <= 15 ? k : ''
+}
+/** Number and name lookups. Anything two contacts share is left out, so nobody gets the wrong picture. */
+export function indexPeople(list) {
+  const num = new Map(), name = new Map()
+  const put = (m, k, c) => k && m.set(k, m.has(k) && m.get(k) !== c ? null : c)
+  for (const c of list) {
+    for (const p of c.phones) put(num, numberKey(p.value), c)
+    put(name, c.name.trim().toLowerCase(), c)
+  }
+  return { num, name }
+}
+/** Contacts whose name, company, e-mail or number matches. */
+export function findContacts(list, text) {
+  const q = text.trim().toLowerCase()
+  if (!q) return list
+  const digits = /^[\d\s\-+().]+$/.test(q) ? q.replace(/\D/g, '') : ''
+  return list.filter((c) => `${c.name} ${c.company}`.toLowerCase().includes(q) || c.emails.some((e) => e.value.toLowerCase().includes(q)) || (digits && c.phones.some((p) => p.value.replace(/\D/g, '').includes(digits))))
+}
+/** Finds the contact a picture file is named after: a full number or an exact name. */
+export function matchPicture(fileName, index) {
+  const base = fileName.replace(/\.[^.]+$/, '')
+  if (/^[\d\s\-+().]{7,}$/.test(base)) return index.num.get(numberKey(base)) ?? null
+  return index.name.get(base.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()) ?? null
+}
+/** One-click problems worth showing before saving. */
+export function contactProblem(e) {
+  for (const p of e.phones) if (p.value.trim() && !/^[\d+\-() .*#,;/x]*\d[\d+\-() .*#,;/x]*$/.test(p.value)) return `"${p.value}" is not a phone number.`
+  for (const m of e.emails) if (m.value.trim() && !/^[^\s@]+@[^\s@]+$/.test(m.value.trim())) return `"${m.value}" is not an e-mail address.`
+  if (![e.first, e.last, e.company, ...e.phones.map((p) => p.value), ...e.emails.map((m) => m.value)].some((s) => s.trim())) return 'Enter a name or a number.'
+  return ''
+}

@@ -52,6 +52,7 @@ class LinkService : Service() {
             .createNotificationChannel(NotificationChannel("link", "Connection", NotificationManager.IMPORTANCE_LOW))
         foreground("Looking for your computer")
         contentResolver.registerContentObserver(Uri.parse("content://mms-sms/"), true, observer)
+        contentResolver.registerContentObserver(android.provider.ContactsContract.AUTHORITY_URI, true, people)
         ContextCompat.registerReceiver(this, callReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
@@ -71,6 +72,7 @@ class LinkService : Service() {
         session?.let { s -> thread { s.close() } }
         wake.offer(Unit)
         contentResolver.unregisterContentObserver(observer)
+        contentResolver.unregisterContentObserver(people)
         unregisterReceiver(callReceiver)
         backend.watchSpeaker(false)
         if (LinkService.running === this) LinkService.running = null
@@ -89,6 +91,16 @@ class LinkService : Service() {
 
     // ---- what to announce ----
     private val push = Runnable { session?.session?.changed() }
+    private val peopleChanged = Runnable {
+        messages(this).forgetNames()
+        post { buildJsonObject { put("t", "contacts.changed") } }
+    }
+    private val people = object : ContentObserver(handler) {
+        override fun onChange(self: Boolean, uri: Uri?) {
+            handler.removeCallbacks(peopleChanged)
+            handler.postDelayed(peopleChanged, 1500)
+        }
+    }
     private val observer = object : ContentObserver(handler) {
         override fun onChange(self: Boolean, uri: Uri?) {
             // Several notifications arrive per message; wait for the parts to be written.
@@ -316,6 +328,12 @@ class Backend(private val c: LinkService) : PhoneBackend {
         }
     } catch (e: SecurityException) { "Not allowed. Check Tether Link's permissions on the phone." }
 
+    private val book = ContactBook(c)
+    override fun contactBook() = book.list()
+    override fun contactSave(e: ContactEdit) = book.save(e)
+    override fun contactDelete(id: Long, rev: String) = book.delete(id, rev)
+    override fun contactPhoto(id: Long) = book.photo(id)
+    override fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) = book.setPhoto(id, rev, jpeg)
     override fun recentCalls() = m.recentCalls()
     override fun contacts() = m.contactList()
 

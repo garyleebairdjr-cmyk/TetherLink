@@ -86,4 +86,18 @@ class DeviceTest {
         say("numbers=${addrs.size} same=$same declined=$declined extra=$extra wrong=$wrong")
         assertEquals(0, wrong)
     }
+
+    /** Reads only, and reports counts only. */
+    @Test fun contactBookReadsWithinReason() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val t = System.nanoTime()
+        val b = ContactBook(c).list()
+        val l = b["contacts"]!!.jsonArray.map { it.jsonObject }
+        val ms = (System.nanoTime() - t) / 1_000_000
+        fun n(f: (kotlinx.serialization.json.JsonObject) -> Boolean) = l.count(f)
+        val photo = l.filter { it["photo"]!!.jsonPrimitive.content.isNotEmpty() }
+        val got = photo.take(20).count { ContactBook(c).photo(it["id"]!!.jsonPrimitive.content.toLong()) != null }
+        android.util.Log.i("TetherLinkTest", "contacts=${l.size} editable=${n { it["editable"]!!.jsonPrimitive.content == "true" }} withPhone=${n { it["phones"]!!.jsonArray.isNotEmpty() }} " +
+            "noRev=${n { it["rev"]!!.jsonPrimitive.content.isEmpty() }} noName=${n { it["name"]!!.jsonPrimitive.content.isEmpty() }} photos=${photo.size} read=$got/${minOf(20, photo.size)} accounts=${b["accounts"]!!.jsonArray.size} bytes=${b.toString().length} ms=$ms")
+    }
 }

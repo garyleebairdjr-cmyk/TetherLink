@@ -5,6 +5,38 @@ import java.io.*
 import kotlin.test.*
 
 class UnitTest {
+    private fun edit(s: String) = ContactEdit.parse(Json.parseToJsonElement(s).jsonObject)
+    @Test fun contactEditsAreChecked() {
+        val e = edit("""{"id":0,"first":" Ana ","phones":[{"value":"+1 (555) 010-0123","type":"mobile"}],"emails":[]}""")
+        assertEquals("Ana", e.first); assertEquals(emptyList(), e.phones[0].ids)
+        for (bad in listOf(
+            """{"phones":[],"emails":[]}""", """{"first":"A","emails":[]}""", """{"id":-1,"first":"A","phones":[],"emails":[]}""",
+            """{"first":"A","phones":[{"value":"call me","type":"mobile"}],"emails":[]}""", """{"first":"A","phones":[{"value":"5550100","type":"zzz"}],"emails":[]}""",
+            """{"first":"A","phones":[],"emails":[{"value":"not mail","type":"home"}]}""", """{"first":"${"x".repeat(101)}","phones":[],"emails":[]}""",
+        )) assertFailsWith<ContactException>(bad) { edit(bad) }
+    }
+    @Test fun contactPlanTouchesOnlyWhatChanged() {
+        fun v(s: String, vararg ids: Long) = ContactValue(ids.toList(), s, "mobile", "")
+        val owned = mapOf(1L to v("111"), 2L to v("222"), 3L to v("222"), 4L to v("444"))
+        val p = ContactEdit.plan(owned, listOf(v("111", 1), v("999", 2, 3), v("555")))
+        assertEquals(listOf(4L), p.delete)
+        assertEquals(listOf(2L, 3L), p.update.map { it.first })
+        assertEquals(listOf("555"), p.insert.map { it.value })
+        assertFailsWith<ContactException> { ContactEdit.plan(owned, listOf(v("1", 77))) } // a row of someone else
+        assertFailsWith<ContactException> { ContactEdit.plan(owned, listOf(v("1", 1), v("2", 1))) }
+        val mixed = mapOf(1L to v("111"), 2L to ContactValue(emptyList(), "111", "home", ""))
+        assertTrue(ContactEdit.plan(mixed, listOf(v("111", 1, 2))).update.isEmpty())
+        assertEquals(ContactEdit.Plan(emptyList(), emptyList(), emptyList()), ContactEdit.plan(owned, listOf(v("111", 1), v("222", 2, 3), v("444", 4))))
+    }
+    @Test fun contactPictures() {
+        fun p(b: ByteArray) = ContactPhoto.parse(buildJsonObject { put("data", java.util.Base64.getEncoder().encodeToString(b)) })
+        assertNull(ContactPhoto.parse(buildJsonObject { put("data", "") }))
+        assertEquals(4, p(byteArrayOf(-1, -40, -1, 0))!!.size)
+        assertFailsWith<ContactException> { p("<svg/>".toByteArray()) }
+        assertFailsWith<ContactException> { p(ByteArray(ContactPhoto.MAX + 10) { -1 }) }
+        assertFailsWith<ContactException> { ContactPhoto.parse(buildJsonObject { put("data", "%%%") }) }
+    }
+
     @Test fun dialingIsLimitedToPlainNumbers() {
         assertEquals("+15550100123", Dial.clean(" +1 (555) 010-0123 "))
         for (bad in listOf("", "*21*5550100#", "#31#555", "5550100,1", "5550100;1", "mom", "1", "1+2", "++12", "1234567890123456", "٥٥٥٠١٠٠")) assertNull(Dial.clean(bad), bad)

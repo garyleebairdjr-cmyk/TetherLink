@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -52,4 +52,26 @@ test('names, numbers and times', () => {
 test('messages are grouped by day and sender', () => {
   const t = new Date(2026, 2, 1, 9).getTime(), m = (date, sender) => ({ date, sender, out: false })
   assert.deepEqual(layout([m(t, 'a'), m(t + 1000, 'a'), m(t + 2000, 'b'), m(t + 864e5, 'b')]).map((r) => [r.day, r.first]), [[true, true], [false, false], [false, true], [true, true]])
+})
+
+test('contacts are matched by number or exact name, never when unsure', () => {
+  const c = (name, ...n) => ({ name, company: '', phones: n.map((value) => ({ value })), emails: [] })
+  const list = [c('Ana Lopez', '+1 (555) 010-0123'), c('Luis', '555-010-0199', '88022'), c('luis', '5550100155'), c('Mo', '555-010-0199')]
+  const ix = indexPeople(list)
+  assert.equal(numberKey('+15550100123'), numberKey('(555) 010-0123'))
+  assert.equal(numberKey('12'), '')
+  assert.equal(matchPicture('Ana_Lopez.JPG', ix), list[0])
+  assert.equal(matchPicture('1-555-010-0123.png', ix), list[0])
+  assert.equal(matchPicture('Luis.jpg', ix), null) // two people
+  assert.equal(matchPicture('5550100199.jpg', ix), null) // shared number
+  assert.equal(matchPicture('IMG_2041.jpg', ix), null)
+  assert.deepEqual(findContacts(list, '0155'), [list[2]])
+  assert.deepEqual(findContacts(list, 'ana'), [list[0]])
+})
+test('contact edits are checked before saving', () => {
+  const e = (o) => ({ first: '', last: '', company: '', phones: [], emails: [], ...o })
+  assert.equal(contactProblem(e({ first: 'Ana', phones: [{ value: '' }] })), '')
+  assert.match(contactProblem(e({})), /name or a number/)
+  assert.match(contactProblem(e({ phones: [{ value: 'call me' }] })), /not a phone/)
+  assert.match(contactProblem(e({ emails: [{ value: 'x' }] })), /not an e-mail/)
 })

@@ -25,6 +25,12 @@ interface PhoneBackend {
     /** Recent calls, newest first. Throws SecurityException without permission. */
     fun recentCalls(): JsonArray
     fun contacts(): JsonArray
+    /** {contacts, accounts, canEdit}. The rest throw [ContactException] with a message for the user. */
+    fun contactBook(): JsonObject = throw ContactException("Contacts are not available.")
+    fun contactSave(e: ContactEdit): Long = throw ContactException("Contacts are not available.")
+    fun contactDelete(id: Long, rev: String) { throw ContactException("Contacts are not available.") }
+    fun contactPhoto(id: Long): ByteArray? = null
+    fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) { throw ContactException("Contacts are not available.") }
     /** Bonds with the computer by Bluetooth; may wait for the user. Null on success. */
     fun btPair(address: String): String? = "Bluetooth pairing is not available on this phone."
     /** The computer will be reachable at these addresses from now on. */
@@ -129,6 +135,19 @@ class Session(
         result(cid, r)
     }
 
+    /** Like [once]: a repeated id never creates a second contact. */
+    private fun contact(m: JsonObject, f: () -> Long) {
+        val cid = m.str("cid")
+        if (!ledger.claim(cid)) return
+        var id = 0L
+        val err = try { id = f(); "" }
+            catch (e: ContactException) { e.message.orEmpty() }
+            catch (e: SecurityException) { "Allow Edit contacts in Tether Link on the phone first." }
+            catch (e: Exception) { "The phone could not make this change." }
+        ledger.finish(cid, if (err.isEmpty()) "sent" else "failed", err)
+        send(buildJsonObject { put("t", "contact.result"); put("cid", cid); put("ok", err.isEmpty()); put("error", err); put("id", id) })
+    }
+
     private fun handle(m: JsonObject) {
         when (m.type) {
             "ping" -> send(buildJsonObject { put("t", "pong") })
@@ -145,6 +164,26 @@ class Session(
             "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
             "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
             "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            "contacts.get" -> {
+                val (book, err) = try { backend.contactBook() to "" }
+                    catch (e: SecurityException) { null to "Allow Texts and contacts in Tether Link on the phone to see contacts." }
+                    catch (e: ContactException) { null to e.message.orEmpty() }
+                // In pieces, so a large address book fits the frame limit.
+                val pieces = (book?.get("contacts") as? JsonArray).orEmpty().chunked(300).ifEmpty { listOf(emptyList()) }
+                pieces.forEachIndexed { i, piece ->
+                    send(buildJsonObject {
+                        put("t", "contacts"); put("seq", i); put("last", i == pieces.size - 1); put("contacts", JsonArray(piece)); put("error", err)
+                        if (i == 0) { put("accounts", book?.get("accounts") ?: JsonArray(emptyList())); put("canEdit", book?.get("canEdit") ?: JsonPrimitive(false)) }
+                    })
+                }
+            }
+            "contact.save" -> contact(m) { backend.contactSave(ContactEdit.parse(m)) }
+            "contact.delete" -> contact(m) { backend.contactDelete(m.long("id"), m.str("rev")); m.long("id") }
+            "contact.photo.set" -> contact(m) { backend.contactPhotoSet(m.long("id"), m.str("rev"), ContactPhoto.parse(m)); m.long("id") }
+            "contact.photo.get" -> (m["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.take(50).forEach { id ->
+                val b = try { backend.contactPhoto(id) } catch (e: Exception) { null }
+                send(buildJsonObject { put("t", "contact.photo"); put("id", id); put("data", b?.let { java.util.Base64.getEncoder().encodeToString(it) } ?: "") })
+            }
             // Waits for the user, so it must not hold up anything else.
             "bt.pair" -> kotlin.concurrent.thread(isDaemon = true) {
                 val err = try { backend.btPair(m.str("addr")) } catch (e: Exception) { "The phone could not start Bluetooth pairing." }

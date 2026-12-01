@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, code: null, ask: null, bt: null, now: Date.now(),
+  pairing: null, code: null, ask: null, bt: null, goto: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -31,8 +31,10 @@ export const fetchCalls = (contacts) => app.status.via && call('calls_get', { co
 export function openCalls(number = '', name = '') {
   app.view = 'calls'
   if (number) { app.calls.number = number; app.calls.name = name }
-  fetchCalls(true)
+  fetchCalls(false)
 }
+/** Opens the chat with a number, or a new text to it. */
+export function openChat(number) { app.goto = number; app.view = 'chats' }
 export const idle = () => (app.status.call?.state ?? 'idle') === 'idle'
 let dialTimer
 export async function dial() {
@@ -59,7 +61,7 @@ export async function copy(text) {
 }
 
 export function start(extra) {
-  loadSettings(); refresh(); loadThreads()
+  loadSettings(); refresh().then(() => extra({ t: 'status' })); loadThreads()
   const tick = setInterval(() => (app.now = Date.now()), 1000)
   const off = listen('hub', ({ payload: e }) => {
     if (['status', 'routes', 'notif.posted', 'notif.removed', 'call'].includes(e.t)) refresh()
@@ -75,7 +77,7 @@ export function start(extra) {
     }
     // The call log is written shortly after a call ends.
     if (e.t === 'call' && e.state === 'idle' && app.view === 'calls') setTimeout(() => fetchCalls(false), 2000)
-    if (e.t === 'status' && app.view === 'calls') refresh().then(() => fetchCalls(true))
+    if (e.t === 'status' && app.view === 'calls') refresh().then(() => fetchCalls(false))
     if (e.t === 'net') loadNet()
     if (e.t === 'pair.code') app.code = e
     if (e.t === 'bt.waiting') app.bt = { waiting: true, code: null, name: '' }

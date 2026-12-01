@@ -143,6 +143,29 @@ class InteropTest {
         cmd("dial c 911"); assertTrue("emergency" in wait("call.result"))
         assertEquals(listOf("5550100"), f.dialed.toList())
     }
+    @Test fun contactsListSaveDeleteAndPictures() {
+        val p = pair(); val saved = CopyOnWriteArrayList<ContactEdit>(); val done = CopyOnWriteArrayList<String>()
+        session(p, object : PhoneBackend by Fake() {
+            override fun contactBook() = buildJsonObject { putJsonArray("contacts") { repeat(650) { i -> addJsonObject { put("id", i + 1); put("name", "n$i") } } }; putJsonArray("accounts") {}; put("canEdit", true) }
+            override fun contactSave(e: ContactEdit): Long { if (e.rev == "old") throw ContactException("changed on the phone"); saved += e; return 42 }
+            override fun contactDelete(id: Long, rev: String) { done += "delete $id $rev" }
+            override fun contactPhoto(id: Long) = if (id == 1L) byteArrayOf(1, 2, 3) else null
+            override fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) { done += "photo ${jpeg?.size}" }
+        })
+        wait("\"t\":\"threads\"")
+        cmd("raw {\"t\":\"contacts.get\"}")
+        val sizes = List(3) { Json.parseToJsonElement(wait("\"t\":\"contacts\"").substringAfter("EVENT ")).jsonObject }
+        assertEquals(listOf(300, 300, 50), sizes.map { it["contacts"]!!.jsonArray.size }); assertEquals(JsonPrimitive(true), sizes[2]["last"])
+        val body = "\"first\":\"Ana\",\"phones\":[],\"emails\":[]"
+        cmd("raw {\"t\":\"contact.save\",\"cid\":\"a\",\"id\":0,$body}"); assertTrue("\"id\":42" in wait("contact.result"))
+        cmd("raw {\"t\":\"contact.save\",\"cid\":\"a\",\"id\":0,$body}") // the same click again
+        cmd("raw {\"t\":\"contact.save\",\"cid\":\"b\",\"id\":5,\"rev\":\"old\",$body}"); wait("contact.result").let { assertTrue("changed on the phone" in it && "\"ok\":false" in it) }
+        cmd("raw {\"t\":\"contact.delete\",\"cid\":\"c\",\"id\":7,\"rev\":\"r\"}"); wait("contact.result")
+        cmd("raw {\"t\":\"contact.photo.set\",\"cid\":\"d\",\"id\":7,\"rev\":\"r\",\"data\":\"/9j/AA==\"}"); wait("contact.result")
+        cmd("raw {\"t\":\"contact.photo.set\",\"cid\":\"e\",\"id\":7,\"rev\":\"r\",\"data\":\"\"}"); wait("contact.result")
+        cmd("raw {\"t\":\"contact.photo.get\",\"ids\":[1,2]}"); assertTrue("AQID" in wait("contact.photo\"")); assertTrue("\"data\":\"\"" in wait("contact.photo\""))
+        assertEquals(1, saved.size); assertEquals(listOf("delete 7 r", "photo 4", "photo null"), done.toList())
+    }
     @Test fun bluetoothPairingRequestReportsBack() {
         val p = pair()
         session(p, object : PhoneBackend by Fake() { override fun btPair(address: String) = if (address == "AA:BB:CC:DD:EE:FF") null else "bad" })

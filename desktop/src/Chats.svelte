@@ -1,7 +1,8 @@
 <script>
   import { tick } from 'svelte'
   import { app, call, say, openCalls, loadThreads } from './state.svelte.js'
-  import { linkify, sendModes, when, layout, dayLabel, dialable } from './lib.js'
+  import { linkify, sendModes, when, layout, dayLabel, dialable, numberKey } from './lib.js'
+  import { byNumber, newContact, people } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   let msgs = $state([]), problems = $state([]), limit = $state(100), atEnd = $state(false), draft = $state(''), chosen = $state(null), search = $state(''), unread = $state(false), images = $state({}), newTo = $state('')
@@ -12,6 +13,16 @@
   const mode = $derived(modes.find((m) => m.mode === chosen) ?? modes[0])
   const rows = $derived(layout(msgs))
   const isImage = (m) => /^image\/(jpeg|png|gif|webp)$/.test(m)
+
+  $effect(() => {
+    const n = app.goto
+    if (!n) return
+    app.goto = null
+    const t = app.threads.find((t) => !t.group && t.addresses?.length === 1 && numberKey(t.addresses[0]) === numberKey(n))
+    if (t) open(t); else { app.view = 'new'; app.current = null; newTo = n }
+  })
+  const solo = $derived(app.current && !app.current.group && dialable(app.current.addresses?.[0]) ? app.current.addresses[0] : '')
+  const known = $derived(solo ? byNumber(solo) : null)
 
   export async function loadMsgs(stick = false) {
     if (!app.current) { msgs = []; return }
@@ -60,7 +71,7 @@
   <div class="threads">
     {#each shown as t (t.id)}
       <button class="thread" class:on={app.current?.id === t.id} class:unread={t.unread > 0} onclick={() => open(t)}>
-        <Avatar name={t.title} group={t.group} size={44} />
+        <Avatar name={t.title} number={t.group ? '' : t.addresses?.[0] ?? ''} group={t.group} size={44} />
         <span class="mid"><span class="row"><span class="cut title">{t.title}</span><span class="dim">{when(t.date)}</span></span>
           <span class="row"><span class="cut dim">{t.snippet}</span>{#if t.unread}<span class="badge">{t.unread}</span>{/if}</span></span>
       </button>
@@ -71,8 +82,9 @@
   {#if app.current || composing}
     <header>
       {#if composing}<input bind:value={newTo} placeholder="Phone numbers, separated by commas" aria-label="To" />
-      {:else}<Avatar name={app.current.title} group={app.current.group} size={36} /><b class="cut">{app.current.title}</b>
-        {#if !app.current.group && dialable(app.current.addresses?.[0])}<button class="icon" aria-label="Call" title="Call" onclick={() => openCalls(app.current.addresses[0], app.current.title)}><Icon name="phone" /></button>{/if}{/if}
+      {:else}<Avatar name={app.current.title} number={app.current.group ? '' : app.current.addresses?.[0] ?? ''} group={app.current.group} size={36} /><b class="cut">{app.current.title}</b>
+        {#if solo}<button class="icon" aria-label={known ? 'Show contact' : 'Add to contacts'} title={known ? 'Show contact' : 'Add to contacts'} onclick={() => { if (known) { people.selected = known.id; people.edit = null; app.view = 'contacts' } else newContact(solo) }}><Icon name={known ? 'people' : 'plus'} /></button>{/if}
+        {#if solo}<button class="icon" aria-label="Call" title="Call" onclick={() => openCalls(app.current.addresses[0], app.current.title)}><Icon name="phone" /></button>{/if}{/if}
     </header>
     <div class="msgs" bind:this={list}>
       {#if !composing}

@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
 
 private val TEXTS = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS,
     Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)
+private val EDIT = arrayOf(Manifest.permission.WRITE_CONTACTS)
 private val CALLS = arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS,
     Manifest.permission.CALL_PHONE)
 private val OTHER = buildList {
@@ -167,6 +168,7 @@ private fun Screen(a: MainActivity) {
             val battery = a.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(a.packageName)
             val steps = listOf(
                 Todo("Texts and contacts", "Read and send texts, and show names", has(TEXTS)) { perms.launch(TEXTS) },
+                Todo("Edit contacts", "Add, change and delete contacts and their pictures from the computer", has(EDIT)) { perms.launch(EDIT) },
                 Todo("Calls", "Show callers and recent calls; answer, decline and place calls", has(CALLS)) { perms.launch(CALLS) },
                 Todo("Nearby devices and alerts", "Connect by Bluetooth and show the connection status", has(OTHER)) { perms.launch(OTHER) },
                 Todo("Notification access", "Show notifications on the computer and reply through Google Messages", listener) {

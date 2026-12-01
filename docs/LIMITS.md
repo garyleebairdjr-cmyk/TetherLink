@@ -16,6 +16,9 @@
 - **Calls.** Audio stays on the phone. Speaker on/off needs the special access "Manage
   ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline use deprecated Android APIs.
 - **Placing calls.** Emergency numbers and `*`/`#` codes are refused. With two SIMs the phone may ask which to use.
+- **Contacts** are stored on the phone, so edits to Google contacts sync to Google. Parts that come
+  from read-only apps are never edited. Not shown: addresses, notes, birthdays, groups. Contact
+  details are not stored on the computer; pictures chosen as "only this computer" are, unencrypted.
 - **Local cache** is not encrypted on disk; it is readable only by your user account.
 - **Code pairing** trusts you to compare the digits. QR pairing does not need that.
 - **GNOME** has no inline reply, and tray clicks open a menu.

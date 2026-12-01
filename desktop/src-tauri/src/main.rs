@@ -6,6 +6,7 @@ mod firewall;
 mod lan;
 mod net;
 mod notify;
+mod photos;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -158,6 +159,38 @@ fn dial(h: H, number: String) -> Res<()> {
     let cid = pairing::b64(&pairing::random32()[..16]);
     need(h.request(json!({"t":"call.dial","cid":cid,"number":number})))
 }
+#[tauri::command]
+fn contacts_get(h: H) -> Res<()> {
+    need(h.request(json!({"t":"contacts.get"})))
+}
+/// Sends one contact change (save, delete or picture) and returns the id its result will carry.
+#[tauri::command]
+fn contact_change(h: H, kind: String, change: serde_json::Map<String, Value>) -> Res<String> {
+    let t = match kind.as_str() {
+        "save" => "contact.save",
+        "delete" => "contact.delete",
+        "photo" => "contact.photo.set",
+        _ => return Err("unknown change".into()),
+    };
+    let cid = pairing::b64(&pairing::random32()[..16]);
+    let mut m = change;
+    m.insert("t".into(), json!(t));
+    m.insert("cid".into(), json!(cid));
+    need(h.request(Value::Object(m)))?;
+    Ok(cid)
+}
+#[tauri::command]
+fn contact_photos(h: H, ids: Vec<i64>) -> Res<()> {
+    need(h.request(json!({"t":"contact.photo.get","ids":ids})))
+}
+#[tauri::command(async)]
+fn local_photos(s: S) -> Value {
+    json!(photos::all(&s.dir))
+}
+#[tauri::command(async)]
+fn local_photo_set(s: S, key: String, data: String) -> Res<()> {
+    photos::set(&s.dir, &key, &data)
+}
 /// A picture as a data URL, or null after asking the phone for it.
 #[tauri::command]
 fn part(h: H, id: i64, mime: String) -> Res<Option<String>> {
@@ -308,7 +341,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, part, save_part,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_answer
         ])
@@ -333,6 +367,8 @@ fn main() {
                 .inner_size(1000.0, 680.0)
                 .min_inner_size(640.0, 420.0)
                 .visible(!hidden)
+                // Lets pictures be dropped onto a contact.
+                .disable_drag_drop_handler()
                 .build()?;
             // Closing the window keeps running in the tray, unless the user chose otherwise.
             let w2 = win.clone();

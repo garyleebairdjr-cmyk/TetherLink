@@ -11,7 +11,7 @@
   async function applyPort() { if (await saveConfig({ port: +port })) say(`Now using port ${port}`); setTimeout(loadNet, 400) }
   async function toggleLink(k, v) { await saveConfig({ [k]: v }); setTimeout(loadNet, 400) }
   async function forget() {
-    if (await confirm('Unpair this phone and delete all its messages from this computer? They stay on the phone.', 'Unpair and delete')) { await call('forget'); app.current = null; app.threads = []; refresh(); loadThreads() }
+    if (await confirm('Unpair this phone and delete all its messages from this computer? They stay on the phone. Contact pictures kept only on this computer stay here.', 'Unpair and delete')) { await call('forget'); app.current = null; app.threads = []; refresh(); loadThreads() }
   }
   const diagnostics = $derived([`Tether Link ${app.settings?.version} (${app.settings?.os})`, `Connected: ${app.status.via ?? 'no'}`, `Wi-Fi: ${c?.wifi ? 'on' : 'off'}, port ${c?.port}, ${app.net?.listening ? 'listening' : 'not listening'}`, app.net?.error, `Bluetooth: ${c?.bluetooth ? 'on' : 'off'}`, `Firewall: ${app.net?.firewall ? app.net.firewall.product + ', ' + app.net.firewall.state : 'not checked'}`].filter(Boolean).join('\n'))
 </script>

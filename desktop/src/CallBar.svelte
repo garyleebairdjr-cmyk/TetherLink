@@ -8,7 +8,7 @@
   const line = $derived(c.state === 'ringing' ? 'Incoming call' : c.ctl?.phase === 'dialing' ? 'Calling…' : c.ctl?.phase === 'held' ? 'On hold' : c.ctl?.since > 0 ? clock(app.now - c.ctl.since) : 'On your phone')
 </script>
 <div class="bar" class:ring={c.state === 'ringing'} role="alert">
-  <Avatar name={c.name} size={36} />
+  <Avatar name={c.name} number={c.number} size={36} />
   <div class="who"><b>{who}</b><span>{line}</span></div>
   {#if c.state === 'ringing'}
     <button class="pill" onclick={() => act('mute')}>Silence</button>

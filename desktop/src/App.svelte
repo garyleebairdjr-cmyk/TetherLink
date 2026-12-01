@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte'
   import { app, call, start, openCalls, btAnswer } from './state.svelte.js'
+  import Contacts from './Contacts.svelte'
+  import { event as peopleEvent, loadLocal } from './people.svelte.js'
   import Chats from './Chats.svelte'
   import Calls from './Calls.svelte'
   import Notifs from './Notifs.svelte'
@@ -11,7 +13,7 @@
   let chats = $state()
   const unread = $derived(app.threads.reduce((n, t) => n + (t.unread > 0 ? 1 : 0), 0))
   const busy = $derived(app.status.call?.state === 'ringing' || app.status.call?.state === 'active')
-  const nav = $derived([['chats', 'Chats', 'chat', unread], ['calls', 'Calls', 'phone', 0], ['notifs', 'Notifications', 'bell', app.status.notifs.length]])
+  const nav = $derived([['chats', 'Chats', 'chat', unread], ['calls', 'Calls', 'phone', 0], ['contacts', 'Contacts', 'people', 0], ['notifs', 'Notifications', 'bell', app.status.notifs.length]])
   const go = (v) => (v === 'calls' ? openCalls() : (app.view = v))
   const pairing = $derived(app.pairing || app.code || (!app.status.peer && app.view !== 'settings'))
 
@@ -23,8 +25,10 @@
     else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); chats?.step(e.key === 'ArrowDown' ? 1 : -1) }
     else if (e.key === 'Escape' && app.view !== 'chats') app.view = 'chats'
   }
+  onMount(() => { loadLocal() })
   onMount(() => start((e) => {
     chats?.event(e)
+    peopleEvent(e)
     if (e.t === 'open') { const t = app.threads.find((t) => t.id === e.thread); if (t) { app.view = 'chats'; setTimeout(() => chats?.open(t)) } else app.view = 'notifs' }
   }))
 </script>
@@ -40,6 +44,7 @@
   </nav>
   {#if pairing}<Pair />
   {:else if app.view === 'calls'}<Calls />
+  {:else if app.view === 'contacts'}<Contacts />
   {:else if app.view === 'notifs'}<Notifs />
   {:else if app.view === 'settings'}<Settings />{/if}
   <!-- Kept alive so a draft survives switching views. -->
