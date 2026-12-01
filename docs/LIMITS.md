@@ -18,6 +18,13 @@
 - **GNOME** has no inline reply, and tray clicks open a menu.
 - **Windows and macOS** are untested. Bluetooth is Linux-only.
 
+# To do
+- **Show the Wi-Fi name when pairing (desktop).** On the pairing screen, show the Wi-Fi network
+  this computer is on, if available, and tell the user to make sure the phone is connected to
+  the same one. With no name available (wired, Wi-Fi off, unreadable), fall back to a plain
+  "same network" message. Found in first real pairing attempt: the phone and computer were on
+  different networks, and nothing on screen said so.
+
 # Later (v2)
 - **Call audio** by Bluetooth hands-free. Linux: needs a newer PipeWire than Ubuntu 24.04 has.
   Windows: needs a packaged app with a restricted capability; developers report failures.
