@@ -39,8 +39,8 @@ class NotifService : NotificationListenerService() {
         val n = s.notification ?: return
         if (s.packageName == packageName || n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0) return
         val e = n.extras
-        val newest = e.getParcelableArray(Notification.EXTRA_MESSAGES)
-            ?.let { Notification.MessagingStyle.Message.getMessagesFromBundleArray(it) }?.lastOrNull()
+        val newest = if (android.os.Build.VERSION.SDK_INT >= 30) e.getParcelableArray(Notification.EXTRA_MESSAGES)
+            ?.let { Notification.MessagingStyle.Message.getMessagesFromBundleArray(it) }?.lastOrNull() else null
         val title = (e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: e.getCharSequence(Notification.EXTRA_TITLE) ?: "").toString()
         val text = (newest?.text ?: e.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: e.getCharSequence(Notification.EXTRA_TEXT) ?: "").toString()
         if (title.isEmpty() && text.isEmpty()) return

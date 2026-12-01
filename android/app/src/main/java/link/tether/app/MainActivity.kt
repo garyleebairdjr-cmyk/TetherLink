@@ -1,6 +1,16 @@
 package link.tether.app
 
 import android.Manifest
+import android.app.AppOpsManager
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
@@ -13,6 +23,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -32,9 +43,10 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
-            MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { Screen(this) }
+            MaterialTheme(if (isSystemInDarkTheme()) DARK else LIGHT) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen(this) }
             }
         }
     }
@@ -93,42 +105,40 @@ private fun Screen(a: MainActivity) {
     }
     fun has(p: Array<String>) = p.all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
+    var showDone by remember { mutableStateOf(false) }
+    var askUnpair by remember { mutableStateOf(false) }
+
     Column(
-        Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Tether Link", style = MaterialTheme.typography.headlineMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).background(Brush.linearGradient(listOf(Color(0xFF5874FF), Color(0xFF2B3DB5))), RoundedCornerShape(11.dp)), Alignment.Center) {
+                Image(painterResource(R.drawable.ic_link), null, Modifier.size(30.dp))
+            }
+            Text("Tether Link", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        }
         key(tick) {
             val paired = prefs.fingerprint != null
-            Text(if (paired) LinkService.state else "Not paired with a computer yet")
-            if (busy.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-
-            Heading("Permissions")
-            Step("Texts and contacts", "Read and send texts, show names", has(TEXTS)) { perms.launch(TEXTS) }
-            Step("Calls", "Show callers and recent calls, answer, decline and place calls", has(CALLS)) { perms.launch(CALLS) }
-            Step("Bluetooth and notifications", "Fallback connection, status", has(OTHER)) { perms.launch(OTHER) }
-            val listener = Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
-                .contains(ComponentName(a, NotifService::class.java).flattenToString())
-            Step("Notification access", "Mirror notifications and reply through Google Messages", listener) {
-                a.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
-            val pm = a.getSystemService(PowerManager::class.java)
-            Step("Run in the background", "Stay connected when the screen is off", pm.isIgnoringBatteryOptimizations(a.packageName)) {
-                a.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${a.packageName}")))
-            }
-            if (!has(TEXTS) || !listener) Column {
-                Text("If Android says a setting is restricted: open App info, the ⋮ menu, then \"Allow restricted settings\".",
-                    style = MaterialTheme.typography.bodySmall)
-                TextButton({ a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }) { Text("Open App info") }
+            val up = LinkService.session != null && LinkService.state.startsWith("Connected")
+            Panel(if (up) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(12.dp).background(if (up) Color(0xFF1E9E50) else MaterialTheme.colorScheme.outline, CircleShape))
+                    Text(if (up) "Connected" else if (paired) "Not connected" else "Not paired yet", style = MaterialTheme.typography.titleLarge)
+                }
+                Text(if (paired) LinkService.state else "Connect this phone to your computer to read and answer texts, notifications and calls there.")
+                if (busy.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
 
-            if (!paired) {
-                Heading("Pair")
-                Text("On your computer, open Tether Link and choose Pair phone.")
+            if (!paired) Panel {
+                Text("Pair with your computer", style = MaterialTheme.typography.titleMedium)
+                Text("1. Join the Wi-Fi network your computer is on.\n2. On the computer, open Tether Link and choose Show pairing code.\n3. Scan it here.")
                 Button({ scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the code on your computer")) },
-                    enabled = busy.isEmpty()) { Text("Scan code") }
-                OutlinedTextField(manual, { manual = it }, label = { Text("No camera? Computer's IP address") }, singleLine = true)
+                    Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text("Scan code") }
+                HorizontalDivider()
+                Text("No camera?", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(manual, { manual = it }, Modifier.fillMaxWidth(), label = { Text("Address shown on the computer") }, singleLine = true)
                 OutlinedButton({
                     pairing("Pairing…") {
                         val host = manual.trim().substringBeforeLast(':', manual.trim())
@@ -143,17 +153,62 @@ private fun Screen(a: MainActivity) {
                             prefs.pair(p, listOf(addr))
                         }
                     }
-                }, enabled = busy.isEmpty() && manual.isNotBlank()) { Text("Pair with a 6-digit code") }
-            } else {
-                Heading("Computer")
-                Text(prefs.name)
-                OutlinedButton({
-                    thread { runCatching { LinkService.session?.session?.send(kotlinx.serialization.json.buildJsonObject { put("t", kotlinx.serialization.json.JsonPrimitive("unpair")) }) }
-                        prefs.unpair(); a.stopService(Intent(a, LinkService::class.java)) }
-                }) { Text("Unpair") }
+                }, Modifier.fillMaxWidth(), enabled = busy.isEmpty() && manual.isNotBlank()) { Text("Pair with a 6-digit code") }
             }
+
+            val listener = Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
+                .contains(ComponentName(a, NotifService::class.java).flattenToString())
+            val battery = a.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(a.packageName)
+            val steps = listOf(
+                Todo("Texts and contacts", "Read and send texts, and show names", has(TEXTS)) { perms.launch(TEXTS) },
+                Todo("Calls", "Show callers and recent calls; answer, decline and place calls", has(CALLS)) { perms.launch(CALLS) },
+                Todo("Nearby devices and alerts", "Connect by Bluetooth and show the connection status", has(OTHER)) { perms.launch(OTHER) },
+                Todo("Notification access", "Show notifications on the computer and reply through Google Messages", listener) {
+                    a.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                },
+                Todo("Run in the background", "Stay connected when the screen is off", battery) {
+                    a.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${a.packageName}")))
+                },
+            )
+            val done = steps.count { it.done }
+            Panel {
+                Text("Setup", style = MaterialTheme.typography.titleMedium)
+                Text(if (done == steps.size) "Everything is allowed." else "$done of ${steps.size} done. Each is optional, but its feature needs it.")
+                LinearProgressIndicator({ done / steps.size.toFloat() }, Modifier.fillMaxWidth())
+                steps.filter { !it.done || showDone }.forEach { Step(it) }
+                if (done > 0) TextButton({ showDone = !showDone }) { Text(if (showDone) "Hide finished" else "Show finished") }
+                if (!has(TEXTS) || !listener) Column {
+                    Text("If Android says a setting is restricted: open App info, the ⋮ menu, then \"Allow restricted settings\".", style = MaterialTheme.typography.bodySmall)
+                    TextButton({ a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }) { Text("Open App info") }
+                }
+            }
+            val inCall = a.getSystemService(AppOpsManager::class.java)
+                .unsafeCheckOpNoThrow("android:manage_ongoing_calls", android.os.Process.myUid(), a.packageName) == AppOpsManager.MODE_ALLOWED
+            Panel {
+                Text("In-call controls", style = MaterialTheme.typography.titleMedium)
+                Text(if (inCall) "Ready: speaker, mute, hold and keypad can be used from the computer."
+                    else "Optional: speaker, mute, hold and keypad from the computer. Needs a one-time setup over USB; see the test guide.")
+            }
+            if (paired) Panel {
+                Text("Computer", style = MaterialTheme.typography.titleMedium)
+                Text(prefs.name)
+                OutlinedButton({ askUnpair = true }) { Text("Unpair") }
+            }
+            Text("Version ${a.packageManager.getPackageInfo(a.packageName, 0).versionName}. Free software, GPL-3.0. No account, no cloud, no tracking.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    if (askUnpair) AlertDialog(
+        onDismissRequest = { askUnpair = false },
+        title = { Text("Unpair from ${prefs.name}?") },
+        text = { Text("If it is connected, the computer also deletes its copy of your messages. Nothing on this phone is deleted.") },
+        confirmButton = { TextButton({
+            askUnpair = false
+            thread { runCatching { LinkService.session?.session?.send(kotlinx.serialization.json.buildJsonObject { put("t", kotlinx.serialization.json.JsonPrimitive("unpair")) }) }
+                prefs.unpair(); a.stopService(Intent(a, LinkService::class.java)) }
+        }) { Text("Unpair") } },
+        dismissButton = { TextButton({ askUnpair = false }) { Text("Cancel") } },
+    )
     ask?.let { (n, code, f) ->
         AlertDialog(
             onDismissRequest = { f.complete(false); ask = null },
@@ -165,11 +220,29 @@ private fun Screen(a: MainActivity) {
     }
 }
 
-@Composable private fun Heading(t: String) = Text(t, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+private val LIGHT = lightColorScheme(
+    primary = Color(0xFF3B50D6), onPrimary = Color.White, primaryContainer = Color(0xFFE0E5FF), onPrimaryContainer = Color(0xFF111B52),
+    background = Color(0xFFF5F6FA), surface = Color.White, surfaceContainer = Color.White, surfaceVariant = Color(0xFFECEEF6),
+)
+private val DARK = darkColorScheme(
+    primary = Color(0xFF8FA0FF), onPrimary = Color(0xFF0D1230), primaryContainer = Color(0xFF2A3364), onPrimaryContainer = Color(0xFFE0E5FF),
+    background = Color(0xFF12141C), surface = Color(0xFF191C27), surfaceContainer = Color(0xFF191C27), surfaceVariant = Color(0xFF262B3A),
+)
 
-@Composable private fun Step(title: String, why: String, done: Boolean, go: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Column(Modifier.weight(1f)) { Text(title); Text(why, style = MaterialTheme.typography.bodySmall) }
-        if (done) Text("Done", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.primary) else TextButton(go) { Text("Allow") }
+private class Todo(val title: String, val why: String, val done: Boolean, val go: () -> Unit)
+
+@Composable private fun Panel(color: Color = MaterialTheme.colorScheme.surfaceContainer, inner: @Composable ColumnScope.() -> Unit) =
+    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(18.dp), color) {
+        Column(Modifier.padding(18.dp), Arrangement.spacedBy(10.dp), content = inner)
+    }
+
+@Composable private fun Step(t: Todo) {
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(t.title, fontWeight = FontWeight.Medium)
+            Text(t.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (t.done) Text("Allowed", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        else FilledTonalButton(t.go) { Text("Allow") }
     }
 }
