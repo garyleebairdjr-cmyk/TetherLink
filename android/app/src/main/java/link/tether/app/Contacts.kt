@@ -35,10 +35,10 @@ class ContactBook(private val c: Context) {
 
     private fun raws(contact: Long? = null): List<Raw> {
         val uploads = ContentResolver.getSyncAdapterTypes().filter { it.authority == ContactsContract.AUTHORITY && it.supportsUploading() }.map { it.accountType }.toSet()
-        return rows(RawContacts.CONTENT_URI, arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.ACCOUNT_TYPE, RawContacts.ACCOUNT_NAME, RawContacts.VERSION, RawContacts.RAW_CONTACT_IS_READ_ONLY),
+        return rows(RawContacts.CONTENT_URI, arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.ACCOUNT_TYPE, RawContacts.ACCOUNT_NAME, RawContacts.VERSION),
             "${RawContacts.DELETED}=0" + if (contact != null) " AND ${RawContacts.CONTACT_ID}=$contact" else "", null, RawContacts._ID) {
             val type = it.getString(2)
-            Raw(it.getLong(0), it.getLong(1), type, it.getString(3), it.getInt(4), it.getInt(5) == 0 && (type == null || type == SAMSUNG_LOCAL || type in uploads))
+            Raw(it.getLong(0), it.getLong(1), type, it.getString(3), it.getInt(4), type == null || type == SAMSUNG_LOCAL || type in uploads)
         }
     }
     private fun rev(l: List<Raw>) = l.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.version}" }
