@@ -1,0 +1,81 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { dialable } from './lib.js'
+
+export const app = $state({
+  status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
+  pairing: null, code: null, ask: null, now: Date.now(),
+  calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
+})
+
+let sayTimer
+export function say(t) { app.toast = t; clearTimeout(sayTimer); sayTimer = setTimeout(() => (app.toast = ''), 6000) }
+/** Undefined means it failed and the user was told. */
+export const call = (c, a) => invoke(c, a).catch((e) => { say(String(e)); return undefined })
+export const refresh = async () => { app.status = (await call('status')) ?? app.status }
+export async function loadThreads() {
+  app.threads = (await call('threads')) ?? app.threads
+  if (app.current) app.current = app.threads.find((t) => t.id === app.current.id) ?? null
+}
+export async function loadSettings() { app.settings = (await call('settings_get')) ?? app.settings; theme() }
+export async function loadNet() { app.net = (await call('net_info')) ?? app.net }
+export function theme() { document.documentElement.dataset.theme = app.settings?.config.theme ?? 'system' }
+export async function saveConfig(change) {
+  const config = { ...app.settings.config, ...change }
+  const ok = (await call('settings_set', { config })) !== undefined
+  await loadSettings()
+  return ok
+}
+export async function pair() { app.code = null; app.pairing = (await call('pair_open')) ?? null; loadNet() }
+export const fetchCalls = (contacts) => app.status.via && call('calls_get', { contacts })
+export function openCalls(number = '', name = '') {
+  app.view = 'calls'
+  if (number) { app.calls.number = number; app.calls.name = name }
+  fetchCalls(true)
+}
+export const idle = () => (app.status.call?.state ?? 'idle') === 'idle'
+let dialTimer
+export async function dial() {
+  const number = dialable(app.calls.number)
+  if (!number || !app.status.via || app.calls.dialing || !idle()) return
+  app.calls.dialing = true
+  clearTimeout(dialTimer); dialTimer = setTimeout(() => (app.calls.dialing = false), 8000)
+  if ((await call('dial', { number })) === undefined) app.calls.dialing = false
+}
+export const act = (action) => call('call_action', { action })
+/** An in-app yes/no question. */
+export const confirm = (text, yes) => new Promise((done) => (app.ask = { text, yes, done: (v) => { app.ask = null; done(v) } }))
+
+export async function copy(text) {
+  try { await navigator.clipboard.writeText(text) } catch {
+    const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove()
+  }
+  say('Copied')
+}
+
+export function start(extra) {
+  loadSettings(); refresh(); loadThreads()
+  const tick = setInterval(() => (app.now = Date.now()), 1000)
+  const off = listen('hub', ({ payload: e }) => {
+    if (['status', 'routes', 'notif.posted', 'notif.removed', 'call'].includes(e.t)) refresh()
+    if (e.t === 'threads' || e.t === 'status') loadThreads()
+    if (e.t === 'send.result' && e.state === 'failed') say('Not sent: ' + e.error)
+    if (e.t === 'call.result') {
+      if (e.action === 'dial') app.calls.dialing = false
+      if (!e.ok) say(e.error)
+    }
+    if (e.t === 'calls') {
+      app.calls.recent = e.calls; app.calls.note = e.error; app.calls.loaded = true
+      if (e.contacts) app.calls.people = e.contacts
+    }
+    // The call log is written shortly after a call ends.
+    if (e.t === 'call' && e.state === 'idle' && app.view === 'calls') setTimeout(() => fetchCalls(false), 2000)
+    if (e.t === 'status' && app.view === 'calls') refresh().then(() => fetchCalls(true))
+    if (e.t === 'net') loadNet()
+    if (e.t === 'pair.code') app.code = e
+    if (e.t === 'pair.ended') { app.code = null; app.pairing = null; say('Pairing was cancelled') }
+    if (e.t === 'paired') { app.code = null; app.pairing = null; refresh(); say('Paired with ' + e.name) }
+    extra(e)
+  })
+  return () => { clearInterval(tick); off.then((f) => f()) }
+}

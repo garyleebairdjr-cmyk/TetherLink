@@ -56,3 +56,38 @@ export function callKind(c) {
   const len = s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`
   return (KINDS[c.type] ?? 'Call') + (s > 0 ? ' · ' + len : '')
 }
+
+export const initials = (name) => {
+  const w = (name || '').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter((x) => /^\p{L}/u.test(x))
+  return (w.length > 1 ? w[0][0] + w[w.length - 1][0] : (w[0] ?? '').slice(0, 1)).toUpperCase()
+}
+/** A steady color per person. */
+export const hue = (s) => [...(s || '')].reduce((h, c) => (h * 31 + c.codePointAt(0)) % 360, 7)
+
+/** Display form only; what is dialed is never changed by this. */
+export function formatPhone(n) {
+  const s = (n ?? '').replace(/[^\d+*#]/g, '')
+  const m = /^(\+?1)?(\d{3})(\d{3})(\d{4})$/.exec(s)
+  if (m && (m[1] || s.length === 10)) return `${m[1] ? '+1 ' : ''}(${m[2]}) ${m[3]}-${m[4]}`
+  return /^\d{7}$/.test(s) ? `${s.slice(0, 3)}-${s.slice(3)}` : s || (n ?? '')
+}
+export function clock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000)), p = (x) => String(x).padStart(2, '0')
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`
+}
+export function dayLabel(ms, now = Date.now()) {
+  const d = new Date(ms), n = new Date(now), y = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1)
+  if (d.toDateString() === n.toDateString()) return 'Today'
+  if (d.toDateString() === y.toDateString()) return 'Yesterday'
+  return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() !== n.getFullYear() ? { year: 'numeric' } : {}) })
+}
+/** Marks where a new day or a new run of messages from one person starts. */
+export function layout(msgs) {
+  let last
+  return msgs.map((m) => {
+    const day = !last || new Date(last.date).toDateString() !== new Date(m.date).toDateString()
+    const first = day || last.out !== m.out || last.sender !== m.sender || m.date - last.date > 6e5
+    last = m
+    return { m, day, first }
+  })
+}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -39,4 +39,17 @@ test('people are found by name or by digits', () => {
 test('call descriptions', () => {
   assert.equal(callKind({ type: 'missed', duration: 0 }), 'Missed')
   assert.equal(callKind({ type: 'outgoing', duration: 125 }), 'Outgoing · 2 min')
+})
+
+test('names, numbers and times', () => {
+  assert.deepEqual(['Ana Lopez', 'ana', '+1 555', '', '🙂 Bo'].map(initials), ['AL', 'A', '', '', 'B'])
+  assert.deepEqual(['+15550100123', '5550100123', '5550100', '88022', '+447700900123'].map(formatPhone), ['+1 (555) 010-0123', '(555) 010-0123', '555-0100', '88022', '+447700900123'])
+  assert.equal(dialable(formatPhone('+15550100123')), '+15550100123')
+  assert.deepEqual([clock(65000), clock(3661000), clock(-5)], ['1:05', '1:01:01', '0:00'])
+  const now = new Date(2026, 2, 1, 9).getTime()
+  assert.deepEqual([dayLabel(now, now), dayLabel(new Date(2026, 1, 28, 23).getTime(), now)], ['Today', 'Yesterday'])
+})
+test('messages are grouped by day and sender', () => {
+  const t = new Date(2026, 2, 1, 9).getTime(), m = (date, sender) => ({ date, sender, out: false })
+  assert.deepEqual(layout([m(t, 'a'), m(t + 1000, 'a'), m(t + 2000, 'b'), m(t + 864e5, 'b')]).map((r) => [r.day, r.first]), [[true, true], [false, false], [false, true], [true, true]])
 })

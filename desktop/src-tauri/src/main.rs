@@ -241,14 +241,21 @@ pub fn show(app: &AppHandle) {
     }
 }
 
-fn badge(app: &AppHandle, unread: i64) {
+fn badge(app: &AppHandle, hub: &Hub) {
+    let unread = hub.store().unread().unwrap_or(0);
+    let online = !hub.status()["via"].is_null();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_badge_count((unread > 0).then_some(unread));
     }
     if let Some(t) = app.tray_by_id("tray") {
-        let img = if unread > 0 { tauri::include_image!("icons/tray-unread.png") } else { tauri::include_image!("icons/tray.png") };
+        let img = match (unread > 0, online) {
+            (true, _) => tauri::include_image!("icons/tray-unread.png"),
+            (false, true) => tauri::include_image!("icons/tray.png"),
+            (false, false) => tauri::include_image!("icons/tray-offline.png"),
+        };
         let _ = t.set_icon(Some(img as Image));
-        let _ = t.set_tooltip(Some(if unread > 0 { format!("Tether Link: {unread} unread") } else { "Tether Link".into() }));
+        let state = if online { "connected" } else { "phone not connected" };
+        let _ = t.set_tooltip(Some(if unread > 0 { format!("Tether Link: {unread} unread, {state}") } else { format!("Tether Link: {state}") }));
     }
 }
 
@@ -310,14 +317,14 @@ fn main() {
 
             let handle = app.handle().clone();
             let mut events = hub.events();
-            badge(&handle, hub.store().unread().unwrap_or(0));
+            badge(&handle, &hub);
             tauri::async_runtime::spawn(async move {
                 use tokio::sync::broadcast::error::RecvError;
                 loop {
                     match events.recv().await {
                         Ok(v) => {
                             if v["t"] == "threads" || v["t"] == "status" {
-                                badge(&handle, hub.store().unread().unwrap_or(0));
+                                badge(&handle, &hub);
                             }
                             notify::event(&handle, &hub, &v);
                             let _ = handle.emit("hub", v);
