@@ -43,8 +43,10 @@ object Crypto {
 }
 
 /** What a desktop's QR code says. */
-class PairQr(val fingerprint: ByteArray, val secret: ByteArray, val name: String, val addresses: List<Pair<String, Int>>) {
+class PairQr(val fingerprint: ByteArray, val secret: ByteArray, val name: String, val addresses: List<Pair<String, Int>>, val bluetooth: String? = null) {
     companion object {
+        private val MAC = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
+        fun mac(s: String?) = s?.uppercase()?.takeIf(MAC::matches)
         fun parse(text: String): PairQr {
             val uri = try { URI(text.trim()) } catch (e: Exception) { throw ProtocolException("not a Tether Link code") }
             if (uri.scheme != "tetherlink" || uri.host != "pair") throw ProtocolException("not a Tether Link code")
@@ -57,7 +59,7 @@ class PairQr(val fingerprint: ByteArray, val secret: ByteArray, val name: String
                 val port = a.substringAfterLast(':', "").toIntOrNull() ?: return@mapNotNull null
                 if (port !in 1..65535) null else a.substringBeforeLast(':').trim('[', ']') to port
             }
-            return PairQr(Crypto.unb64x32(q["fp"] ?: ""), Crypto.unb64x32(q["s"] ?: ""), q["n"] ?: "Computer", addrs)
+            return PairQr(Crypto.unb64x32(q["fp"] ?: ""), Crypto.unb64x32(q["s"] ?: ""), q["n"] ?: "Computer", addrs, mac(q["b"]))
         }
     }
 }

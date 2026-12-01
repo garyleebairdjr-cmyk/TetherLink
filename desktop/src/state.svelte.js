@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, code: null, ask: null, now: Date.now(),
+  pairing: null, code: null, ask: null, bt: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -43,6 +43,11 @@ export async function dial() {
   if ((await call('dial', { number })) === undefined) app.calls.dialing = false
 }
 export const act = (action) => call('call_action', { action })
+export async function btStart() {
+  const asked = await call('bt_start')
+  if (asked !== undefined) app.bt = { waiting: true, code: app.bt?.code ?? null, name: app.bt?.name ?? '', asked }
+}
+export function btAnswer(yes) { call('bt_answer', { yes }); if (yes) app.bt = { ...app.bt, code: null, confirmed: true }; else app.bt = null }
 /** An in-app yes/no question. */
 export const confirm = (text, yes) => new Promise((done) => (app.ask = { text, yes, done: (v) => { app.ask = null; done(v) } }))
 
@@ -73,6 +78,11 @@ export function start(extra) {
     if (e.t === 'status' && app.view === 'calls') refresh().then(() => fetchCalls(true))
     if (e.t === 'net') loadNet()
     if (e.t === 'pair.code') app.code = e
+    if (e.t === 'bt.waiting') app.bt = { waiting: true, code: null, name: '' }
+    if (e.t === 'bt.code') app.bt = { waiting: true, code: e.code, name: e.name }
+    if (e.t === 'bt.paired') { app.bt = null; say('Bluetooth is paired with ' + e.name) }
+    if (e.t === 'bt.result' && !e.ok) { say(e.error); call('bt_stop') }
+    if (e.t === 'bt.ended') { app.bt = null; if (e.error) say('Bluetooth pairing: ' + e.error) }
     if (e.t === 'pair.ended') { app.code = null; app.pairing = null; say('Pairing was cancelled') }
     if (e.t === 'paired') { app.code = null; app.pairing = null; refresh(); say('Paired with ' + e.name) }
     extra(e)

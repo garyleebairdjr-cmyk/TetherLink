@@ -21,7 +21,7 @@ Each message is an object with a string field `t` (type). Unknown types and unkn
 fields are ignored.
 
 ## Pairing by QR
-QR text: `tetherlink://pair?v=1&fp=<fpD>&s=<secret>&n=<name>&a=<ip:port,...>`
+QR text: `tetherlink://pair?v=1&fp=<fpD>&s=<secret>&n=<name>&a=<ip:port,...>`, optionally `&b=<Bluetooth address>`, used when no address in `a` answers
 `fp` and `s` are unpadded base64url of 32 bytes. The secret is one-time, expires after
 two minutes, and is discarded after three wrong proofs.
 
@@ -65,6 +65,8 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
 | `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`} when the phone allows in-call control |
 | `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off`/`mic.on`/`mic.off`/`hold.on`/`hold.off`/`tone.` + one of `0-9*#` |
+| `bt.pair` | D | `addr`: ask the phone to bond with this Bluetooth address |
+| `bt.result` | P | `ok`, `error` |
 | `addrs` | D | `addrs`: where the computer will listen from now on |
 | `calls.get` | D | `contacts` (also send contacts) |
 | `calls` | P | `calls` (up to 100, newest first), `contacts` if asked, `error`. Not stored by the computer |

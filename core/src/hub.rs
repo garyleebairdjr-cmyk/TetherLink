@@ -351,7 +351,7 @@ impl Hub {
                 lock(&self.live).call = v.clone();
                 self.emit(v);
             }
-            "call.result" | "calls" => self.emit(v),
+            "call.result" | "calls" | "bt.result" => self.emit(v),
             "unpair" => {
                 self.forget()?;
                 return Ok(false);

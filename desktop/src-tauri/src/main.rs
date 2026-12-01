@@ -202,18 +202,63 @@ fn free_path(dir: PathBuf, name: &str) -> PathBuf {
         .find(|p| !p.exists())
         .unwrap()
 }
-#[tauri::command]
-fn pair_open(h: H) -> Res<Value> {
-    if PORT.load(Ordering::SeqCst) == 0 {
-        return Err("Pairing needs Wi-Fi. Turn it on under Settings, Connection; you can switch to Bluetooth afterwards.".into());
+/// This computer's Bluetooth address if Bluetooth is turned on in the settings and works.
+async fn bt_address(on: bool) -> Res<String> {
+    if !on {
+        return Err("Bluetooth is turned off in Settings".into());
     }
-    let addrs = lan::addresses(PORT.load(Ordering::SeqCst));
-    let text = h.open_pairing(&addrs);
-    let svg = qrcode::QrCode::new(text.as_bytes()).map_err(e)?.render::<qrcode::render::svg::Color>().min_dimensions(280, 280).build();
-    Ok(json!({"qr": format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)), "addrs": addrs}))
+    #[cfg(target_os = "linux")]
+    return bluetooth::address().await;
+    #[cfg(not(target_os = "linux"))]
+    Err("Bluetooth is not available on this system yet".into())
+}
+/// Starts pairing mode. If the phone is connected, it is asked to start pairing by itself.
+#[tauri::command]
+async fn bt_start(app: AppHandle, h: H<'_>, s: S<'_>) -> Res<bool> {
+    let on = s.cfg.borrow().bluetooth;
+    let addr = bt_address(on).await?;
+    #[cfg(target_os = "linux")]
+    bluetooth::start(app);
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await; // let pairing mode come up first
+    Ok(h.request(json!({"t":"bt.pair","addr":addr})))
 }
 #[tauri::command]
-fn pair_close(h: H) {
+fn bt_stop(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    app.state::<bluetooth::Pairing>().stop();
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+}
+#[tauri::command]
+fn bt_answer(app: AppHandle, yes: bool) {
+    #[cfg(target_os = "linux")]
+    app.state::<bluetooth::Pairing>().answer(yes);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, yes);
+}
+#[tauri::command]
+async fn pair_open(app: AppHandle, h: H<'_>, s: S<'_>) -> Res<Value> {
+    let port = PORT.load(Ordering::SeqCst);
+    let on = s.cfg.borrow().bluetooth;
+    let bt = bt_address(on).await;
+    if let (0, Err(x)) = (port, &bt) {
+        return Err(format!("Neither Wi-Fi nor Bluetooth is ready. {x}"));
+    }
+    let addrs = if port == 0 { vec![] } else { lan::addresses(port) };
+    let mut text = h.open_pairing(&addrs);
+    if let Ok(a) = &bt {
+        text += &format!("&b={}", a.replace(':', "%3A"));
+        #[cfg(target_os = "linux")]
+        bluetooth::start(app);
+    }
+    let svg = qrcode::QrCode::new(text.as_bytes()).map_err(e)?.render::<qrcode::render::svg::Color>().min_dimensions(280, 280).build();
+    Ok(json!({"qr": format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)), "addrs": addrs, "bluetooth": bt.is_ok()}))
+}
+#[tauri::command]
+fn pair_close(app: AppHandle, h: H) {
+    bt_stop(app);
     h.close_pairing()
 }
 #[tauri::command]
@@ -265,7 +310,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart
+            firewall_fix, restart, bt_start, bt_stop, bt_answer
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
@@ -277,6 +322,8 @@ fn main() {
             }
             let hub = Hub::new(&dir, &gethostname::gethostname().to_string_lossy())?;
             app.manage(hub.clone());
+            #[cfg(target_os = "linux")]
+            app.manage(bluetooth::Pairing::default());
 
             let (cfg, cfg_rx) = tokio::sync::watch::channel(config::Config::load(&config::Config::layers(&dir)));
             let hidden = std::env::args().any(|a| a == "--hidden") || cfg.borrow().start_hidden;

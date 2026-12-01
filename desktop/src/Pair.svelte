@@ -13,7 +13,7 @@
   {:else if app.pairing}
     <h1>Scan with Tether Link on your phone</h1>
     <img class="qr" src={app.pairing.qr} alt="Pairing code" />
-    <p class="net"><Icon name="wifi" /> {#if app.net?.wifiName}This computer is on <b>{app.net.wifiName}</b>. Connect your phone to the same Wi-Fi.{:else}Your phone must be on the same network as this computer.{/if}</p>
+    <p class="net"><Icon name="wifi" /> {#if app.net?.wifiName}This computer is on <b>{app.net.wifiName}</b>. Connect your phone to the same Wi-Fi.{:else}Your phone must be on the same network as this computer.{/if}{#if app.pairing.bluetooth} Without Wi-Fi, scanning the code pairs by Bluetooth.{/if}</p>
     <p class="dim">The code works once, for two minutes. No camera? On the phone, enter {app.pairing.addrs.join(' or ') || 'this computer’s address'}.</p>
     <div class="acts"><button onclick={pair}>New code</button><button onclick={() => { app.pairing = null; call('pair_close') }}>Cancel</button></div>
   {:else}

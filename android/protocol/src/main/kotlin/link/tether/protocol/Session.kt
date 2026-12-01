@@ -25,6 +25,8 @@ interface PhoneBackend {
     /** Recent calls, newest first. Throws SecurityException without permission. */
     fun recentCalls(): JsonArray
     fun contacts(): JsonArray
+    /** Bonds with the computer by Bluetooth; may wait for the user. Null on success. */
+    fun btPair(address: String): String? = "Bluetooth pairing is not available on this phone."
     /** The computer will be reachable at these addresses from now on. */
     fun moved(addresses: List<Pair<String, Int>>) {}
     /** Starts a call to a number accepted by [Dial.clean]. Null on success. */
@@ -143,6 +145,11 @@ class Session(
             "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
             "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
             "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            // Waits for the user, so it must not hold up anything else.
+            "bt.pair" -> kotlin.concurrent.thread(isDaemon = true) {
+                val err = try { backend.btPair(m.str("addr")) } catch (e: Exception) { "The phone could not start Bluetooth pairing." }
+                run { send(buildJsonObject { put("t", "bt.result"); put("ok", err == null); put("error", err ?: "") }) }
+            }
             "addrs" -> m.strings("addrs").take(8).mapNotNull { a ->
                 val host = a.substringBeforeLast(':', "")
                 a.substringAfterLast(':').toIntOrNull()?.takeIf { host.isNotEmpty() && it in 1..65535 }?.let { host to it }

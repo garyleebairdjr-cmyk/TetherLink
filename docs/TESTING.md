@@ -15,7 +15,7 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.2.0_amd64.deb
+    sudo apt install ./dist/tether-link_0.2.1_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
@@ -62,7 +62,7 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 9c | During a call: Mute, Keypad, Speaker, Hold | Each works and the panel follows the phone |
 | 9d | Settings → Connection: change the port while connected | The phone reconnects on the new port |
 | 10 | Turn the phone's Wi-Fi off and on | Reconnects without duplicate messages |
-| 11 | Pair by Bluetooth in both systems' settings, then turn Wi-Fi off | "Connected by Bluetooth" within about two minutes |
+| 11 | Settings → Connection → **Pair by Bluetooth**, compare codes, then turn the phone's Wi-Fi off | "Connected by Bluetooth" within about two minutes |
 | 12 | Settings → Unpair | Messages are gone from the computer |
 
 For 4 to 6, use a contact who knows you are testing.

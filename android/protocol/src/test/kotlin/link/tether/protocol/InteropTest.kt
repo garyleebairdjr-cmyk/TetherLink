@@ -143,6 +143,17 @@ class InteropTest {
         cmd("dial c 911"); assertTrue("emergency" in wait("call.result"))
         assertEquals(listOf("5550100"), f.dialed.toList())
     }
+    @Test fun bluetoothPairingRequestReportsBack() {
+        val p = pair()
+        session(p, object : PhoneBackend by Fake() { override fun btPair(address: String) = if (address == "AA:BB:CC:DD:EE:FF") null else "bad" })
+        wait("\"t\":\"threads\"")
+        cmd("btpair AA:BB:CC:DD:EE:FF"); assertTrue("\"ok\":true" in wait("bt.result"))
+        cmd("btpair junk"); assertTrue("\"ok\":false" in wait("bt.result"))
+    }
+    @Test fun wrongPinIsReportedAsOtherIdentity() {
+        val e = assertFailsWith<java.io.IOException> { open(ByteArray(32)) }
+        assertTrue("not the copy" in Reach.explain("Desk", listOf(e), true, true), e.toString())
+    }
     @Test fun phoneLearnsNewAddresses() {
         val p = pair(); val got = LinkedBlockingQueue<List<Pair<String, Int>>>()
         session(p, object : PhoneBackend by Fake() { override fun moved(addresses: List<Pair<String, Int>>) { got += addresses } })

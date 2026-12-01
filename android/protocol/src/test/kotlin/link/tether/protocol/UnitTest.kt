@@ -19,6 +19,7 @@ class UnitTest {
         assertTrue("Cannot reach Desk" in say(slow))
         assertTrue("Cannot reach Desk" in say(java.net.ConnectException("ENETUNREACH (Network is unreachable)")))
         assertTrue("Cannot reach Desk" in say())
+        assertTrue("not the copy" in say(javax.net.ssl.SSLHandshakeException("x").apply { initCause(java.security.cert.CertificateException("not the paired computer")) }, refused))
         assertTrue("not on Wi-Fi" in say(slow, wifi = false))
         assertTrue("secure connection" in say(javax.net.ssl.SSLException("pin")))
         assertTrue("Bluetooth is not available" in say(refused, bt = false))
@@ -39,6 +40,9 @@ class UnitTest {
         val z = Crypto.b64(ByteArray(32))
         val q = PairQr.parse("tetherlink://pair?v=1&fp=$z&s=$z&n=G%C3%A4r%20%26&a=10.0.0.2%3A47110%2C%5Bfe80%3A%3A1%5D%3A5%2Cjunk")
         assertEquals("Gär &", q.name)
+        assertNull(q.bluetooth)
+        assertEquals("AA:BB:CC:DD:EE:0F", PairQr.parse("tetherlink://pair?v=1&fp=$z&s=$z&n=x&a=&b=AA%3ABB%3ACC%3ADD%3AEE%3A0F").let { assertTrue(it.addresses.isEmpty()); it.bluetooth })
+        assertNull(PairQr.parse("tetherlink://pair?v=1&fp=$z&s=$z&b=junk").bluetooth)
         assertEquals(listOf("10.0.0.2" to 47110, "fe80::1" to 5), q.addresses)
         for (bad in listOf("", "https://x", "tetherlink://pair?v=2&fp=$z&s=$z", "tetherlink://pair?v=1&fp=AA&s=$z", "tetherlink://other?v=1"))
             assertFailsWith<ProtocolException>(bad) { PairQr.parse(bad) }

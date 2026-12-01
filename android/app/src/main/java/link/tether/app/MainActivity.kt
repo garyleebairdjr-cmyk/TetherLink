@@ -94,6 +94,12 @@ private fun Screen(a: MainActivity) {
             val qr = PairQr.parse(text)
             val key = Keys.device()
             val tls = qr.addresses.firstNotNullOfOrNull { runCatching { LinkService.dial(it, key, qr.fingerprint) }.getOrNull() }
+                ?: qr.bluetooth?.let { mac ->
+                    // No way through on Wi-Fi: pair by Bluetooth instead.
+                    a.runOnUiThread { busy = "Pairing by Bluetooth. Confirm the code on both devices." }
+                    Bt.bond(a, mac)?.let { throw ProtocolException("Could not reach the computer on Wi-Fi. $it") }
+                    Bt.dial(a, mac, key, qr.fingerprint)
+                }
                 ?: throw ProtocolException("Could not reach the computer. Check that both are on the same Wi-Fi and its firewall allows port ${qr.addresses.firstOrNull()?.second ?: 47110}.")
             tls.use { prefs.pair(Pairing.byQr(it, key, qr, LinkService.deviceName(a)), qr.addresses) }
         }
@@ -127,7 +133,7 @@ private fun Screen(a: MainActivity) {
                     Text(if (up) "Connected" else if (paired) "Not connected" else "Not paired yet", style = MaterialTheme.typography.titleLarge)
                 }
                 Text(if (paired) LinkService.state else "Connect this phone to your computer to read and answer texts, notifications and calls there.")
-                if (busy.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy.isNotEmpty()) { Text(busy); LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
 

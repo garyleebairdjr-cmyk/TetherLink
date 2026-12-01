@@ -229,20 +229,10 @@ class LinkService : Service() {
         val ad = getSystemService(BluetoothManager::class.java)?.adapter?.takeIf { it.isEnabled } ?: return null
         for (d in ad.bondedDevices.orEmpty()) {
             if (d.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.COMPUTER) continue
-            val s = try { d.createRfcommSocketToServiceRecord(BT_UUID) } catch (e: Exception) { continue }
-            val guard = handler.postDelayed2(20_000) { try { s.close() } catch (_: Exception) {} }
-            try {
-                s.connect()
-                return TlsStream(s.inputStream, s.outputStream, key, fp).also { it.handshake() }
-            } catch (e: Exception) {
-                try { s.close() } catch (_: Exception) {}
-            } finally {
-                handler.removeCallbacks(guard)
-            }
+            try { return Bt.dial(d, key, fp) } catch (e: Exception) { failures += e }
         }
         return null
     }
-    private fun Handler.postDelayed2(ms: Long, f: () -> Unit) = Runnable(f).also { postDelayed(it, ms) }
 
     class Active(val session: Session, private val tls: TlsStream, val bluetooth: Boolean) { fun close() = tls.close() }
 
@@ -342,6 +332,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
         return null
     }
 
+    override fun btPair(address: String) = Bt.bond(c, address)
     override fun moved(addresses: List<Pair<String, Int>>) = c.moved(addresses)
 
     /** Runs [f] on the main thread, then waits for the check it returns. */

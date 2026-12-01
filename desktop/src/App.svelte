@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte'
-  import { app, call, start, openCalls } from './state.svelte.js'
+  import { app, call, start, openCalls, btAnswer } from './state.svelte.js'
   import Chats from './Chats.svelte'
   import Calls from './Calls.svelte'
   import Notifs from './Notifs.svelte'
@@ -46,6 +46,7 @@
   <div class="chats" hidden={pairing || !['chats', 'new'].includes(app.view)}><Chats bind:this={chats} /></div>
 </main>
 {#if app.ask}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label={app.ask.text}><p>{app.ask.text}</p><div><button onclick={() => app.ask.done(false)}>Cancel</button><button class="danger" onclick={() => app.ask.done(true)}>{app.ask.yes}</button></div></div></div>{/if}
+{#if app.bt?.code}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label="Bluetooth pairing code"><p><b>{app.bt.name || 'A device'}</b> wants to pair by Bluetooth. Does it show this code?</p><p class="btcode">{app.bt.code.slice(0, 3)} {app.bt.code.slice(3)}</p><div><button onclick={() => btAnswer(false)}>No, cancel</button><button class="primary" onclick={() => btAnswer(true)}>They match</button></div></div></div>{/if}
 {#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}
 <style>
   main { flex: 1; display: flex; min-height: 0; } .chats { flex: 1; display: flex; min-width: 0; min-height: 0; } .chats[hidden] { display: none; }
@@ -54,5 +55,6 @@
   nav .ic b { position: absolute; top: -3px; right: 2px; min-width: 18px; border-radius: 99px; background: var(--end); color: #fff; font-weight: 600; font-size: 11px; line-height: 18px; padding: 0 5px; text-align: center; } .gap { flex: 1; } .up { color: var(--go-ink) !important; }
   .update { display: flex; gap: 14px; justify-content: center; align-items: center; padding: 8px; background: var(--accent); color: var(--on-accent); } .update button { color: var(--ink); }
   .veil { position: fixed; inset: 0; background: #0009; display: grid; place-items: center; } .dialog { background: var(--panel); border-radius: 16px; padding: 22px; width: min(420px, 90vw); } .dialog p { margin: 0 0 18px; } .dialog div { display: flex; justify-content: flex-end; gap: 8px; }
+  .btcode { font-size: 38px; letter-spacing: 4px; text-align: center; font-variant-numeric: tabular-nums; }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 80vw; background: var(--ink-panel); color: #fff; padding: 10px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0004; }
 </style>

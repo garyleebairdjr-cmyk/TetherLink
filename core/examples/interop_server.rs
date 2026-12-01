@@ -35,6 +35,7 @@ async fn main() {
                 "page" => { h.request(json!({"t":"thread.get","thread":1,"before":now_ms(),"limit":50})); }
                 "call" => { let a = w.next().unwrap(); h.request(json!({"t":"call.action","action":a})); }
                 "addrs" => { h.request(json!({"t":"addrs","addrs":[w.next().unwrap()]})); }
+                "btpair" => { h.request(json!({"t":"bt.pair","addr":w.next().unwrap()})); }
                 "calls" => { h.request(json!({"t":"calls.get","contacts":true})); }
                 "dial" => { let c = w.next().unwrap().to_string(); h.request(json!({"t":"call.dial","cid":c,"number":w.next().unwrap()})); }
                 "part" => { h.request(json!({"t":"part.get","part":7})); }
