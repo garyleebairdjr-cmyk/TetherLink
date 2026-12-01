@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import java.io.*
 import java.nio.ByteBuffer
 import javax.net.ssl.*
+import kotlin.concurrent.withLock
 import java.net.Socket
 import java.security.Principal
 import java.security.PrivateKey
@@ -59,7 +60,7 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
         useClientMode = true
         enabledProtocols = arrayOf("TLSv1.3")
     }
-    private val writeLock = Any()
+    private val writeLock = java.util.concurrent.locks.ReentrantLock()
     private var net = ByteBuffer.allocate(engine.session.packetBufferSize * 2)
     private var app = ByteBuffer.allocate(engine.session.applicationBufferSize * 2).apply { flip() }
     private val wrapOut = ByteBuffer.allocate(engine.session.packetBufferSize * 2)
@@ -96,7 +97,7 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
         override fun write(b: Int) = write(byteArrayOf(b.toByte()))
         override fun write(b: ByteArray, off: Int, len: Int) {
             val src = ByteBuffer.wrap(b, off, len)
-            synchronized(writeLock) { while (src.hasRemaining()) wrap(src) }
+            writeLock.withLock { while (src.hasRemaining()) wrap(src) }
         }
         override fun flush() = rawOut.flush()
     }
@@ -111,7 +112,7 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
 
     private fun tasks() { while (true) (engine.delegatedTask ?: return).run() }
 
-    private fun wrap(src: ByteBuffer) = synchronized(writeLock) {
+    private fun wrap(src: ByteBuffer) = writeLock.withLock {
         wrapOut.clear()
         val r = engine.wrap(src, wrapOut)
         wrapOut.flip()
@@ -151,7 +152,8 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
     }
 
     override fun close() {
-        try { engine.closeOutbound(); wrap(EMPTY) } catch (_: Exception) {}
+        // Say goodbye only if no writer is stuck; closing the streams below frees a stuck one.
+        if (writeLock.tryLock()) try { engine.closeOutbound(); wrap(EMPTY) } catch (_: Exception) {} finally { writeLock.unlock() }
         try { rawOut.close() } catch (_: Exception) {}
         try { rawIn.close() } catch (_: Exception) {}
     }

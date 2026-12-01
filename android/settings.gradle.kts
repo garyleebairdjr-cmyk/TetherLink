@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "tetherlink"
-include(":protocol")
+include(":protocol", ":app")

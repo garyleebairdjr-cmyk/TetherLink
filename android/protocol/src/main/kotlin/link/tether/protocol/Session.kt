@@ -6,7 +6,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-/** What the phone can do; implemented by the app and by a fake in tests. Called on one worker thread. */
+/**
+ * What the phone can do; implemented by the app and by a fake in tests. Called on one worker
+ * thread, except that sends and replies, which can wait for the network, use a second one.
+ */
 interface PhoneBackend {
     fun batch(sms: Long, mms: Long, epoch: String): JsonObject
     fun threads(): JsonArray
@@ -44,6 +47,7 @@ class Session(
 ) {
     var unpaired = false; private set
     private val worker = Executors.newSingleThreadExecutor()
+    private val sender = Executors.newSingleThreadExecutor()
     private val timer = Executors.newSingleThreadScheduledExecutor()
     private val heard = AtomicLong(System.nanoTime())
     @Volatile private var pulled: Triple<Long, Long, String>? = null
@@ -59,8 +63,9 @@ class Session(
         sendThreads()
     }
 
-    private fun run(f: () -> Unit) {
-        try { worker.execute { try { f() } catch (e: Exception) { tls.close() } } } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    private fun run(f: () -> Unit) = run(worker, f)
+    private fun run(on: java.util.concurrent.Executor, f: () -> Unit) {
+        try { on.execute { try { f() } catch (e: Exception) { tls.close() } } } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
 
     /** Blocks until the connection ends. */
@@ -80,10 +85,10 @@ class Session(
                 val m = Frame.read(tls.input)
                 heard.set(System.nanoTime())
                 if (m.type == "unpair") { unpaired = true; return }
-                run { handle(m) }
+                run(if (m.type == "send" || m.type == "notif.reply") sender else worker) { handle(m) }
             }
         } finally {
-            worker.shutdownNow(); timer.shutdownNow(); tls.close()
+            worker.shutdownNow(); timer.shutdownNow(); sender.shutdown(); tls.close()
         }
     }
 
