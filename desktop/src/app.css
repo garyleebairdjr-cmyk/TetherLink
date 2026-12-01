@@ -8,7 +8,7 @@
     --accent: #6fc0b8; --on-accent: #0c1413; --mine: #24433f; --warn: #fdba74; }
 }
 * { box-sizing: border-box; }
-body { margin: 0; height: 100vh; overflow: hidden; }
+body { margin: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
 button, input, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }

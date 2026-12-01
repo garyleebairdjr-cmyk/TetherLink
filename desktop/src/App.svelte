@@ -244,7 +244,7 @@
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 
 <style>
-  main { display: grid; grid-template-columns: 300px 1fr; height: 100vh; }
+  main { display: grid; grid-template-columns: 300px 1fr; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
   aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
   header { padding: 14px 16px 6px; display: flex; flex-direction: column; }
   nav { display: flex; gap: 4px; padding: 4px 12px; }
@@ -282,7 +282,7 @@
   .code { font-size: 44px; letter-spacing: 4px; font-variant-numeric: tabular-nums; margin: 8px 0 20px; }
   .pad { padding: 20px 28px; max-width: 720px; } .scroll { overflow-y: auto; }
   article { border-bottom: 1px solid var(--line); padding: 12px 0; display: grid; gap: 4px; }
-  .call { position: fixed; inset: 0 0 auto 0; z-index: 2; display: flex; gap: 12px; align-items: center; padding: 10px 20px; background: var(--accent); color: var(--on-accent); }
+  .call { display: flex; gap: 12px; align-items: center; padding: 10px 20px; background: var(--accent); color: var(--on-accent); }
   .call button { color: var(--ink); background: var(--panel); border-color: transparent; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 8px; }
 </style>

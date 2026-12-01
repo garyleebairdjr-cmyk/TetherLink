@@ -119,10 +119,11 @@ impl Store {
 
     /// Stores a batch and its cursors together; returns the messages that are new here.
     pub fn apply(&mut self, b: &Batch) -> Result<Vec<Message>> {
-        if b.reset {
-            self.clear_cache()?;
-        }
         let tx = self.db.transaction()?;
+        if b.reset {
+            // Conversations are kept: the phone always sends the complete list separately.
+            tx.execute_batch("DELETE FROM messages; DELETE FROM meta;")?;
+        }
         let mut fresh = vec![];
         for m in &b.messages {
             let known = tx
@@ -267,6 +268,14 @@ mod tests {
         s.apply(&Batch { reset: true, epoch: "f".into(), ..Default::default() }).unwrap();
         assert_eq!(s.cursors().unwrap(), (0, 0, "f".into()));
         assert!(s.messages(1, 9).unwrap().is_empty());
+    }
+    #[test]
+    fn reset_batch_keeps_the_conversation_list() {
+        // The phone announces conversations before its first (reset) batch.
+        let mut s = Store::memory().unwrap();
+        s.set_threads(&[Thread { id: 1, ..Default::default() }]).unwrap();
+        s.apply(&Batch { messages: vec![m("sms", 1, 1, 1)], reset: true, epoch: "e".into(), sms: 1, ..Default::default() }).unwrap();
+        assert_eq!((s.threads().unwrap().len(), s.messages(1, 9).unwrap().len()), (1, 1));
     }
     #[test]
     fn page_follows_deletions_without_touching_newer_messages() {
