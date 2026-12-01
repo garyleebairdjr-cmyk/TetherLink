@@ -1,0 +1,18 @@
+:root {
+  --bg: #f4f5f3; --panel: #fff; --ink: #1c2321; --dim: #66706c; --line: #dfe3e0;
+  --accent: #1f5f5b; --on-accent: #fff; --mine: #d6e8e4; --warn: #9a3412;
+  font: 15px/1.45 "Ubuntu", "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151918; --panel: #1d2322; --ink: #e6ebe9; --dim: #98a39f; --line: #2f3735;
+    --accent: #6fc0b8; --on-accent: #0c1413; --mine: #24433f; --warn: #fdba74; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; overflow: hidden; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; overflow-wrap: anywhere; text-decoration: underline; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; }
