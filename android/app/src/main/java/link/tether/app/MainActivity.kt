@@ -98,7 +98,7 @@ private fun Screen(a: MainActivity) {
                 ?: qr.bluetooth?.let { mac ->
                     // No way through on Wi-Fi: pair by Bluetooth instead.
                     a.runOnUiThread { busy = "Pairing by Bluetooth. Confirm the code on both devices." }
-                    Bt.bond(a, mac)?.let { throw ProtocolException("Could not reach the computer on Wi-Fi. $it") }
+                    Bt.bond(a, mac)?.let { throw ProtocolException(if (qr.addresses.isEmpty()) "$it If it keeps failing, forget the Bluetooth pairing on both devices and pair again." else "Could not reach the computer on Wi-Fi. $it") }
                     Bt.dial(a, mac, key, qr.fingerprint)
                 }
                 ?: throw ProtocolException("Could not reach the computer. Check that both are on the same Wi-Fi and its firewall allows port ${qr.addresses.firstOrNull()?.second ?: 47110}.")

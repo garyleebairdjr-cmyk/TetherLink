@@ -251,7 +251,7 @@ async fn bt_start(app: AppHandle, h: H<'_>, s: S<'_>) -> Res<bool> {
     let on = s.cfg.borrow().bluetooth;
     let addr = bt_address(on).await?;
     #[cfg(target_os = "linux")]
-    bluetooth::start(app);
+    bluetooth::start(app, true);
     #[cfg(not(target_os = "linux"))]
     let _ = app;
     tokio::time::sleep(std::time::Duration::from_millis(1300)).await; // let pairing mode come up first
@@ -271,6 +271,16 @@ fn bt_pick(app: AppHandle, addr: String) -> Res<()> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (app, addr);
+        Err("Bluetooth is not available on this system yet".into())
+    }
+}
+#[tauri::command]
+async fn bt_forget(addr: String) -> Res<()> {
+    #[cfg(target_os = "linux")]
+    return bluetooth::forget(&addr).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = addr;
         Err("Bluetooth is not available on this system yet".into())
     }
 }
@@ -295,9 +305,7 @@ async fn pair_open(app: AppHandle, h: H<'_>, s: S<'_>, via: String) -> Res<Value
     if let Ok(a) = &bt {
         text += &format!("&b={}", a.replace(':', "%3A"));
         #[cfg(target_os = "linux")]
-        if via != "bluetooth" {
-            bluetooth::start(app);
-        }
+        bluetooth::start(app, false);
     }
     let svg = qrcode::QrCode::new(text.as_bytes()).map_err(e)?.render::<qrcode::render::svg::Color>().min_dimensions(280, 280).build();
     Ok(json!({"qr": format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)), "addrs": addrs, "bluetooth": bt.is_ok()}))
@@ -357,7 +365,7 @@ fn main() {
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_answer
+            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_answer
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

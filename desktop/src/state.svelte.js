@@ -94,10 +94,9 @@ export function start(extra) {
     if (e.t === 'bt.connecting') bt({ connecting: e.name, error: '' })
     if (e.t === 'bt.code') bt({ code: e.code, name: e.name })
     if (e.t === 'bt.failed') bt({ connecting: '', code: null, error: e.error })
-    if (e.t === 'bt.paired' && app.pairStep) {
-      call('bt_stop')
+    if (e.t === 'bt.paired' && app.pairStep === 'bt') {
       // Bluetooth is only the path; the phone still has to prove itself to Tether Link.
-      if (app.pairStep === 'bt') { if (app.status.peer && app.status.via) { pairEnd(); say('Bluetooth is ready with ' + e.name) } else pair('btcode') }
+      if (app.status.peer && app.status.via) { pairEnd(); say('Bluetooth is ready with ' + e.name) } else pair('btcode')
     }
     if (e.t === 'bt.result' && !e.ok) bt({ error: e.error })
     if (e.t === 'bt.ended') bt({ on: false, code: null, connecting: '', error: e.error || app.bt?.error || '' })

@@ -2,7 +2,7 @@
 use bluer::rfcomm::{Profile, ReqError, Role};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::{sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
+use std::{sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use tetherlink_core::hub::{Hub, BT_UUID};
 use tokio::sync::oneshot;
@@ -94,8 +94,9 @@ pub async fn address() -> Result<String, String> {
     a.address().await.map(|x| x.to_string()).map_err(|e| e.to_string())
 }
 
-/// Accepts Bluetooth pairing for two minutes. Every request needs the user to confirm the code.
-pub fn start(app: AppHandle) {
+/// Accepts Bluetooth pairing for a few minutes. Every request needs the user to confirm the code.
+/// `look` also searches for phones; searching is left out while a phone is connecting.
+pub fn start(app: AppHandle, look: bool) {
     let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = oneshot::channel();
     let state = app.state::<Pairing>();
@@ -106,7 +107,7 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let say = |v: Value| { let _ = app.emit("hub", v); };
         let end = tokio::select! {
-            r = window(app.clone(), prx) => r,
+            r = window(app.clone(), prx, look) => r,
             _ = rx => Ok(()),
             _ = tokio::time::sleep(WINDOW) => Ok(()),
         };
@@ -130,18 +131,21 @@ impl Drop for Restore {
     }
 }
 
-async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Address>) -> Result<(), String> {
+async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Address>, look: bool) -> Result<(), String> {
     let e = |x: bluer::Error| x.to_string();
     // Let an earlier pairing mode finish restoring the adapter first.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let session = bluer::Session::new().await.map_err(e)?;
     let a = session.default_adapter().await.map_err(|_| "No Bluetooth adapter was found".to_string())?;
     let _restore = Restore(a.clone(), a.is_discoverable().await.unwrap_or(false), a.is_pairable().await.unwrap_or(false));
-    let (ask, own) = (app.clone(), a.clone());
+    // True while this computer runs the pairing. Only its own call knows when that is finished;
+    // "paired" turns true earlier, and stopping then would cancel it and lose the key.
+    let ours = Arc::new(AtomicBool::new(false));
+    let (ask, own, busy) = (app.clone(), a.clone(), ours.clone());
     let agent = bluer::agent::Agent {
         request_default: true,
         request_confirmation: Some(Box::new(move |r| {
-            let (app, a) = (ask.clone(), own.clone());
+            let (app, a, busy) = (ask.clone(), own.clone(), busy.clone());
             Box::pin(async move {
                 let dev = a.device(r.device).map_err(|_| bluer::agent::ReqError::Rejected)?;
                 let name: String = dev.alias().await.unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect();
@@ -151,12 +155,18 @@ async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Ad
                 if !matches!(rx.await, Ok(true)) {
                     return Err(bluer::agent::ReqError::Rejected);
                 }
-                // Bonding finishes just after this returns.
+                if busy.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                // Started by the phone: wait until it has also finished reading our services.
                 tauri::async_runtime::spawn(async move {
                     for _ in 0..40 {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         if dev.is_paired().await.unwrap_or(false) {
-                            bonded(&app, &dev).await;
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            if dev.is_paired().await.unwrap_or(false) {
+                                bonded(&app, &dev).await;
+                            }
                             return;
                         }
                     }
@@ -176,13 +186,16 @@ async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Ad
         // Look for phones until the user picks one; searching would slow pairing down.
         let addr = tokio::select! {
             a = picks.recv() => match a { Some(a) => a, None => return std::future::pending().await },
-            x = search(&app, &a) => { x?; continue }
+            x = search(&app, &a), if look => { x?; continue }
         };
         let dev = a.device(addr).map_err(e)?;
         let name = label(&dev).await;
         if !dev.is_paired().await.unwrap_or(false) {
             let _ = app.emit("hub", json!({"t":"bt.connecting","name":name}));
-            if let Err(x) = dev.pair().await {
+            ours.store(true, Ordering::SeqCst);
+            let done = dev.pair().await;
+            ours.store(false, Ordering::SeqCst);
+            if let Err(x) = done {
                 let why = match x.kind {
                     bluer::ErrorKind::AuthenticationCanceled | bluer::ErrorKind::AuthenticationRejected | bluer::ErrorKind::AuthenticationFailed => "the code was not confirmed on both devices".to_string(),
                     bluer::ErrorKind::AuthenticationTimeout => "nobody confirmed the code in time".into(),
@@ -199,6 +212,13 @@ async fn window(app: AppHandle, mut picks: tokio::sync::mpsc::Receiver<bluer::Ad
 
 async fn label(d: &bluer::Device) -> String {
     d.alias().await.unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect()
+}
+/// Removes a pairing from this computer, for when the two sides no longer agree.
+pub async fn forget(addr: &str) -> Result<(), String> {
+    let e = |x: bluer::Error| x.message;
+    let addr = addr.parse().map_err(|_| "That device cannot be used".to_string())?;
+    let a = bluer::Session::new().await.map_err(e)?.default_adapter().await.map_err(e)?;
+    a.remove_device(addr).await.map_err(e)
 }
 async fn bonded(app: &AppHandle, d: &bluer::Device) {
     let _ = d.set_trusted(true).await;
