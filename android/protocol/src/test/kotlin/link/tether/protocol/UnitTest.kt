@@ -5,6 +5,20 @@ import java.io.*
 import kotlin.test.*
 
 class UnitTest {
+    @Test fun unreachableReasons() {
+        val refused = java.net.ConnectException("failed to connect: ECONNREFUSED (Connection refused)")
+        val slow = java.net.SocketTimeoutException("timeout")
+        fun say(vararg e: Throwable, wifi: Boolean = true, bt: Boolean = true) = Reach.explain("Desk", e.toList(), wifi, bt)
+        assertTrue("not open on Desk" in say(slow, refused))
+        assertTrue("Cannot reach Desk" in say(slow))
+        assertTrue("Cannot reach Desk" in say(java.net.ConnectException("ENETUNREACH (Network is unreachable)")))
+        assertTrue("Cannot reach Desk" in say())
+        assertTrue("not on Wi-Fi" in say(slow, wifi = false))
+        assertTrue("secure connection" in say(javax.net.ssl.SSLException("pin")))
+        assertTrue("Bluetooth is not available" in say(refused, bt = false))
+        assertFalse("Bluetooth" in say(refused))
+    }
+
     @Test fun sharedVectors() {
         val v = Json.parseToJsonElement(File("../../testvectors/pairing.json").readText()).jsonObject
         fun g(k: String) = Crypto.unb64x32(v.str(k))

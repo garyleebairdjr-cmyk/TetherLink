@@ -46,6 +46,8 @@ class Session(
     private val ledger: SendLedger,
 ) {
     var unpaired = false; private set
+    /** Something could not be read because a permission is missing. */
+    @Volatile var denied = false; private set
     private val worker = Executors.newSingleThreadExecutor()
     private val sender = Executors.newSingleThreadExecutor()
     private val timer = Executors.newSingleThreadScheduledExecutor()
@@ -65,7 +67,12 @@ class Session(
 
     private fun run(f: () -> Unit) = run(worker, f)
     private fun run(on: java.util.concurrent.Executor, f: () -> Unit) {
-        try { on.execute { try { f() } catch (e: Exception) { tls.close() } } } catch (_: java.util.concurrent.RejectedExecutionException) {}
+        try { on.execute {
+            try { f() }
+            // A permission the user has not granted. Skip this item; the connection itself is fine.
+            catch (e: SecurityException) { denied = true }
+            catch (e: Exception) { tls.close() }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
 
     /** Blocks until the connection ends. */
@@ -76,7 +83,8 @@ class Session(
             if (h.type == "unpaired") { unpaired = true; return }
             if (h.type != "hello" || h.long("v") != 1L) throw ProtocolException("unsupported computer version")
             onReady()
-            run { sendThreads(); backend.current().forEach(::send) }
+            run { sendThreads() }
+            run { backend.current().forEach(::send) }
             timer.scheduleWithFixedDelay({
                 if (System.nanoTime() - heard.get() > 60_000_000_000L) tls.close()
                 else run { send(buildJsonObject { put("t", "ping") }) }

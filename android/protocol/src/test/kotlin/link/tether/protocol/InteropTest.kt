@@ -104,6 +104,19 @@ class InteropTest {
         val inc = wait("\"t\":\"incoming\"")
         assertTrue("m4 👋" in inc, inc)
     }
+    @Test fun missingPermissionKeepsTheConnection() {
+        val p = pair()
+        val f = Fake()
+        val denied = object : PhoneBackend by f {
+            override fun batch(sms: Long, mms: Long, epoch: String): JsonObject = throw SecurityException("no READ_SMS")
+            override fun threads(): JsonArray = throw SecurityException("no READ_SMS")
+        }
+        val s = session(p, denied)
+        wait("\"t\":\"call\"") // announced even though texts are not readable
+        cmd("send reply still here"); wait("\"state\":\"sent\"")
+        assertTrue(s.denied)
+        session(p, f); eventuallyDump(3) // after permission is granted and the phone reconnects
+    }
     @Test fun reconnectResumes() {
         val p = pair(); val f = Fake()
         session(p, f); eventuallyDump(3)

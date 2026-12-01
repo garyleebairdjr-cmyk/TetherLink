@@ -77,7 +77,7 @@ class LinkService : Service() {
     private fun foreground(text: String) {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "link").setSmallIcon(R.drawable.ic_link).setContentTitle(text)
-            .setContentIntent(open).setOngoing(true).build()
+            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setOngoing(true).build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         state = text
     }
@@ -150,36 +150,56 @@ class LinkService : Service() {
         while (running) {
             val fp = prefs.fingerprint ?: break
             val started = SystemClock.elapsedRealtime()
+            var connected = false
+            var why = ""
             try {
                 val tls = open(fp)
                 if (tls != null) {
                     val s = Session(tls.first, deviceName(this), backend, prefs.ledger)
                     session = Active(s, tls.first, tls.second)
                     // Only claims a connection once the computer has accepted us.
-                    s.loop { foreground("Connected to ${prefs.name}" + if (tls.second) " (Bluetooth)" else "") }
+                    s.loop { connected = true; foreground("Connected to ${prefs.name}" + if (tls.second) " (Bluetooth)" else "") }
                     if (s.unpaired) { prefs.unpair(); foreground("Unpaired"); stopSelf(); return }
+                } else {
+                    val (wifi, bt) = radios()
+                    why = Reach.explain(prefs.name, failures, wifi, bt)
                 }
             } catch (e: Exception) {
                 android.util.Log.i("TetherLink", "connection ended: ${e.javaClass.simpleName}")
             }
             session = null
             if (!running) return
-            foreground("Looking for your computer")
+            foreground(why.ifEmpty { if (connected) "Lost the connection to ${prefs.name}. Reconnecting…" else "Looking for ${prefs.name}" })
             if (SystemClock.elapsedRealtime() - started > 30_000) wait = 2
             if (wake.poll(wait, TimeUnit.SECONDS) != null) wait = 2 else wait = minOf(wait * 2, 120)
             Thread.sleep(300)
         }
     }
 
+    private val failures = ArrayList<Throwable>()
+
+    /** Whether this phone is on Wi-Fi, and whether Bluetooth is on and allowed. */
+    @SuppressLint("MissingPermission")
+    private fun radios(): Pair<Boolean, Boolean> {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val wifi = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+        val allowed = Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        val bt = allowed && getSystemService(BluetoothManager::class.java)?.adapter?.takeIf { it.isEnabled }?.bondedDevices
+            .orEmpty().any { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER }
+        return wifi to bt
+    }
+
     /** First address that proves to be the paired computer. The Boolean is true for Bluetooth. */
     private fun open(fp: ByteArray): Pair<TlsStream, Boolean>? {
         val key = Keys.device()
+        failures.clear()
         for (a in (found.values.toList() + prefs.addresses).distinct()) {
             try {
                 val t = dial(a, key, fp)
                 prefs.addresses = listOf(a) + prefs.addresses
                 return t to false
-            } catch (_: Exception) {}
+            } catch (e: Exception) { failures += e }
         }
         return bluetooth(key, fp)?.let { it to true }
     }

@@ -11,7 +11,8 @@
 - **Deletions and edits** on the phone appear when that chat is opened or reconnects.
 - **Attachments** can be viewed and saved, not sent.
 - **One-time codes.** Android 15+ hides them from notification mirroring, and Android 17 can
-  delay them. Registering as a companion device may exempt the app; not verified.
+  delay them. Self-managed companion registration is not open
+  to ordinary apps, so it was removed.
 - **Calls.** Audio stays on the phone. Answer/decline use deprecated Android APIs.
 - **Local cache** is not encrypted on disk; it is readable only by your user account.
 - **Code pairing** trusts you to compare the digits. QR pairing does not need that.

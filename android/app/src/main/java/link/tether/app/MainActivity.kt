@@ -2,12 +2,8 @@ package link.tether.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.companion.AssociationInfo
-import android.companion.AssociationRequest
-import android.companion.CompanionDeviceManager
 import android.content.ComponentName
 import android.content.Intent
-import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -17,9 +13,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
-import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -91,8 +85,11 @@ private fun Screen(a: MainActivity) {
             tls.use { prefs.pair(Pairing.byQr(it, key, qr, LinkService.deviceName(a)), qr.addresses) }
         }
     }
-    val perms = rememberLauncherForActivityResult(RequestMultiplePermissions()) { tick++ }
-    val assoc = rememberLauncherForActivityResult(StartIntentSenderForResult()) { tick++ }
+    val perms = rememberLauncherForActivityResult(RequestMultiplePermissions()) { r ->
+        tick++
+        // Reconnect so the computer asks again for what could not be read before.
+        if (r.values.any { it }) thread { LinkService.session?.close() }
+    }
     fun has(p: Array<String>) = p.all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     Column(
@@ -149,17 +146,6 @@ private fun Screen(a: MainActivity) {
             } else {
                 Heading("Computer")
                 Text(prefs.name)
-                if (Build.VERSION.SDK_INT >= 33 && a.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) {
-                    val cdm = a.getSystemService(CompanionDeviceManager::class.java)
-                    Step("Register as companion device", "May let one-time-code messages through", cdm.myAssociations.isNotEmpty()) {
-                        cdm.associate(AssociationRequest.Builder().setSelfManaged(true).setDisplayName(prefs.name).build(), a.mainExecutor,
-                            object : CompanionDeviceManager.Callback() {
-                                override fun onAssociationPending(i: IntentSender) = assoc.launch(IntentSenderRequest.Builder(i).build())
-                                override fun onAssociationCreated(i: AssociationInfo) { tick++ }
-                                override fun onFailure(e: CharSequence?) { error = "Companion registration failed: ${e ?: ""}" }
-                            })
-                    }
-                }
                 OutlinedButton({
                     thread { runCatching { LinkService.session?.session?.send(kotlinx.serialization.json.buildJsonObject { put("t", kotlinx.serialization.json.JsonPrimitive("unpair")) }) }
                         prefs.unpair(); a.stopService(Intent(a, LinkService::class.java)) }
