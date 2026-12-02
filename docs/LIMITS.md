@@ -4,6 +4,9 @@
   Messages' notification; otherwise it is SMS/MMS, and the button says so.
 - **Reading RCS** relies on Google Messages copying chats into Android's message database.
   That is not a documented promise.
+- **RCS chats stored without phone numbers** (all RCS groups, and some one-to-one chats) can only be
+  answered through their Google Messages notification. Without one, the chat offers Open on phone
+  (a notification to tap) and, when one person is known, a separate SMS chat with them.
 - **Reply routing is strict.** A notification is tied to a chat only when text, time and
   sender all match one conversation. If unsure, the chat offers no reply; use Notifications.
 - **"Handed"** means Google Messages accepted the reply, not that it was delivered.

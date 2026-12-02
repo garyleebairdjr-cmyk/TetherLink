@@ -40,6 +40,9 @@ pub struct Thread {
     pub date: i64,
     pub unread: i64,
     pub sms: bool,
+    /// RCS chats stored without numbers: who has written lately; not always everyone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

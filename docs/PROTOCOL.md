@@ -79,6 +79,7 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `contact.photo.get` / `contact.photo` | D / P | `ids` / `id`, `data` |
 | `bt.pair` | D | `addr`: ask the phone to bond with this Bluetooth address |
 | `bt.result` | P | `ok`, `error` |
+| `chat.open` | D | `thread`: a notification on the phone that opens that chat in the texting app |
 | `computer` | D | `bt`: this computer's Bluetooth address, for the phone's call audio setup |
 | `addrs` | D | `addrs`: where the computer will listen from now on |
 | `calls.get` | D | `contacts` (also send contacts) |

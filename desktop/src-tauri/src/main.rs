@@ -181,6 +181,10 @@ fn undelete_chats(app: AppHandle, h: H, was: Vec<(i64, Option<i64>)>) -> Res<()>
     Ok(())
 }
 #[tauri::command]
+fn open_on_phone(h: H, thread: i64) -> Res<()> {
+    need(h.request(json!({"t":"chat.open","thread":thread})))
+}
+#[tauri::command]
 fn older(h: H, thread: i64, before: i64, limit: i64) {
     h.request(json!({"t":"thread.get","thread":thread,"before":before,"limit":limit}));
 }
@@ -526,7 +530,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, open_on_phone, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune

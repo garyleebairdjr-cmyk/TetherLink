@@ -1,7 +1,7 @@
 <script>
   import { tick } from 'svelte'
-  import { app, call, say, openCalls, loadThreads, deleteMessages, deleteChats, markRead, confirm } from './state.svelte.js'
-  import { linkify, sendModes, when, layout, dayLabel, dialable, numberKey } from './lib.js'
+  import { app, call, say, openCalls, openChat, loadThreads, deleteMessages, deleteChats, markRead, confirm } from './state.svelte.js'
+  import { linkify, sendModes, when, layout, dayLabel, dialable, numberKey, formatPhone } from './lib.js'
   import { byNumber, newContact, people } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
   import Recipients from './Recipients.svelte'
@@ -162,12 +162,16 @@
       {/if}
     </div>
     <form onsubmit={(e) => { e.preventDefault(); send() }}>
-      <div class="field"><textarea bind:this={box} bind:value={draft} rows="2" placeholder={mode ? 'Message' : 'You can reply here after the next message arrives'} disabled={!mode}
+      <div class="field"><textarea bind:this={box} bind:value={draft} rows="2" placeholder={mode ? 'Message' : 'Replying here works once a new notification for this chat is on your phone'} disabled={!mode}
         onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send() } }}></textarea>
         <button class="primary" disabled={!mode || !draft.trim() || !app.status.via}><Icon name="send" size={18} /> {mode?.label ?? 'Cannot send'}</button></div>
       <div class="how">
         {#if modes.length > 1}<div class="seg">{#each modes as m}<button type="button" class:on={mode === m} aria-pressed={mode === m} onclick={() => (chosen = m.mode)}>{m.label}</button>{/each}</div>{/if}
-        <span class="dim">{!app.status.via ? 'Your phone is not connected.' : mode?.note ?? 'Only Google Messages can send to this chat, and it has no notification to reply to.'}</span>
+        <span class="dim">{!app.status.via ? 'Your phone is not connected.' : mode?.note ?? 'This RCS chat can only be answered in Google Messages, and its phone notification is gone (read or dismissed on the phone).'}</span>
+        {#if !mode && app.current && app.status.via}<span class="ways">
+          <button type="button" onclick={() => { call('open_on_phone', { thread: app.current.id }); say('Tap the notification on your phone to open this chat') }}>Open on phone</button>
+          {#if app.current.members?.length === 1}<button type="button" title="A separate SMS chat, not this RCS chat" onclick={() => openChat(app.current.members[0])}>Text {byNumber(app.current.members[0])?.name || formatPhone(app.current.members[0])} by SMS</button>{/if}
+        </span>{/if}
       </div>
     </form>
   {:else}<div class="blank"><Icon name="chat" size={44} /><p>Choose a chat to read and reply</p></div>{/if}
@@ -183,6 +187,6 @@
   section { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; } header { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); } header b { flex: 1; }
   .msgs { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 3px; } .older { align-self: center; } .day { text-align: center; margin: 14px 0 8px; } .day span { font-size: 12px; color: var(--dim); background: var(--soft); border-radius: 99px; padding: 3px 12px; }
   .line { display: flex; gap: 8px; align-items: flex-start; } .line.first { margin-top: 8px; } .line.mine { justify-content: flex-end; } .slot { width: 32px; flex: none; } .msg { max-width: min(70%, 620px); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 8px 13px; } .mine .msg { background: var(--accent); border-color: var(--accent); color: var(--on-accent); } .mine .link { color: inherit; } .mine .meta { color: inherit; opacity: .78; } .mine .problem { background: var(--warn-soft); border-color: var(--warn); color: var(--ink); } .problem .meta { color: var(--warn) !important; opacity: 1 !important; } .msg img { max-width: 100%; max-height: 320px; display: block; border-radius: 10px; } .file { display: inline-flex; gap: 6px; align-items: center; } .body { white-space: pre-wrap; overflow-wrap: anywhere; } .who { font-size: 13px; font-weight: 600; color: var(--accent); } .meta { font-size: 11.5px; color: var(--dim); }
-  form { border-top: 1px solid var(--line); padding: 12px 20px; background: var(--panel); display: grid; gap: 8px; } .field { display: flex; gap: 10px; align-items: stretch; } .field textarea { resize: none; flex: 1; min-width: 0; } .field .primary { display: inline-flex; gap: 8px; align-items: center; } .how { display: flex; gap: 12px; align-items: center; min-height: 20px; }
+  form { border-top: 1px solid var(--line); padding: 12px 20px; background: var(--panel); display: grid; gap: 8px; } .field { display: flex; gap: 10px; align-items: stretch; } .field textarea { resize: none; flex: 1; min-width: 0; } .field .primary { display: inline-flex; gap: 8px; align-items: center; } .how { display: flex; gap: 12px; align-items: center; min-height: 20px; flex-wrap: wrap; } .ways { display: flex; gap: 8px; }
   .blank { margin: auto; display: grid; justify-items: center; color: var(--dim); }
 </style>

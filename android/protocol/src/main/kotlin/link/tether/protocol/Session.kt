@@ -39,6 +39,8 @@ interface PhoneBackend {
     fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) { throw ContactException("Contacts are not available.") }
     /** Bonds with the computer by Bluetooth; may wait for the user. Null on success. */
     fun btPair(address: String): String? = "Bluetooth pairing is not available on this phone."
+    /** Puts a notification on the phone that opens this chat in the texting app. */
+    fun openChat(thread: Long) {}
     /** The computer's Bluetooth address, for call audio setup. */
     fun computer(bluetooth: String) {}
     /** The computer will be reachable at these addresses from now on. */
@@ -205,6 +207,7 @@ class Session(
                 val err = try { backend.btPair(m.str("addr")) } catch (e: Exception) { "The phone could not start Bluetooth pairing." }
                 run { send(buildJsonObject { put("t", "bt.result"); put("ok", err == null); put("error", err ?: "") }) }
             }
+            "chat.open" -> backend.openChat(m.long("thread"))
             "computer" -> PairQr.mac(m.str("bt"))?.let(backend::computer)
             "addrs" -> m.strings("addrs").take(8).mapNotNull { a ->
                 val host = a.substringBeforeLast(':', "")

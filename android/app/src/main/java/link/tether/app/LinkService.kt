@@ -365,6 +365,17 @@ class Backend(private val c: LinkService) : PhoneBackend {
 
     override fun btPair(address: String) = Bt.bond(c, address)
     override fun computer(bluetooth: String) { c.knowBluetooth(bluetooth) }
+    // Android does not let a background app open a screen, so the user taps a notification instead.
+    override fun openChat(thread: Long) {
+        if (thread <= 0) return
+        val app = android.provider.Telephony.Sms.getDefaultSmsPackage(c) ?: return
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse("content://mms-sms/conversations/$thread")).setPackage(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val nm = c.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("open", "Open from computer", NotificationManager.IMPORTANCE_HIGH))
+        val pi = PendingIntent.getActivity(c, thread.toInt(), view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm.notify(OPEN_ID, Notification.Builder(c, "open").setSmallIcon(R.drawable.ic_link).setContentTitle("Open this chat")
+            .setContentText("Tap to reply in your texting app").setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(120_000).build())
+    }
     override fun moved(addresses: List<Pair<String, Int>>) = c.moved(addresses)
 
     /** Runs [f] on the main thread, then waits for the check it returns. */
@@ -439,6 +450,8 @@ class Backend(private val c: LinkService) : PhoneBackend {
     override fun current(): List<JsonObject> =
         NotifService.shown.values.mapNotNull { it.json } + NotifService.routesJson() + c.call()
 }
+
+private const val OPEN_ID = 77
 
 private const val NEEDS_SETUP =
     "In-call controls need a one-time setup on this phone (\"Manage ongoing calls\"). Until then, use the phone's own buttons."

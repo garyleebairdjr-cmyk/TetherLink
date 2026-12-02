@@ -179,6 +179,8 @@ class Messages(private val c: Context) {
                 put("snippet", (it.getString(3) ?: "").take(120))
                 put("unread", unread[id] ?: 0)
                 put("sms", addrs.isNotEmpty() && addrs.all(::isPhone))
+                // RCS chats stored without numbers: who has written lately. Not necessarily everyone in it.
+                if (synthetic) put("members", JsonArray(members.filter(::isPhone).map(::JsonPrimitive)))
             }
         })
     }
