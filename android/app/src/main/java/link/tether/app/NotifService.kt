@@ -44,17 +44,18 @@ class NotifService : NotificationListenerService() {
         val title = (e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: e.getCharSequence(Notification.EXTRA_TITLE) ?: "").toString()
         val text = (newest?.text ?: e.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: e.getCharSequence(Notification.EXTRA_TEXT) ?: "").toString()
         if (title.isEmpty() && text.isEmpty()) return
-        val item = Item(s.key, replyAction(n))
+        val item = Item(s.key, replyAction(n), n.contentIntent, s.packageName, label(s.packageName))
         shown[s.key] = item
         // This key may now mean something else, so any earlier match is void.
         routes.entries.removeAll { it.value.key == s.key }
         val j = { t: Long? ->
             buildJsonObject {
-                put("t", "notif.posted"); put("key", s.key); put("pkg", s.packageName); put("app", label(s.packageName))
+                put("t", "notif.posted"); put("key", s.key); put("pkg", s.packageName); put("app", item.app)
                 put("title", title.take(200)); put("text", text.take(4000)); put("time", s.postTime)
                 put("reply", item.reply != null); put("thread", t)
-                // Android's own sorting, which helps tell kinds of notifications apart on the computer.
+                // What the computer needs to sort the notification and link it to a chat or a call.
                 put("category", n.category ?: ""); put("channel", n.channelId ?: "")
+                put("number", number(e, newest)); put("open", item.open != null || packageManager.getLaunchIntentForPackage(s.packageName) != null)
             }
         }
         item.json = j(null)
@@ -86,7 +87,7 @@ class NotifService : NotificationListenerService() {
         try { a.actionIntent.send() } catch (_: android.app.PendingIntent.CanceledException) {}
     }
 
-    class Item(val key: String, val reply: Notification.Action?) { @Volatile var json: JsonObject? = null }
+    class Item(val key: String, val reply: Notification.Action?, val open: PendingIntent?, val pkg: String, val app: String) { @Volatile var json: JsonObject? = null }
     class Route(val key: String, val action: Notification.Action) { @Volatile var live = true }
 
     companion object {
@@ -99,6 +100,12 @@ class NotifService : NotificationListenerService() {
         fun routesJson() = buildJsonObject {
             put("t", "routes")
             putJsonArray("threads") { routes.forEach { (t, r) -> addJsonObject { put("thread", t); put("live", r.live) } } }
+        }
+        /** The sender's phone number, when the app says who it is with a tel: address. */
+        @Suppress("DEPRECATION")
+        fun number(e: Bundle, newest: Notification.MessagingStyle.Message?): String {
+            val people = listOfNotNull(newest?.senderPerson?.uri) + (e.getParcelableArrayList<android.app.Person>(Notification.EXTRA_PEOPLE_LIST)?.mapNotNull { it.uri } ?: emptyList())
+            return people.firstOrNull { it.startsWith("tel:") }?.let { android.net.Uri.decode(it.removePrefix("tel:")) }?.take(40) ?: ""
         }
         fun replyAction(n: Notification): Notification.Action? =
             n.actions?.firstOrNull { a -> a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true }

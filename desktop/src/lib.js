@@ -221,6 +221,37 @@ export function placeOf(w) {
   return w.type === 'com.google' ? 'google' : w.label === 'This phone only' ? 'phone' : 'other'
 }
 
+const SMS_APPS = ['com.google.android.apps.messaging', 'com.samsung.android.messaging', 'com.android.mms']
+/**
+ * Where a phone notification can take you, best first: its chat, a new text, a call back, the Calls page, or the phone.
+ * `numberOf(name)` finds a contact's number by name.
+ */
+export function notifLinks(n, threads, numberOf = () => '') {
+  const out = []
+  const sms = SMS_APPS.includes(n.pkg)
+  const calls = n.kind === 'calls'
+  const solo = (num) => threads.find((t) => !t.group && t.addresses?.length === 1 && numberKey(t.addresses[0]) === numberKey(num))
+  // The phone's own number for the sender comes first, then a title or text that is a number or a contact's name.
+  const number = [n.number, n.title, ...(calls ? [n.text] : [])].map((s) => dialable(s) || (s ? dialable(numberOf(s.trim())) : null)).find(Boolean) ?? ''
+  let thread = threads.find((t) => t.id === n.thread)
+  if (!thread && sms) thread = (number && solo(number)) || threads.find((t) => t.title && t.title === n.title)
+  if (thread) out.push({ to: 'chat', thread: thread.id, label: 'Open chat' })
+  else if (sms && number) out.push({ to: 'text', number, label: 'Open chat' })
+  if (calls) {
+    if (number) {
+      out.push({ to: 'call', number, label: 'Call back' })
+      const t = solo(number)
+      out.push(t ? { to: 'chat', thread: t.id, label: 'Open chat' } : { to: 'text', number, label: 'Text' })
+    } else out.push({ to: 'calls', label: 'Calls' })
+  } else if (!sms && n.kind === 'messages' && number) {
+    // Another chat app: the texting chat with the same person is the next best thing.
+    const t = solo(number)
+    out.push(t ? { to: 'chat', thread: t.id, label: 'Text chat' } : { to: 'text', number, label: 'Text instead' })
+  }
+  if (n.open) out.push({ to: 'phone', label: 'Open on phone' })
+  return out
+}
+
 /** Auto-dismiss times, in minutes; -1 keeps. */
 export const AFTER = [[-1, 'Keep'], [0, 'Right away'], [5, 'After 5 min'], [15, 'After 15 min'], [60, 'After 1 hour'], [240, 'After 4 hours'], [1440, 'After 1 day']]
 export const afterLabel = (m) => AFTER.find((a) => a[0] === m)?.[1] ?? `After ${m} min`

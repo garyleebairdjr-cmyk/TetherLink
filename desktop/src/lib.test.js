@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest, findDuplicates, toVCard, toCSV, placeOf, ruleFor, withRule, afterLabel } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest, findDuplicates, toVCard, toCSV, placeOf, notifLinks, ruleFor, withRule, afterLabel } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -118,6 +118,19 @@ test('places', () => {
   assert.deepEqual([{ type: 'com.google', label: 'Google' }, { type: 'vnd.sec.contact.phone', label: 'This phone only' }, { type: 'com.whatsapp', label: 'WhatsApp' }].map(placeOf), ['google', 'phone', 'other'])
 })
 
+test('notifications link to their chat, a new text, a call back or the phone', () => {
+  const threads = [{ id: 4, title: 'Ana', addresses: ['+1 555 010 0101'], group: false }, { id: 9, title: 'Family', addresses: ['1', '2'], group: true }]
+  const gm = 'com.google.android.apps.messaging'
+  const to = (n, numberOf) => notifLinks(n, threads, numberOf).map((l) => [l.to, l.thread ?? l.number ?? ''])
+  assert.deepEqual(to({ pkg: gm, thread: 9, kind: 'messages', open: true }), [['chat', 9], ['phone', '']])
+  assert.deepEqual(to({ pkg: gm, thread: null, number: '5550100101', kind: 'messages' }), [['chat', 4]])
+  assert.deepEqual(to({ pkg: gm, thread: null, title: 'Family', kind: 'messages' }), [['chat', 9]])
+  assert.deepEqual(to({ pkg: gm, thread: null, number: '+15550109999', kind: 'messages' }), [['text', '+15550109999']])
+  assert.deepEqual(to({ pkg: 'com.google.android.dialer', title: 'Missed call', text: 'Ana', kind: 'calls' }, (n) => (n === 'Ana' ? '5550100101' : '')), [['call', '5550100101'], ['chat', 4]])
+  assert.deepEqual(to({ pkg: 'com.google.android.dialer', title: 'Missed call', text: 'Unknown', kind: 'calls' }), [['calls', '']])
+  assert.deepEqual(to({ pkg: 'com.whatsapp', title: 'Bo', number: '+15550102222', kind: 'messages', open: true }), [['text', '+15550102222'], ['phone', '']])
+  assert.deepEqual(to({ pkg: 'com.shop', title: 'Sale', kind: 'promotions', open: false }), [])
+})
 test('auto-dismiss rules: most specific wins, one per app and kind', () => {
   const rules = [{ kind: 'promotions', pkg: '', after: 0 }, { kind: '', pkg: 'com.shop', after: -1 }]
   assert.equal(ruleFor(rules, 'com.any', 'promotions').after, 0)

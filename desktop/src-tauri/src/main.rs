@@ -122,6 +122,17 @@ fn suggestion(cfg: &config::Config, book: &patterns::Book, group: &str) -> Value
     }
 }
 #[tauri::command]
+fn notif_open(h: H, l: L, key: String) -> Res<()> {
+    need(h.request(json!({"t":"notif.open","key":key})))?;
+    lock(&l.book).acted(&key, "open");
+    Ok(())
+}
+/// The user followed a notification's link on this computer, such as to its chat.
+#[tauri::command]
+fn notif_used(l: L, key: String) {
+    lock(&l.book).acted(&key, "open");
+}
+#[tauri::command]
 fn notif_patterns(s: S, l: L) -> Value {
     let cfg = s.cfg.borrow().clone();
     json!({"learning": cfg.learn_patterns, "rows": lock(&l.book).rows(&cfg.auto_dismiss)})
@@ -597,7 +608,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_patterns, notif_patterns_clear,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_open, notif_used, notif_patterns, notif_patterns_clear,
             open_on_phone,
             delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,

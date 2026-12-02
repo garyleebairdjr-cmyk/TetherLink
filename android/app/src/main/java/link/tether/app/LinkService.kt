@@ -370,11 +370,20 @@ class Backend(private val c: LinkService) : PhoneBackend {
         if (thread <= 0) return
         val app = android.provider.Telephony.Sms.getDefaultSmsPackage(c) ?: return
         val view = Intent(Intent.ACTION_VIEW, Uri.parse("content://mms-sms/conversations/$thread")).setPackage(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        tapToOpen(PendingIntent.getActivity(c, thread.toInt(), view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT), "Open this chat", "Tap to reply in your texting app")
+    }
+    /** The app's own tap action, or else the app itself. */
+    override fun notifOpen(key: String) {
+        val item = NotifService.shown[key] ?: return
+        val pi = item.open ?: c.packageManager.getLaunchIntentForPackage(item.pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?.let { PendingIntent.getActivity(c, item.pkg.hashCode(), it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) } ?: return
+        tapToOpen(pi, "Open in ${item.app}", "Tap to open what the computer showed")
+    }
+    private fun tapToOpen(pi: PendingIntent, title: String, text: String) {
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("open", "Open from computer", NotificationManager.IMPORTANCE_HIGH))
-        val pi = PendingIntent.getActivity(c, thread.toInt(), view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(OPEN_ID, Notification.Builder(c, "open").setSmallIcon(R.drawable.ic_link).setContentTitle("Open this chat")
-            .setContentText("Tap to reply in your texting app").setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(120_000).build())
+        nm.notify(OPEN_ID, Notification.Builder(c, "open").setSmallIcon(R.drawable.ic_link).setContentTitle(title)
+            .setContentText(text).setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(120_000).build())
     }
     override fun moved(addresses: List<Pair<String, Int>>) = c.moved(addresses)
 

@@ -61,7 +61,7 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `send.result` | P | `cid`, `state` = `handed`/`sent`/`failed`/`unknown`, `error` |
 | `send.status` | D | `cids` |
 | `routes` | P | `threads`: [{`thread`, `live`}] that can be answered through Google Messages |
-| `notif.posted` / `notif.removed` | P | `key`, `pkg`, `app`, `title`, `text`, `time`, `reply`, `thread`, `category` (Android's, or empty), `channel` (channel id). Removed sends only `key`. Older phones leave the newer fields out |
+| `notif.posted` / `notif.removed` | P | `key`, `pkg`, `app`, `title`, `text`, `time`, `reply`, `thread`, `category` (Android's, or empty), `channel` (channel id), `number` (sender's number from a `tel:` person, or empty), `open` (the phone can open it). Removed sends only `key`. Older phones leave the newer fields out |
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
 | `notif.dismissAll` | D | clears what the phone's Clear all would |
 | `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`, `route`, `btAddr`} when the phone allows in-call control |
@@ -80,6 +80,7 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `bt.pair` | D | `addr`: ask the phone to bond with this Bluetooth address |
 | `bt.result` | P | `ok`, `error` |
 | `chat.open` | D | `thread`: a notification on the phone that opens that chat in the texting app |
+| `notif.open` | D | `key`: a notification on the phone that opens what that notification opens, or else its app |
 | `computer` | D | `bt`: this computer's Bluetooth address, for the phone's call audio setup |
 | `addrs` | D | `addrs`: where the computer will listen from now on |
 | `calls.get` | D | `contacts` (also send contacts) |

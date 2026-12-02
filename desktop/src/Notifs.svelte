@@ -1,7 +1,7 @@
 <script>
   import { app, call, confirm } from './state.svelte.js'
-  import { when, ruleFor, afterLabel, AFTER } from './lib.js'
-  import { kindLabel, addRule, offer } from './notifs.svelte.js'
+  import { when, linkify, ruleFor, afterLabel, AFTER } from './lib.js'
+  import { linksOf, follow, kindLabel, addRule, offer } from './notifs.svelte.js'
   import Avatar from './Avatar.svelte'
   let replies = $state({}), only = $state(''), shape = $state(null)
   const rules = $derived(app.settings?.config.auto_dismiss ?? [])
@@ -32,11 +32,13 @@
 <div class="page"><div class="top"><h1>Notifications</h1>{#if app.status.notifs.length}<button onclick={async () => { if (await confirm(`Dismiss all ${app.status.notifs.length} notifications on your phone? This is like Clear all on the phone; ongoing ones stay.`, 'Dismiss all')) call('notif_dismiss_all') }}>Dismiss all</button>{/if}</div>
   {#if kinds.length > 1}<div class="seg kinds" role="group" aria-label="Show">{#each [['', 'All'], ...kinds.map((k) => [k, kindLabel(k)])] as [k, t]}<button class:on={only === k} aria-pressed={only === k} onclick={() => (only = k)}>{t}</button>{/each}</div>{/if}
   {#each shown as n (n.key)}
+    {@const links = linksOf(n)}
     <article><Avatar name={n.app} />
       <div class="mid"><div class="row"><span class="dim">{n.app} · <span class="kind">{kindLabel(n.kind)}</span>{#if clears(n)} · {clears(n)}{/if}</span><span class="dim">{when(n.time)}</span></div>
-        <b>{n.title}</b>
-        <div class="text">{n.text}</div>
+        {#if links[0] && links[0].to !== 'phone'}<button class="link title" onclick={() => follow(links[0], n)}>{n.title}</button>{:else}<b>{n.title}</b>{/if}
+        <div class="text">{#each linkify(n.text ?? '') as s}{#if s.url}<button class="link" onclick={() => { call('notif_used', { key: n.key }); call('open_url', { url: s.url }) }}>{s.url}</button>{:else}{s.text}{/if}{/each}</div>
         <div class="acts">{#if n.reply}<input bind:value={replies[n.key]} placeholder="Reply" aria-label="Reply" onkeydown={(e) => e.key === 'Enter' && reply(n)} /><button class="primary" onclick={() => reply(n)}>Reply</button>{/if}
+          {#each links as l}<button onclick={() => follow(l, n)}>{l.label}</button>{/each}
           <button onclick={() => dismiss(n)}>Dismiss</button><button class="link more" onclick={() => like(n)}>Auto-dismiss like this…</button></div></div></article>
   {:else}<p class="dim">{app.status.via ? (only ? 'None of this kind right now.' : 'Nothing right now. Notifications on your phone appear here.') : 'Your phone is not connected.'}</p>{/each}
 </div>

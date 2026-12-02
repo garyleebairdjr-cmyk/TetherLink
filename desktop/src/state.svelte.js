@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, pairStep: null, code: null, ask: null, undo: null, bt: null, btState: null, btAddr: '', goto: null, now: Date.now(),
+  pairing: null, pairStep: null, code: null, ask: null, undo: null, bt: null, btState: null, btAddr: '', goto: null, gotoThread: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 

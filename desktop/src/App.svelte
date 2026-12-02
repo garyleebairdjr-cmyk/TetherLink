@@ -11,6 +11,7 @@
   import Pair from './Pair.svelte'
   import CallBar from './CallBar.svelte'
   import Icon from './Icon.svelte'
+  import { follow, primary } from './notifs.svelte.js'
   let chats = $state()
   const unread = $derived(app.threads.reduce((n, t) => n + (t.unread > 0 ? 1 : 0), 0))
   const busy = $derived(app.status.call?.state === 'ringing' || app.status.call?.state === 'active')
@@ -30,7 +31,13 @@
   onMount(() => start((e) => {
     chats?.event(e)
     peopleEvent(e)
-    if (e.t === 'open') { const t = app.threads.find((t) => t.id === e.thread); if (t) { app.view = 'chats'; setTimeout(() => chats?.open(t)) } else app.view = 'notifs' }
+    if (e.t === 'open') {
+      const t = app.threads.find((t) => t.id === e.thread)
+      // A phone notification goes where its best link goes, such as its chat.
+      const n = e.key && app.status.notifs.find((n) => n.key === e.key)
+      const link = n && primary(n)
+      if (t) { app.view = 'chats'; setTimeout(() => chats?.open(t)) } else if (link) follow(link, n); else app.view = 'notifs'
+    }
   }))
 </script>
 <svelte:window onkeydown={keys} />

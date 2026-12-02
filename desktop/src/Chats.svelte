@@ -22,6 +22,13 @@
     const t = app.threads.find((t) => !t.group && t.addresses?.length === 1 && numberKey(t.addresses[0]) === numberKey(n))
     if (t) open(t); else { app.view = 'new'; app.current = null; to = [{ name: byNumber(n)?.name ?? '', number: n }] }
   })
+  $effect(() => {
+    const id = app.gotoThread
+    if (id === null) return
+    app.gotoThread = null
+    const t = app.threads.find((t) => t.id === id)
+    if (t) open(t)
+  })
   const solo = $derived(app.current && !app.current.group && dialable(app.current.addresses?.[0]) ? app.current.addresses[0] : '')
   const known = $derived(solo ? byNumber(solo) : null)
 

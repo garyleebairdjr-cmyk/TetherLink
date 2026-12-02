@@ -41,6 +41,8 @@ interface PhoneBackend {
     fun btPair(address: String): String? = "Bluetooth pairing is not available on this phone."
     /** Puts a notification on the phone that opens this chat in the texting app. */
     fun openChat(thread: Long) {}
+    /** Puts a notification on the phone that opens what this mirrored notification would open. */
+    fun notifOpen(key: String) {}
     /** The computer's Bluetooth address, for call audio setup. */
     fun computer(bluetooth: String) {}
     /** The computer will be reachable at these addresses from now on. */
@@ -208,6 +210,7 @@ class Session(
                 run { send(buildJsonObject { put("t", "bt.result"); put("ok", err == null); put("error", err ?: "") }) }
             }
             "chat.open" -> backend.openChat(m.long("thread"))
+            "notif.open" -> backend.notifOpen(m.str("key"))
             "computer" -> PairQr.mac(m.str("bt"))?.let(backend::computer)
             "addrs" -> m.strings("addrs").take(8).mapNotNull { a ->
                 val host = a.substringBeforeLast(':', "")
