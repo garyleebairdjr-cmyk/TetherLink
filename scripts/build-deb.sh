@@ -40,7 +40,7 @@ Architecture: $(dpkg --print-architecture)
 Maintainer: Tether Link contributors
 Section: utils
 Priority: optional
-Depends: debconf (>= 0.5) | debconf-2.0, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libdbus-1-3
+Depends: debconf (>= 0.5) | debconf-2.0, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libdbus-1-3, libpulse0
 Recommends: pkexec | policykit-1
 Description: Texts, notifications and calls from your Android phone
  Local and encrypted; no account and no server.

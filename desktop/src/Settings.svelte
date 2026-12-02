@@ -21,7 +21,8 @@
     tuned = { ...r, text: level + left }
     loadSettings()
   }
-  $effect(() => { if (tab === 'calls') loadAudio() })
+  $effect(() => { if (tab !== 'calls') return; loadAudio(); const id = setInterval(loadAudio, 1000); return () => clearInterval(id) })
+  const REDUCE = [['off', 'Off', 'Leave the microphone open while the other person talks.'], ['normal', 'Normal', 'Quiet the microphone while the other person is talking.'], ['strong', 'Strong', 'Mute the microphone while the other person is talking.']]
   const AUDIO = [['speaker', 'Phone speaker', 'The phone stays where it is and works like a speakerphone.'], ['phone', 'Phone earpiece', 'Pick up the phone to talk.'], ['computer', 'This computer', 'Talk through the microphone and speakers chosen below.']]
   const valid = $derived(/^\d{4,5}$/.test(port) && +port >= 1024 && +port <= 65535)
   async function applyPort() { if (await saveConfig({ port: +port })) say(`Now using port ${port}`); setTimeout(loadNet, 400) }
@@ -62,11 +63,14 @@
           <label class="field">Microphone<select value={c.call_mic} onchange={(e) => saveConfig({ call_mic: e.target.value })}><option value="">System default</option>{#each audio.mics as d}<option value={d.name}>{d.label}</option>{/each}</select></label>
           <label class="field">Speaker<span class="acts"><select value={c.call_speaker} onchange={(e) => saveConfig({ call_speaker: e.target.value })}><option value="">System default</option>{#each audio.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select><button onclick={() => call('audio_test')}>Test</button></span></label>
           <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. With speakers, echo cancellation stays on so the caller does not hear themselves. Headphones skip it." on={c.noise_suppression} change={set('noise_suppression')} />
+          <p><b>Reduce echo</b></p>
+          <div class="radios" role="radiogroup" aria-label="Reduce echo">{#each REDUCE as [k, t, n]}<label><input type="radio" name="echoreduce" checked={(c.echo_reduce ?? 'normal') === k} onchange={() => saveConfig({ echo_reduce: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
+          <p class="dim">Used with speakers. Headphones skip it. Changes apply from the next call.</p>
           <p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>
           <div class="echo"><div><b>Echo test</b><small>If callers hear themselves. Plays a hiss for 5 to 25 seconds; keep the room quiet. Finds a microphone level that the speaker does not overload, which echo cancelling needs, and uses it during calls only.</small></div>
             <button disabled={tuning} onclick={tune}>{tuning ? 'Testing…' : 'Run echo test'}</button></div>
           {#if tuned}<p class={tuned.leftover < 3 && tuned.clipped < 0.001 ? 'ok' : 'warn'}>{tuned.text}</p>{:else if c.call_mic_volume}<p class="dim">Calls use microphone level {c.call_mic_volume}%, set by the echo test.</p>{/if}
-          <p class="dim">Headphones skip echo cancelling. On speakers, the speaker is capped for the call and put back afterwards. Changes apply from the next call.</p>
+          <p class="dim">Headphones skip echo cancelling and Reduce echo. On speakers, the speaker is capped for the call and put back afterwards.</p>
           {#if audio.chain}<p class="dim">{audio.chain}</p>{/if}
         {:else}<p class="dim">Checking…</p>{/if}</div>
     {:else if tab === 'notifications'}

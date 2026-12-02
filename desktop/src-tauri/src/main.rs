@@ -297,7 +297,7 @@ fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
         #[cfg(target_os = "linux")]
         {
             let here = !me.is_empty() && v["ctl"]["route"] == "bluetooth" && v["ctl"]["btAddr"].as_str().unwrap_or("").eq_ignore_ascii_case(&me);
-            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression, cfg.call_mic_volume) } else { callaudio::stop(); Ok(()) }).await;
+            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression, cfg.call_mic_volume, &cfg.echo_reduce) } else { callaudio::stop(); Ok(()) }).await;
             if let Ok(Err(e)) = r {
                 let _ = app.emit("hub", json!({"t":"call.result","action":"audio","ok":false,"error":format!("Could not use this computer's audio. {e}")}));
             }

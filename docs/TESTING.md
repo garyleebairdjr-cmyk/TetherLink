@@ -15,7 +15,7 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.5.5_amd64.deb
+    sudo apt install ./dist/tether-link_0.5.6_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
@@ -62,10 +62,10 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 9b | **Calls**: pick a recent call or contact, or use the dial pad, then **Call** | The phone places the call; the call bar appears |
 | 9c | During a call: Mute, Keypad, Speaker, Hold | Each works and the panel follows the phone |
 | 9d | Settings → Connection: change the port while connected | The phone reconnects on the new port |
-| 9q | Settings → Calls → Run echo test, then call someone on This computer with the speakers | The caller does not hear themselves. Settings → Calls shows a line with 16000 Hz, 1 channel, headset=false |
+| 9q | Settings → Calls → This computer, Reduce echo Normal, speakers, then call someone | While the caller talks and you stay quiet, they do not hear themselves. When you talk, they hear you, including the ends of words. Settings → Calls shows headset-head-unit, 16000 Hz, 1 channel, headset=false, gate=normal, and state moving between open and gated |
 | 9r | Open an RCS chat that says it cannot send; tap Open on phone | The phone shows a notification that opens that chat |
 | 9p | Phone app → Call audio on the computer → Open Bluetooth settings | Opens the computer's own page with Calls and Audio (Samsung); elsewhere the list |
-| 9q | Repeat that call with headphones plugged in before it starts | You still hear each other. The same line shows headset=true |
+| 9q | Repeat that call with headphones plugged in before it starts | You still hear each other. The same line shows headset=true and gate=skip |
 | 9g | Settings → Calls: choose This computer; answer a call from the computer | You hear the caller on the computer and they hear you |
 | 9i | Delete a message, a chat, and several chats (Select); try Undo | Gone here, still on the phone |
 | 9j | New chat: type part of a name or number; add a new number; Choose people with checkboxes | Each becomes a recipient; two or more send as group MMS |

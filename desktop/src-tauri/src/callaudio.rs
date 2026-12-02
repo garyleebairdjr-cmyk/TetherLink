@@ -1,9 +1,16 @@
 //! Phone calls through this computer's microphone and speakers (Linux, PipeWire).
 //! The phone sends call audio to this computer as a Bluetooth hands-free unit, like a car kit.
 //! While a call uses it, the caller is played on the chosen speaker and the chosen microphone is
-//! sent to the phone. Speakers go through a 16 kHz mono echo canceller. Headphones skip it.
+//! sent to the phone. Speakers go through a 16 kHz mono echo canceller, then a talk-direction
+//! gate that quiets the microphone while the caller is talking. Headphones skip both.
 use serde_json::{json, Value};
-use std::{process::Command, sync::Mutex, time::Duration};
+use std::{process::{Command, Stdio}, sync::Mutex, time::Duration};
+#[cfg(target_os = "linux")]
+use std::{
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
+    thread::JoinHandle,
+    time::Instant,
+};
 
 fn pactl(args: &[&str]) -> Result<String, String> {
     let o = Command::new("pactl").args(args).output().map_err(|_| "The sound system could not be reached".to_string())?;
@@ -57,10 +64,33 @@ pub fn pick_call_profile(profiles: &serde_json::Map<String, Value>, active: &str
         .map(|(n, _)| n.clone())
 }
 
+/// PipeWire only lists `headset-head-unit` after the phone connects hands-free, and it does not
+/// switch the card on its own. Ask once. The path comes from the card, and only a BlueZ object path
+/// is passed on, so a strange property cannot become a command.
+fn bluez_device_path(card: &Value) -> Option<String> {
+    let p = prop(card, "api.bluez5.path");
+    if p.starts_with("/org/bluez/") && p.len() < 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || "/_".contains(c)) {
+        Some(p.to_string())
+    } else {
+        None
+    }
+}
+fn nudge_handsfree(card: &Value) {
+    let Some(path) = bluez_device_path(card) else { return };
+    eprintln!("call audio: hands-free profile not up yet, asking the phone once");
+    // Backgrounded so the wait keeps polling. `timeout` stops the ask if the phone never answers.
+    // `$1` is the device path, so it is not parsed as part of the command.
+    let script = "timeout 8 busctl --system call org.bluez \"$1\" org.bluez.Device1 ConnectProfile s 0000111f-0000-1000-8000-00805f9b34fb >/dev/null 2>&1 &";
+    let _ = Command::new("bash").args(["-c", script, "bash", &path]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
 /// Waits until the phone connects the hands-free profile. Returns card, profile, profile to restore.
+/// Eight seconds, not four: the profile is hidden until the phone connects, which is often after
+/// this computer has already asked for the call audio.
 fn wait_call_profile() -> Result<(String, String, String), String> {
     let mut before: Option<String> = None;
-    for _ in 0..40 {
+    let mut nudged = false;
+    for i in 0..80 {
         if let Some(c) = phone_bluez() {
             let name = c["name"].as_str().unwrap_or("").to_string();
             let active = c["active_profile"].as_str().unwrap_or("off").to_string();
@@ -70,13 +100,25 @@ fn wait_call_profile() -> Result<(String, String, String), String> {
                     return Ok((name, call, before.unwrap_or(active)));
                 }
             }
+            if !nudged && i >= 10 {
+                nudged = true;
+                nudge_handsfree(&c);
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(NOT_READY.to_string())
 }
 
-struct Chain { modules: Vec<String>, card: String, before: String, mic: Option<(String, u32)>, speaker: Option<(String, u32)> }
+struct Chain {
+    modules: Vec<String>,
+    card: String,
+    before: String,
+    mic: Option<(String, u32)>,
+    speaker: Option<(String, u32)>,
+    #[cfg(target_os = "linux")]
+    gate: Option<GateIo>,
+}
 static CHAIN: Mutex<Option<Chain>> = Mutex::new(None);
 static CHAIN_LOG: Mutex<String> = Mutex::new(String::new());
 fn held() -> std::sync::MutexGuard<'static, Option<Chain>> {
@@ -87,7 +129,12 @@ fn chain_log() -> String {
 }
 fn remember(line: String) {
     eprintln!("{line}");
-    *CHAIN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = line;
+    *CHAIN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = line.clone();
+    // The desktop app's own output is not kept. syslog is, so the next session can read this line.
+    let _ = Command::new("logger").args(["-t", "tetherlink", "--", &line]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+fn show_state(base: &str, state: &str) {
+    *CHAIN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = format!("{base} state={state}");
 }
 
 /// 16 kHz mono matches Bluetooth wideband and is the rate this canceller actually removes echo at.
@@ -98,10 +145,14 @@ const SPEAKER_CAP: u32 = 50;
 /// Used only when the echo test has not chosen a level. A hot microphone clips, and clipped echo stays.
 const UNTUNED_MIC_CAP: u32 = 40;
 
+fn canonical_reduce(s: &str) -> &str {
+    match s { "off" | "strong" => s, _ => "normal" }
+}
+
 /// Starts using this computer for the call. Safe to call again while running.
 /// On speakers, `mic_volume` above 0 is used for the call only. Zero caps a hot microphone at 40%.
-/// Headphones are left at the levels the user set.
-pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(), String> {
+/// Headphones are left at the levels the user set. `echo_reduce` is off, normal or strong.
+pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32, echo_reduce: &str) -> Result<(), String> {
     let mut g = held();
     if g.is_some() { return Ok(()) }
     let (ds, dm) = (pactl(&["get-default-sink"]).unwrap_or_default(), pactl(&["get-default-source"]).unwrap_or_default());
@@ -110,7 +161,11 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
     let mic_name = if mic.is_empty() { dm.clone() } else { mic.to_string() };
     let spk_name = if speaker.is_empty() { ds.clone() } else { speaker.to_string() };
     let headset = is_headphones(&spk_name);
-    let mut c = Chain { modules: vec![], card: card.clone(), before: before.clone(), mic: None, speaker: None };
+    let mut c = Chain {
+        modules: vec![], card: card.clone(), before: before.clone(), mic: None, speaker: None,
+        #[cfg(target_os = "linux")]
+        gate: None,
+    };
     // Headphones do not reach the microphone, so levels stay as the user set them.
     if !headset {
         if let Some(now) = source_volume(&mic_name) {
@@ -132,6 +187,7 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
             std::thread::sleep(Duration::from_millis(100));
         }
         let (from, to) = (from.ok_or(NOT_READY)?, to.ok_or(NOT_READY)?);
+        let mut gate_label = if headset { "skip".to_string() } else { canonical_reduce(echo_reduce).to_string() };
         let opt = |k: &str, v: &str| if v.is_empty() { String::new() } else { format!("{k}={v}") };
         let mut load = |args: Vec<String>| -> Result<(), String> {
             let args: Vec<&str> = std::iter::once("load-module").chain(args.iter().map(String::as_str).filter(|a| !a.is_empty())).collect();
@@ -159,15 +215,41 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
             args.extend(shape.iter().cloned());
             load(args)?;
             loopback(&mut load, &from, "tl_call_spk")?;
-            loopback(&mut load, "tl_call_mic", &to)?;
+            // off keeps a plain loopback. normal and strong replace it with the gate, which reads
+            // the canceller's microphone and the caller's voice and writes the phone.
+            if gate_label == "off" {
+                loopback(&mut load, "tl_call_mic", &to)?;
+            } else {
+                let mut ran = false;
+                #[cfg(target_os = "linux")]
+                if let Some(io) = spawn_gate(&from, &to, &gate_label) {
+                    c.gate = Some(io);
+                    ran = true;
+                }
+                if !ran {
+                    loopback(&mut load, "tl_call_mic", &to)?;
+                    gate_label = "failed".into();
+                }
+            }
         }
         let mic_fmt = node_spec("sources", if headset { mic_name.as_str() } else { "tl_call_mic" });
         let spk_fmt = node_spec("sinks", if headset { spk_name.as_str() } else { "tl_call_spk" });
         // PipeWire 1.0 never sends AT+NREC=0, so the phone's own echo control stays on.
-        remember(format!(
-            "call audio: profile={call} was={before} modules={} rate={CALL_RATE} channels=1 mic={mic_fmt} speaker={spk_fmt} loopback_latency_msec={LOOP_MS} headset={headset} phone_nrec=on",
+        let base = format!(
+            "call audio: profile={call} was={before} modules={} rate={CALL_RATE} channels=1 mic={mic_fmt} speaker={spk_fmt} loopback_latency_msec={LOOP_MS} headset={headset} phone_nrec=on gate={gate_label}",
             c.modules.join(",")
-        ));
+        );
+        let running = gate_is_running(&c);
+        if running {
+            remember(format!("{base} state=gated"));
+            #[cfg(target_os = "linux")]
+            if let Some(io) = &c.gate {
+                *io.shared.base.lock().unwrap_or_else(|e| e.into_inner()) = base;
+                io.shared.go.store(true, Ordering::Release);
+            }
+        } else {
+            remember(base);
+        }
         Ok(())
     })();
     // New devices must never become the system's default.
@@ -178,7 +260,16 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
         Err(e) => { undo(c); Err(e) }
     }
 }
-fn undo(c: Chain) {
+fn gate_is_running(c: &Chain) -> bool {
+    #[cfg(target_os = "linux")]
+    { c.gate.is_some() }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = c; false }
+}
+fn undo(mut c: Chain) {
+    // Stop the gate before unloading the devices it is reading, or its read can sit there.
+    #[cfg(target_os = "linux")]
+    release_gate(&mut c);
     if let Some((name, v)) = &c.mic { set_source_volume(name, *v); }
     if let Some((name, v)) = &c.speaker { set_sink_volume(name, *v); }
     for m in c.modules.iter().rev() { let _ = pactl(&["unload-module", m]); }
@@ -335,6 +426,282 @@ fn bursts(x: &[f32], rate: usize, skip: usize) -> (f64, f64) {
 
 pub const NOT_READY: &str = "Your phone is not sending call audio to this computer. On the phone, open Settings, Bluetooth, tap the gear next to this computer and turn on Calls.";
 
+/// One frame is 10 ms at 16 kHz. The gate adds one capture frame and one playback frame.
+const FRAME: usize = 160;
+/// 12 dB above the noise floor, so a steady hiss is not treated as speech.
+const HOT_RATIO: f32 = 15.848934;
+/// Anything quieter than this is noise, even if the floor estimate is still low.
+const ABS_POWER: f32 = 1.0e-6;
+/// The near end wins double-talk within 6 dB (half the amplitude, a quarter of the power).
+/// Leftover echo is much quieter than the caller, so it does not win.
+const NEAR_WINS: f32 = 0.25;
+const FLOOR_MIN: f32 = 1.0e-5;
+const FLOOR_CAP: f32 = 1.0e-3;
+/// Normal turns the microphone down 24 dB. Strong mutes it.
+const DUCK_NORMAL: f32 = 0.063_095_73;
+
+/// Talk-direction gate. Starts closed. `frame` is one 10 ms block: it opens across that block
+/// and stays open through a hangover so the ends of words are not cut.
+struct Gate {
+    duck: f32,
+    hang_max: u32,
+    floor_n: f32,
+    floor_f: f32,
+    gain: f32,
+    hang: u32,
+    open: bool,
+}
+impl Gate {
+    fn new(mode: &str) -> Self {
+        let (duck, hang_max) = if mode == "strong" { (0.0, 30) } else { (DUCK_NORMAL, 24) };
+        Self { duck, hang_max, floor_n: FLOOR_MIN, floor_f: FLOOR_MIN, gain: duck, hang: 0, open: false }
+    }
+    fn is_open(&self) -> bool { self.open }
+    /// Microphone at the closed level, without treating silence as a decision.
+    fn closed_output(&self, near: &[f32]) -> Vec<f32> {
+        near.iter().map(|s| s * self.duck).collect()
+    }
+    fn frame(&mut self, near: &[f32], far: &[f32]) -> Vec<f32> {
+        let np = mean_power(near);
+        let fp = mean_power(far);
+        let near_hot = np > ABS_POWER && np > self.floor_n * HOT_RATIO;
+        let far_hot = fp > ABS_POWER && fp > self.floor_f * HOT_RATIO;
+        track(&mut self.floor_n, np);
+        track(&mut self.floor_f, fp);
+        let want = near_hot && (!far_hot || np >= fp * NEAR_WINS);
+        if want {
+            self.hang = self.hang_max;
+            self.open = true;
+        } else if self.hang > 0 {
+            self.hang -= 1;
+            self.open = true;
+        } else {
+            self.open = false;
+        }
+        let target = if self.open { 1.0 } else { self.duck };
+        let n = near.len();
+        if n == 0 {
+            self.gain = target;
+            return vec![];
+        }
+        let step = (target - self.gain) / n as f32;
+        let mut g = self.gain;
+        let out = near.iter().map(|s| { g += step; s * g }).collect();
+        self.gain = target;
+        out
+    }
+}
+fn mean_power(x: &[f32]) -> f32 {
+    if x.is_empty() { 0.0 } else { x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 }
+}
+fn track(floor: &mut f32, power: f32) {
+    if power < *floor {
+        *floor = ((*floor + power.max(FLOOR_MIN)) * 0.5).clamp(FLOOR_MIN, FLOOR_CAP);
+    } else {
+        *floor = (*floor * 1.02).min(power).clamp(FLOOR_MIN, FLOOR_CAP);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod pulse {
+    use super::FRAME;
+    use std::ffi::{c_char, c_int, CString};
+
+    pub const BYTES: usize = FRAME * 4;
+    const FORMAT_F32LE: i32 = 5;
+    pub const PLAY: c_int = 1;
+    pub const RECORD: c_int = 2;
+
+    #[repr(C)]
+    struct SampleSpec { format: i32, rate: u32, channels: u8 }
+    #[repr(C)]
+    pub struct BufferAttr { pub maxlength: u32, pub tlength: u32, pub prebuf: u32, pub minreq: u32, pub fragsize: u32 }
+    enum PaSimple {}
+
+    const _: () = assert!(std::mem::size_of::<SampleSpec>() == 12);
+    const _: () = assert!(std::mem::size_of::<BufferAttr>() == 20);
+
+    unsafe extern "C" {
+        fn pa_simple_new(server: *const c_char, name: *const c_char, dir: c_int, dev: *const c_char, stream_name: *const c_char, ss: *const SampleSpec, map: *const u8, attr: *const BufferAttr, error: *mut c_int) -> *mut PaSimple;
+        fn pa_simple_free(s: *mut PaSimple);
+        fn pa_simple_write(s: *mut PaSimple, data: *const u8, bytes: usize, error: *mut c_int) -> c_int;
+        fn pa_simple_read(s: *mut PaSimple, data: *mut u8, bytes: usize, error: *mut c_int) -> c_int;
+        fn pa_simple_get_latency(s: *mut PaSimple, error: *mut c_int) -> u64;
+    }
+
+    pub struct Stream(*mut PaSimple);
+    unsafe impl Send for Stream {}
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: this thread owns the stream, and free is called once.
+                unsafe { pa_simple_free(self.0) };
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    pub fn record_attr() -> BufferAttr {
+        BufferAttr { maxlength: (BYTES * 4) as u32, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: BYTES as u32 }
+    }
+    pub fn play_attr() -> BufferAttr {
+        // 10 ms target. prebuf 0 starts at once. maxlength stops the buffer growing past 20 ms.
+        BufferAttr { maxlength: (BYTES * 2) as u32, tlength: BYTES as u32, prebuf: 0, minreq: BYTES as u32, fragsize: u32::MAX }
+    }
+    pub fn open(dir: c_int, device: &str, label: &str, attr: BufferAttr) -> Option<Stream> {
+        let (Ok(name), Ok(dev), Ok(stream)) = (CString::new("Tether Link"), CString::new(device), CString::new(label)) else { return None };
+        let spec = SampleSpec { format: FORMAT_F32LE, rate: 16000, channels: 1 };
+        // SAFETY: the name pointers and the spec live until this call returns. Null means the server refused.
+        let p = unsafe { pa_simple_new(std::ptr::null(), name.as_ptr(), dir, dev.as_ptr(), stream.as_ptr(), &spec, std::ptr::null(), &attr, std::ptr::null_mut()) };
+        if p.is_null() { None } else { Some(Stream(p)) }
+    }
+    pub fn read_frame(s: &Stream, buf: &mut [f32]) -> bool {
+        // SAFETY: buf is exclusive to this thread and the stream is open.
+        unsafe { pa_simple_read(s.0, buf.as_mut_ptr().cast(), buf.len() * 4, std::ptr::null_mut()) == 0 }
+    }
+    pub fn write_frame(s: &Stream, buf: &[f32]) -> bool {
+        unsafe { pa_simple_write(s.0, buf.as_ptr().cast(), buf.len() * 4, std::ptr::null_mut()) == 0 }
+    }
+    pub fn latency_us(s: &Stream) -> Option<u64> {
+        let mut err = 0;
+        // SAFETY: the stream is open and err is a local.
+        let us = unsafe { pa_simple_get_latency(s.0, &mut err) };
+        if err != 0 || us == u64::MAX { None } else { Some(us) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct Shared {
+    stop: Arc<AtomicBool>,
+    go: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    slot: Arc<Mutex<Vec<f32>>>,
+    base: Arc<Mutex<String>>,
+}
+#[cfg(target_os = "linux")]
+struct GateIo {
+    shared: Shared,
+    threads: Vec<JoinHandle<()>>,
+}
+#[cfg(target_os = "linux")]
+impl Drop for GateIo {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        for t in self.threads.drain(..) { let _ = t.join(); }
+    }
+}
+#[cfg(target_os = "linux")]
+fn release_gate(c: &mut Chain) {
+    let Some(g) = c.gate.take() else { return };
+    g.shared.stop.store(true, Ordering::Relaxed);
+    let start = Instant::now();
+    while g.threads.iter().any(|t| !t.is_finished()) && start.elapsed() < Duration::from_millis(250) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A stuck read returns once its device is gone. Join after that, before the rest of undo.
+    if g.threads.iter().any(|t| !t.is_finished()) {
+        for m in c.modules.iter().rev() { let _ = pactl(&["unload-module", m]); }
+        c.modules.clear();
+    }
+    drop(g);
+}
+#[cfg(target_os = "linux")]
+fn spawn_gate(far: &str, sink: &str, mode: &str) -> Option<GateIo> {
+    let (near, far_s, play) = open_gate_streams(far, sink)?;
+    let shared = Shared {
+        stop: Arc::new(AtomicBool::new(false)),
+        go: Arc::new(AtomicBool::new(false)),
+        ready: Arc::new(AtomicBool::new(false)),
+        slot: Arc::new(Mutex::new(vec![0f32; FRAME])),
+        base: Arc::new(Mutex::new(String::new())),
+    };
+    let far_shared = shared.clone();
+    let far_thread = match std::thread::Builder::new().name("tl-call-far".into()).spawn(move || far_loop(far_s, far_shared)) {
+        Ok(t) => t,
+        Err(_) => return None,
+    };
+    let near_shared = shared.clone();
+    let mode = mode.to_string();
+    let near_thread = match std::thread::Builder::new().name("tl-call-gate".into()).spawn(move || near_loop(near, play, near_shared, mode)) {
+        Ok(t) => t,
+        Err(_) => {
+            shared.stop.store(true, Ordering::Relaxed);
+            let _ = far_thread.join();
+            return None;
+        }
+    };
+    Some(GateIo { shared, threads: vec![far_thread, near_thread] })
+}
+#[cfg(target_os = "linux")]
+fn open_gate_streams(far: &str, sink: &str) -> Option<(pulse::Stream, pulse::Stream, pulse::Stream)> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let near = pulse::open(pulse::RECORD, "tl_call_mic", "Call microphone", pulse::record_attr());
+        let far_s = pulse::open(pulse::RECORD, far, "Call far end", pulse::record_attr());
+        let play = pulse::open(pulse::PLAY, sink, "Call to phone", pulse::play_attr());
+        if let (Some(near), Some(far_s), Some(play)) = (near, far_s, play) { return Some((near, far_s, play)); }
+        if Instant::now() >= deadline { return None; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+#[cfg(target_os = "linux")]
+fn far_loop(stream: pulse::Stream, shared: Shared) {
+    while !shared.go.load(Ordering::Acquire) {
+        if shared.stop.load(Ordering::Relaxed) { return; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut buf = vec![0f32; FRAME];
+    while !shared.stop.load(Ordering::Relaxed) {
+        if !pulse::read_frame(&stream, &mut buf) { break; }
+        shared.slot.lock().unwrap_or_else(|e| e.into_inner()).copy_from_slice(&buf);
+        shared.ready.store(true, Ordering::Release);
+    }
+}
+#[cfg(target_os = "linux")]
+fn near_loop(near: pulse::Stream, play: pulse::Stream, shared: Shared, mode: String) {
+    while !shared.go.load(Ordering::Acquire) {
+        if shared.stop.load(Ordering::Relaxed) { return; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut base = shared.base.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut gate = Gate::new(&mode);
+    let mut buf = vec![0f32; FRAME];
+    let mut shown = "gated";
+    let mut delay_noted = false;
+    let mut frames = 0u32;
+    while !shared.stop.load(Ordering::Relaxed) {
+        if !pulse::read_frame(&near, &mut buf) { break; }
+        // Until the caller's audio arrives, stay closed. Deciding on silence would open the mic.
+        let out = if shared.ready.load(Ordering::Acquire) {
+            let far = shared.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            gate.frame(&buf, &far)
+        } else {
+            gate.closed_output(&buf)
+        };
+        let state = if gate.is_open() { "open" } else { "gated" };
+        if state != shown {
+            shown = state;
+            show_state(&base, state);
+        }
+        if !pulse::write_frame(&play, &out) { break; }
+        frames = frames.saturating_add(1);
+        // A few frames in, so the playback buffer has filled and the number is the real delay.
+        if !delay_noted && frames >= 8 {
+            delay_noted = true;
+            let us = pulse::latency_us(&near).unwrap_or(0).saturating_add(pulse::latency_us(&play).unwrap_or(0));
+            if us > 0 {
+                base = format!("{base} gate_delay_ms={}", us / 1000);
+                show_state(&base, shown);
+            }
+        }
+    }
+    if !shared.stop.load(Ordering::Relaxed) {
+        show_state(&base, "failed");
+        eprintln!("call audio: the echo gate stopped");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +748,91 @@ mod tests {
         for key in ["webrtc.noise_suppression=true", "webrtc.gain_control=false", "webrtc.extended_filter=true", "webrtc.delay_agnostic=true", "webrtc.voice_detection=false"] {
             assert!(a.contains(key), "{key} missing from {a}");
         }
+    }
+
+    fn level(amp: f32) -> Vec<f32> { vec![amp; 64] }
+
+    #[test]
+    fn gate_far_end_only_is_muted() {
+        // Quiet near end, loud caller. Normal ducks about 24 dB. Strong mutes.
+        let near = level(0.2);
+        let far = level(0.5);
+        let mut g = Gate::new("normal");
+        let out = g.frame(&near, &far);
+        assert!(!g.is_open());
+        let ratio = out[0] / near[0];
+        assert!(ratio < 0.1 && ratio > 0.03, "attenuation ratio {ratio}");
+        let mut strong = Gate::new("strong");
+        let out = strong.frame(&near, &far);
+        assert!(!strong.is_open());
+        assert!(out.iter().all(|v| v.abs() < 1e-6));
+    }
+
+    #[test]
+    fn gate_near_end_only_opens() {
+        let near = level(0.4);
+        let far = level(0.0);
+        let mut g = Gate::new("normal");
+        assert!(!g.is_open());
+        let first = g.frame(&near, &far);
+        assert!(g.is_open(), "the microphone opens in the first frame");
+        assert!(first[0] < first[first.len() - 1], "attack ramps up across the frame");
+        let out = g.frame(&near, &far);
+        assert!(g.is_open());
+        assert!(out.iter().all(|s| (*s - 0.4).abs() < 1e-3));
+    }
+
+    #[test]
+    fn gate_both_talking_near_end_wins() {
+        let v = level(0.4);
+        let mut g = Gate::new("normal");
+        g.frame(&v, &v);
+        let out = g.frame(&v, &v);
+        assert!(g.is_open());
+        assert!(out.iter().all(|s| (*s - 0.4).abs() < 1e-3));
+    }
+
+    #[test]
+    fn gate_hangover_keeps_the_end_of_a_word() {
+        let speech = level(0.4);
+        let quiet = level(0.0);
+        let caller = level(0.5);
+        let mut g = Gate::new("normal");
+        g.frame(&speech, &quiet);
+        g.frame(&speech, &quiet);
+        for i in 0..24 {
+            g.frame(&quiet, &caller);
+            assert!(g.is_open(), "closed too early at quiet frame {i}");
+        }
+        g.frame(&quiet, &caller);
+        assert!(!g.is_open());
+    }
+
+    #[test]
+    fn gate_background_noise_stays_closed() {
+        let noise = level(0.002);
+        let mut g = Gate::new("normal");
+        for _ in 0..30 { g.frame(&noise, &level(0.0)); }
+        assert!(!g.is_open());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_gate_latency_is_under_30ms() {
+        let name = format!("tl_gate_test_{}", std::process::id());
+        let Ok(id) = pactl(&["load-module", "module-null-sink", &format!("sink_name={name}"), "rate=16000", "channels=1", "channel_map=mono"]) else { return };
+        struct Unload(String);
+        impl Drop for Unload { fn drop(&mut self) { let _ = pactl(&["unload-module", &self.0]); } }
+        let _module = Unload(id);
+        let play = pulse::open(pulse::PLAY, &name, "Gate latency", pulse::play_attr()).expect("playback stream");
+        let rec = pulse::open(pulse::RECORD, &format!("{name}.monitor"), "Gate latency rec", pulse::record_attr()).expect("record stream");
+        let silence = vec![0f32; FRAME];
+        assert!(pulse::write_frame(&play, &silence));
+        let mut buf = vec![0f32; FRAME];
+        assert!(pulse::read_frame(&rec, &mut buf));
+        let play_us = pulse::latency_us(&play).unwrap_or(0);
+        let rec_us = pulse::latency_us(&rec).expect("record latency");
+        assert!(play_us < 30_000, "playback latency {play_us} us");
+        assert!(rec_us < 30_000, "record latency {rec_us} us");
     }
 }

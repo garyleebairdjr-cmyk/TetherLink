@@ -28,6 +28,8 @@ pub struct Config {
     pub noise_suppression: bool,
     /// Microphone level for calls, found by the echo test; 0 leaves it alone.
     pub call_mic_volume: u32,
+    /// off, normal or strong. Speakers only; headphones skip it.
+    pub echo_reduce: String,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -35,6 +37,7 @@ impl Default for Config {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
+            echo_reduce: "normal".into(),
         }
     }
 }
@@ -56,6 +59,9 @@ impl Config {
         }
         if self.call_mic_volume > 150 {
             return Err("Microphone level out of range".into());
+        }
+        if !["off", "normal", "strong"].contains(&self.echo_reduce.as_str()) {
+            return Err("Unknown echo reduction".into());
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
@@ -129,9 +135,10 @@ mod tests {
         let sys = w("sys", r#"{"port": 50000, "wifi": true, "bluetooth": false}"#);
         let user = w("user", r#"{"theme": "dark"}"#);
         let c = Config::load(&[sys.clone(), user]);
-        assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls, c.mute_sounds), (50000, false, "dark", true, false));
+        assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls, c.mute_sounds, c.echo_reduce.as_str()), (50000, false, "dark", true, false, "normal"));
         assert!(Config::load(&[sys.clone(), w("quiet", r#"{"mute_sounds": true}"#)]).mute_sounds);
-        for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, "junk", "[]"] {
+        assert_eq!(Config::load(&[sys.clone(), w("echo", r#"{"echo_reduce": "strong"}"#)]).echo_reduce, "strong");
+        for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, r#"{"echo_reduce": "max"}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
         }
         c.save(&d).unwrap();
