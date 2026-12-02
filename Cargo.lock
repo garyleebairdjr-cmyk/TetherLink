@@ -4300,6 +4300,7 @@ dependencies = [
  "notify-rust",
  "open",
  "qrcode",
+ "ring",
  "serde",
  "serde_json",
  "tauri",

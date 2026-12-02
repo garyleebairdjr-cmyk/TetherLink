@@ -10,6 +10,7 @@ Version 0.5.7. Developed on Ubuntu with an Android phone. Windows and macOS buil
 
 - Shows your text messages and lets you reply. SMS and MMS send from the computer. RCS can be read when Google Messages has copied it into Android's message store. Replying to RCS goes through the Google Messages notification, or the app says when it cannot.
 - Mirrors notifications, including replies where Android allows them. Each one links to its chat, a call back, or the app on the phone where it can. Auto-dismiss rules clear kinds of notifications, such as sign-in codes or promotions, and the app can suggest rules from how you handle them.
+- Backs up its settings as a JSON file, a password-encrypted JSON file, or a CSV, and imports any of these from any version.
 - Places and answers calls. On Linux the call can use this computer's microphone and speakers over Bluetooth, like a car kit. Headphones are the reliable way to do that.
 - Edits contacts that live on the phone. Pictures you keep only on the computer stay on the computer.
 - Pairs with a QR code, or with a short code you compare on both screens. Pairing is one time. After that, each side checks the other's identity.
@@ -38,7 +39,7 @@ The installer asks how to connect and which port to use, and can open that port 
 
 ## Privacy
 
-Messages and call audio are not uploaded anywhere by this app. The desktop keeps a local cache that is not encrypted on disk. It is readable by your user account. Contact export files are not encrypted either. Neither are the notification patterns (app names and counts, never text). Contact edits you save to a Google account are synced by the phone, the same way they would be from the phone itself.
+Messages and call audio are not uploaded anywhere by this app. The desktop keeps a local cache that is not encrypted on disk. It is readable by your user account. Contact export files are not encrypted either. Neither are the notification patterns (app names and counts, never text) or the automatic daily copies of the settings, which are kept next to the settings. A settings backup is encrypted only when you choose Encrypted backup. Contact edits you save to a Google account are synced by the phone, the same way they would be from the phone itself.
 
 ## Build and test
 

@@ -4,9 +4,10 @@
   import Firewall from './Firewall.svelte'
   import AutoDismiss from './AutoDismiss.svelte'
   import Patterns from './Patterns.svelte'
+  import Backup from './Backup.svelte'
   let tab = $state('connection'), port = $state('')
   const c = $derived(app.settings?.config)
-  const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['keyboard', 'Keyboard'], ['about', 'About']]
+  const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['backup', 'Backup'], ['keyboard', 'Keyboard'], ['about', 'About']]
   $effect(() => { loadSettings().then(() => (port = String(app.settings?.config.port ?? ''))); loadNet() })
   const set = (k) => (v) => saveConfig({ [k]: v })
   let audio = $state(null)
@@ -82,6 +83,8 @@
         <Toggle label="Hide message text" note="Show who it is from, but not what it says." on={c.hide_content} change={set('hide_content')} /></div>
       <AutoDismiss />
       <Patterns />
+    {:else if tab === 'backup'}
+      <Backup />
     {:else if tab === 'general'}
       <div class="card"><h2>Appearance</h2><div class="seg" role="group">{#each [['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']] as [k, t]}<button class:on={c.theme === k} aria-pressed={c.theme === k} onclick={() => saveConfig({ theme: k })}>{t}</button>{/each}</div></div>
       <div class="card"><h2>Startup and window</h2>

@@ -3,6 +3,7 @@
 mod bluetooth;
 #[cfg(target_os = "linux")]
 mod callaudio;
+mod backup;
 mod config;
 mod firewall;
 mod kinds;
@@ -106,13 +107,14 @@ fn apply_config(app: &AppHandle, s: &Settings, h: &Hub, config: config::Config) 
     if config.wifi && config.port != old.port {
         h.request(json!({"t":"addrs","addrs":lan::addresses(config.port)}));
     }
+    backup::snapshot(&s.dir, &config, &app.package_info().version.to_string(), now_ms());
     s.cfg.send_replace(config);
     // A new rule applies to what is already on the phone.
     tidy(app, h);
     Ok(())
 }
 
-// ---- notification patterns ----
+// ---- notification patterns and settings backups ----
 
 /// A suggestion to show after the user dismissed one by hand, if its pattern is now clear and no rule covers it.
 fn suggestion(cfg: &config::Config, book: &patterns::Book, group: &str) -> Value {
@@ -142,6 +144,68 @@ fn notif_patterns_clear(s: S, l: L) {
     let mut b = lock(&l.book);
     b.clear();
     b.save(&s.dir);
+}
+fn stamp() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+/// Writes a backup to Downloads and returns where. format: json, encrypted, csv or patterns.
+#[tauri::command(async)]
+fn settings_export(app: AppHandle, s: S, l: L, format: String, password: String, patterns: bool) -> Res<String> {
+    let cfg = s.cfg.borrow().clone();
+    let version = app.package_info().version.to_string();
+    let (name, body) = match format.as_str() {
+        "csv" => (format!("tether-link-settings-{}.csv", stamp()), backup::to_csv(&cfg)),
+        "patterns" => (format!("tether-link-patterns-{}.csv", stamp()), backup::patterns_csv(&lock(&l.book).rows(&cfg.auto_dismiss))),
+        "json" | "encrypted" => {
+            let doc = { let b = lock(&l.book); backup::document(&cfg, patterns.then_some(&*b), &version, now_ms()) };
+            if format == "json" {
+                (format!("tether-link-settings-{}.json", stamp()), serde_json::to_string_pretty(&doc).map_err(e)?)
+            } else {
+                (format!("tether-link-settings-{}-encrypted.json", stamp()), serde_json::to_string_pretty(&backup::seal(&doc, &password, backup::ITERATIONS)?).map_err(e)?)
+            }
+        }
+        _ => return Err("Unknown export format".into()),
+    };
+    let dst = free_path(app.path().download_dir().map_err(e)?, &name);
+    tetherlink_core::identity::write_private(&dst, body.as_bytes()).map_err(e)?;
+    Ok(dst.display().to_string())
+}
+/// Reads a backup, CSV or config.json of any version and applies what it can. Err("password") asks for one.
+#[tauri::command(async)]
+fn settings_import(app: AppHandle, content: String, password: String) -> Res<Value> {
+    if content.len() > 8 * 1024 * 1024 {
+        return Err("This file is too large to be a settings backup".into());
+    }
+    let (s, h, l) = (app.state::<Settings>(), app.state::<Arc<Hub>>(), app.state::<Learn>());
+    let current = s.cfg.borrow().clone();
+    let f = backup::read(&content, &password, &current)?;
+    // Keep the current backup first, so an import can be undone from the automatic copies.
+    backup::snapshot(&s.dir, &current, &app.package_info().version.to_string(), now_ms());
+    let port = f.config.port;
+    let mut config = f.config;
+    // A port taken on this computer is not worth failing the whole import for.
+    let port_kept = apply_config(&app, &s, &h, config.clone()).is_err() && {
+        config.port = current.port;
+        apply_config(&app, &s, &h, config.clone())?;
+        true
+    };
+    let has_patterns = f.patterns.is_some();
+    if let Some(p) = f.patterns {
+        let mut b = lock(&l.book);
+        b.groups = p.groups;
+        b.save(&s.dir);
+    }
+    Ok(json!({"skipped": f.skipped, "rulesSkipped": f.rules_skipped, "newer": f.newer, "patterns": has_patterns,
+              "rules": config.auto_dismiss.len(), "portKept": port_kept.then_some(port)}))
+}
+#[tauri::command]
+fn backups_list(s: S) -> Value {
+    json!(backup::list(&s.dir).into_iter().map(|(name, at)| json!({"name": name, "at": at})).collect::<Vec<_>>())
+}
+#[tauri::command(async)]
+fn backup_restore(app: AppHandle, name: String) -> Res<Value> {
+    let text = backup::load(&app.state::<Settings>().dir, &name)?;
+    settings_import(app, text, String::new())
 }
 #[tauri::command]
 fn autostart_set(on: bool) -> Res<()> {
@@ -609,7 +673,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_open, notif_used, notif_patterns, notif_patterns_clear,
-            open_on_phone,
+            settings_export, settings_import, backups_list, backup_restore, open_on_phone,
             delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
