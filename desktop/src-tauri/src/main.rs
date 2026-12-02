@@ -232,6 +232,25 @@ fn audio_devices() -> Value {
     #[cfg(not(target_os = "linux"))]
     json!({"mics": [], "speakers": [], "phone": false, "active": false, "unsupported": true})
 }
+/// The echo test. Saves the microphone level it finds for calls.
+#[tauri::command(async)]
+fn echo_tune(s: S) -> Res<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        let c = s.cfg.borrow().clone();
+        let t = callaudio::tune(&c.call_mic, &c.call_speaker, c.noise_suppression)?;
+        let mut next = c.clone();
+        next.call_mic_volume = if t.mic_volume < t.was { t.mic_volume } else { 0 };
+        next.save(&s.dir).map_err(e)?;
+        s.cfg.send_replace(next);
+        Ok(json!({"micVolume": t.mic_volume, "was": t.was, "clipped": t.clipped, "leftover": t.leftover_db}))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = s;
+        Err("Not available on this system yet".into())
+    }
+}
 #[tauri::command(async)]
 fn audio_test(s: S) -> Res<()> {
     #[cfg(target_os = "linux")]
@@ -274,7 +293,7 @@ fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
         #[cfg(target_os = "linux")]
         {
             let here = !me.is_empty() && v["ctl"]["route"] == "bluetooth" && v["ctl"]["btAddr"].as_str().unwrap_or("").eq_ignore_ascii_case(&me);
-            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression) } else { callaudio::stop(); Ok(()) }).await;
+            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression, cfg.call_mic_volume) } else { callaudio::stop(); Ok(()) }).await;
             if let Ok(Err(e)) = r {
                 let _ = app.emit("hub", json!({"t":"call.result","action":"audio","ok":false,"error":format!("Could not use this computer's audio. {e}")}));
             }
@@ -510,7 +529,7 @@ fn main() {
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test
+            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

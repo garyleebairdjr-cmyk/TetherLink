@@ -9,6 +9,18 @@
   const set = (k) => (v) => saveConfig({ [k]: v })
   let audio = $state(null)
   const loadAudio = async () => (audio = (await call('audio_devices')) ?? audio)
+  let tuning = $state(false), tuned = $state(null)
+  async function tune() {
+    tuning = true; tuned = null
+    const r = await call('echo_tune')
+    tuning = false
+    if (!r) return
+    const level = r.micVolume < r.was ? `Microphone level for calls: ${r.micVolume}% (was ${r.was}%, which the speaker overloaded). ` : 'The microphone level is fine. '
+    const left = r.clipped >= 0.001 ? 'The speaker still overloads the microphone; turn the speaker volume down or use headphones.'
+      : r.leftover < 3 ? 'Echo is removed well.' : r.leftover < 8 ? `Some echo is left (${r.leftover.toFixed(0)} dB). A lower speaker volume or headphones will help.` : `Much echo is left (${r.leftover.toFixed(0)} dB). Use headphones, or a lower speaker volume.`
+    tuned = { ...r, text: level + left }
+    loadSettings()
+  }
   $effect(() => { if (tab === 'calls') loadAudio() })
   const AUDIO = [['speaker', 'Phone speaker', 'The phone stays where it is and works like a speakerphone.'], ['phone', 'Phone earpiece', 'Pick up the phone to talk.'], ['computer', 'This computer', 'Talk through the microphone and speakers chosen below.']]
   const valid = $derived(/^\d{4,5}$/.test(port) && +port >= 1024 && +port <= 65535)
@@ -51,7 +63,10 @@
           <label class="field">Speaker<span class="acts"><select value={c.call_speaker} onchange={(e) => saveConfig({ call_speaker: e.target.value })}><option value="">System default</option>{#each audio.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select><button onclick={() => call('audio_test')}>Test</button></span></label>
           <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. Echo cancellation is always on, so the caller does not hear themselves." on={c.noise_suppression} change={set('noise_suppression')} />
           <p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>
-          <p class="dim">Changes apply from the next call.</p>
+          <div class="echo"><div><b>Echo test</b><small>If callers hear themselves. Plays a hiss for 5 to 25 seconds; keep the room quiet. Finds a microphone level that the speaker does not overload, which echo cancelling needs, and uses it during calls only.</small></div>
+            <button disabled={tuning} onclick={tune}>{tuning ? 'Testing…' : 'Run echo test'}</button></div>
+          {#if tuned}<p class={tuned.leftover < 3 && tuned.clipped < 0.001 ? 'ok' : 'warn'}>{tuned.text}</p>{:else if c.call_mic_volume}<p class="dim">Calls use microphone level {c.call_mic_volume}%, set by the echo test.</p>{/if}
+          <p class="dim">Headphones avoid echo entirely. Changes apply from the next call.</p>
         {:else}<p class="dim">Checking…</p>{/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>
@@ -73,6 +88,7 @@
 </div>
 <style>
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: grid; gap: 8px; justify-items: stretch; } .card p { margin: 0; } .acts { display: flex; gap: 8px; flex-wrap: wrap; } .row { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 4px 0 8px; } .row label { display: grid; } .row b { font-weight: 500; } .row small { color: var(--dim); font-size: 13px; } .row .acts { flex-wrap: nowrap; } #port { width: 92px; } .warn { color: var(--warn); } .seg { justify-self: start; }
+  .echo { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 6px 0; } .echo div { display: grid; } .echo small { color: var(--dim); font-size: 13px; } .warn { color: var(--warn); }
   .radios { display: grid; gap: 10px; } .radios label { display: flex; gap: 10px; align-items: flex-start; } .radios input { width: auto; margin-top: 4px; accent-color: var(--accent); } .radios span { display: grid; } .radios small, .field { color: var(--dim); font-size: 13.5px; } .field { display: grid; gap: 4px; } .field select { color: var(--ink); } .field .acts { flex-wrap: nowrap; } .ok { color: var(--go-ink); }
   dl { display: grid; grid-template-columns: 150px 1fr; gap: 10px; margin: 0; align-items: center; } dd { margin: 0; } kbd { font: 12px monospace; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; } pre { margin: 0; background: var(--soft); border-radius: 10px; padding: 12px; white-space: pre-wrap; font-size: 12.5px; }
 </style>

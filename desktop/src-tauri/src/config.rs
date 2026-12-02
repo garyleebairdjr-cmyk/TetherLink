@@ -24,13 +24,15 @@ pub struct Config {
     pub call_mic: String,
     pub call_speaker: String,
     pub noise_suppression: bool,
+    /// Microphone level for calls, found by the echo test; 0 leaves it alone.
+    pub call_mic_volume: u32,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, hide_content: false, close_to_tray: true, start_hidden: false,
-            call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true,
+            call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
         }
     }
 }
@@ -49,6 +51,9 @@ impl Config {
         // Device names go to the sound system as arguments, so only plain names are allowed.
         if [&self.call_mic, &self.call_speaker].iter().any(|d| d.len() > 200 || !d.chars().all(|c| c.is_ascii_alphanumeric() || "._-:@+".contains(c))) {
             return Err("Unknown sound device".into());
+        }
+        if self.call_mic_volume > 150 {
+            return Err("Microphone level out of range".into());
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
