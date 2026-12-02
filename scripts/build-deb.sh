@@ -32,6 +32,11 @@ Exec=tetherlink
 Icon=tether-link
 Categories=Network;InstantMessaging;Utility;
 StartupWMClass=tetherlink
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit Tether Link
+Exec=tetherlink --quit
 D
 cat > "$root/DEBIAN/control" <<D
 Package: tether-link

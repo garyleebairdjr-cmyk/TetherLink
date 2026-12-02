@@ -1,10 +1,11 @@
 <script>
-  import { app, call, saveConfig, loadSettings, loadNet, pair, confirm, refresh, loadThreads, copy, say } from './state.svelte.js'
+  import { app, call, saveConfig, loadSettings, loadNet, pair, confirm, refresh, loadThreads, copy, say, btCallsOff } from './state.svelte.js'
   import Toggle from './Toggle.svelte'
   import Firewall from './Firewall.svelte'
   import AutoDismiss from './AutoDismiss.svelte'
   import Patterns from './Patterns.svelte'
   import Backup from './Backup.svelte'
+  import BtCalls from './BtCalls.svelte'
   let tab = $state('connection'), port = $state('')
   const c = $derived(app.settings?.config)
   const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['backup', 'Backup'], ['keyboard', 'Keyboard'], ['about', 'About']]
@@ -69,7 +70,7 @@
           <p><b>Reduce echo</b></p>
           <div class="radios" role="radiogroup" aria-label="Reduce echo">{#each REDUCE as [k, t, n]}<label><input type="radio" name="echoreduce" checked={(c.echo_reduce ?? 'normal') === k} onchange={() => saveConfig({ echo_reduce: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
           <p class="dim">Used with speakers. Headphones skip it. Changes apply from the next call.</p>
-          <p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>
+          {#if btCallsOff()}<BtCalls />{:else}<p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>{/if}
           <div class="echo"><div><b>Echo test</b><small>If callers hear themselves. Plays a hiss for 5 to 25 seconds; keep the room quiet. Finds a microphone level that the speaker does not overload, which echo cancelling needs, and uses it during calls only.</small></div>
             <button disabled={tuning} onclick={tune}>{tuning ? 'Testing…' : 'Run echo test'}</button></div>
           {#if tuned}<p class={tuned.leftover < 3 && tuned.clipped < 0.001 ? 'ok' : 'warn'}>{tuned.text}</p>{:else if c.call_mic_volume}<p class="dim">Calls use microphone level {c.call_mic_volume}%, set by the echo test.</p>{/if}
@@ -89,9 +90,11 @@
       <div class="card"><h2>Appearance</h2><div class="seg" role="group">{#each [['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']] as [k, t]}<button class:on={c.theme === k} aria-pressed={c.theme === k} onclick={() => saveConfig({ theme: k })}>{t}</button>{/each}</div></div>
       <div class="card"><h2>Startup and window</h2>
         {#if app.settings.autostartSupported}<Toggle label="Start when I sign in" on={app.settings.autostart} change={async (v) => { await call('autostart_set', { on: v }); await loadSettings() }} />{/if}
-        <Toggle label="Start hidden in the tray" on={c.start_hidden} change={set('start_hidden')} /><Toggle label="Keep running when the window is closed" note="Otherwise closing the window quits Tether Link." on={c.close_to_tray} change={set('close_to_tray')} /></div>
+        <Toggle label="Start hidden in the tray" on={c.start_hidden} change={set('start_hidden')} /><Toggle label="Keep running when the window is closed" note="Otherwise closing the window quits Tether Link." on={c.close_to_tray} change={set('close_to_tray')} />
+        <div class="acts"><button onclick={() => call('quit')}>Quit Tether Link</button></div>
+        <p class="dim">Stops Tether Link on this computer until you open it again. Also Ctrl+Q.</p></div>
     {:else if tab === 'keyboard'}
-      <div class="card"><h2>Keyboard shortcuts</h2><dl>{#each [['Ctrl+K', 'Search chats'], ['Ctrl+N', 'New SMS'], ['Ctrl+D', 'Calls'], ['Alt+↑ / Alt+↓', 'Previous or next chat'], ['Enter', 'Send, or call in the dialer'], ['Shift+Enter', 'New line'], ['Esc', 'Back to chats']] as [k, t]}<dt><kbd>{k}</kbd></dt><dd>{t}</dd>{/each}</dl></div>
+      <div class="card"><h2>Keyboard shortcuts</h2><dl>{#each [['Ctrl+K', 'Search chats'], ['Ctrl+N', 'New SMS'], ['Ctrl+D', 'Calls'], ['Alt+↑ / Alt+↓', 'Previous or next chat'], ['Enter', 'Send, or call in the dialer'], ['Shift+Enter', 'New line'], ['Esc', 'Back to chats'], ['Ctrl+Q', 'Quit Tether Link']] as [k, t]}<dt><kbd>{k}</kbd></dt><dd>{t}</dd>{/each}</dl></div>
     {:else}
       <div class="card"><h2>Tether Link {app.settings.version}</h2><p>Free software under GPL-3.0. No account, no cloud, no tracking.</p>
         <p class="dim">Your phone and computer talk directly to each other, encrypted. Messages are kept on this computer in a file only your user account can read; the file itself is not encrypted.</p>

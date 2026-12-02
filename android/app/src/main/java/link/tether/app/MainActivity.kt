@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        Bt.bounced(this)
         LinkService.messages(this).forgetNames()
         try { LinkService.start(this) } catch (_: Exception) {}
     }
@@ -113,7 +114,6 @@ private fun Screen(a: MainActivity) {
     }
     fun has(p: Array<String>) = p.all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
-    var showDone by remember { mutableStateOf(false) }
     var askUnpair by remember { mutableStateOf(false) }
 
     Column(
@@ -126,7 +126,9 @@ private fun Screen(a: MainActivity) {
             }
             Text("Tether Link", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         }
-        key(tick) {
+        run {
+            // Read so this part redraws every second with fresh permission states, without being rebuilt.
+            @Suppress("UNUSED_VARIABLE") val second = tick
             val paired = prefs.fingerprint != null
             val up = LinkService.session != null && LinkService.state.startsWith("Connected")
             Panel(if (up) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
@@ -191,25 +193,29 @@ private fun Screen(a: MainActivity) {
             val listener = Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
                 .contains(ComponentName(a, NotifService::class.java).flattenToString())
             val battery = a.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(a.packageName)
+            // Android only lets the user take a permission back in App info.
+            val appInfo = { a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }
             val steps = listOf(
-                Todo("Texts and contacts", "Read and send texts, and show names", has(TEXTS)) { perms.launch(TEXTS) },
-                Todo("Edit contacts", "Add, change and delete contacts and their pictures from the computer", has(EDIT)) { perms.launch(EDIT) },
-                Todo("Calls", "Show callers and recent calls; answer, decline and place calls", has(CALLS)) { perms.launch(CALLS) },
-                Todo("Nearby devices and alerts", "Connect by Bluetooth and show the connection status", has(OTHER)) { perms.launch(OTHER) },
-                Todo("Notification access", "Show notifications on the computer and reply through Google Messages", listener) {
+                Todo("Texts and contacts", "Read and send texts, and show names", has(TEXTS), appInfo) { perms.launch(TEXTS) },
+                Todo("Edit contacts", "Add, change and delete contacts and their pictures from the computer", has(EDIT), appInfo) { perms.launch(EDIT) },
+                Todo("Calls", "Show callers and recent calls; answer, decline and place calls", has(CALLS), appInfo) { perms.launch(CALLS) },
+                Todo("Nearby devices and alerts", "Connect by Bluetooth and show the connection status", has(OTHER), appInfo) { perms.launch(OTHER) },
+                Todo("Notification access", "Show notifications on the computer and reply through Google Messages", listener,
+                    { a.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     a.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 },
-                Todo("Run in the background", "Stay connected when the screen is off", battery) {
+                Todo("Run in the background", "Stay connected when the screen is off", battery,
+                    { a.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
                     a.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${a.packageName}")))
                 },
             )
             val done = steps.count { it.done }
             Panel {
                 Text("Setup", style = MaterialTheme.typography.titleMedium)
-                Text(if (done == steps.size) "Everything is allowed." else "$done of ${steps.size} done. Each is optional, but its feature needs it.")
+                Text(if (done == steps.size) "Everything is allowed." else "$done of ${steps.size} allowed. Each is optional, but its feature is off until it is allowed.",
+                    color = if (done == steps.size) MaterialTheme.colorScheme.onSurface else warn())
                 LinearProgressIndicator({ done / steps.size.toFloat() }, Modifier.fillMaxWidth())
-                steps.filter { !it.done || showDone }.forEach { Step(it) }
-                if (done > 0) TextButton({ showDone = !showDone }) { Text(if (showDone) "Hide finished" else "Show finished") }
+                steps.forEach { Step(it) }
                 if (!has(TEXTS) || !listener) Column {
                     Text("If Android says a setting is restricted: open App info, the ⋮ menu, then \"Allow restricted settings\".", style = MaterialTheme.typography.bodySmall)
                     TextButton({ a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }) { Text("Open App info") }
@@ -220,13 +226,18 @@ private fun Screen(a: MainActivity) {
             if (paired) CallAudio(a, prefs)
             Panel {
                 Text("In-call controls", style = MaterialTheme.typography.titleMedium)
-                Text(if (inCall) "Ready: speaker, mute, hold and keypad can be used from the computer."
-                    else "Optional: speaker, mute, hold and keypad from the computer. Needs a one-time setup over USB; see the test guide.")
+                Text(if (inCall) "✓  Ready: speaker, mute, hold and keypad can be used from the computer."
+                    else "!  Not set up. Optional: speaker, mute, hold and keypad from the computer. Needs a one-time setup over USB; see the test guide.",
+                    color = if (inCall) MaterialTheme.colorScheme.primary else warn())
             }
             if (paired) Panel {
                 Text("Computer", style = MaterialTheme.typography.titleMedium)
                 Text(prefs.name)
-                OutlinedButton({ askUnpair = true }) { Text("Unpair") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ askUnpair = true }) { Text("Unpair") }
+                    // Stops Tether Link on this phone until it is opened again, as the notification's Quit does.
+                    OutlinedButton({ a.startService(Intent(a, LinkService::class.java).setAction(LinkService.QUIT)); a.finishAndRemoveTask() }) { Text("Quit Tether Link") }
+                }
             }
             Text("Version ${a.packageManager.getPackageInfo(a.packageName, 0).versionName}. Free software, GPL-3.0. No account, no cloud, no tracking.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -263,7 +274,10 @@ private val DARK = darkColorScheme(
     background = Color(0xFF12141C), surface = Color(0xFF191C27), surfaceContainer = Color(0xFF191C27), surfaceVariant = Color(0xFF262B3A),
 )
 
-private class Todo(val title: String, val why: String, val done: Boolean, val go: () -> Unit)
+private class Todo(val title: String, val why: String, val done: Boolean, val change: () -> Unit, val go: () -> Unit)
+
+/** Yellow, for what is not allowed or not on. */
+@Composable private fun warn() = if (isSystemInDarkTheme()) Color(0xFFFFBD73) else Color(0xFF95480B)
 
 @Composable private fun Panel(color: Color = MaterialTheme.colorScheme.surfaceContainer, inner: @Composable ColumnScope.() -> Unit) =
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(18.dp), color) {
@@ -275,13 +289,15 @@ private class Todo(val title: String, val why: String, val done: Boolean, val go
 @Composable private fun CallAudio(a: MainActivity, prefs: Prefs) {
     var states by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var tick by remember { mutableIntStateOf(0) }
-    val dev = remember(tick) { Bt.computer(a, prefs.bluetooth) }
+    val dev = remember(tick) { Bt.computer(a, prefs.bluetooth) }.let { d -> remember(d?.address) { d } }
     // Asked again whenever the screen returns, since the user changes these in Settings.
     DisposableEffect(Unit) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) tick++ }
         a.lifecycle.addObserver(obs)
         onDispose { a.lifecycle.removeObserver(obs) }
     }
+    // Asked again every few seconds too, keeping the last answer on screen meanwhile so nothing flickers.
+    LaunchedEffect(Unit) { while (true) { delay(5000); tick++ } }
     LaunchedEffect(dev, tick) {
         val ad = a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
         if (dev == null || ad == null || !Bt.allowed(a)) { states = null; return@LaunchedEffect }
@@ -300,27 +316,32 @@ private class Todo(val title: String, val why: String, val done: Boolean, val go
             Text("To talk through the computer's microphone and speakers, pair this phone with $name by Bluetooth first. Wi-Fi alone cannot carry call audio.")
             OutlinedButton({ Bt.openDetails(a, null) }) { Text("Open Bluetooth settings") }
         } else {
-            Text("This phone is paired by Bluetooth with “$name”. Turn on Calls and Audio for it so calls can use the computer.")
-            Check(states?.first == on, "Calls", if (states == null) "Checking…" else "Off, or the computer is not nearby")
-            Check(states?.second == on, "Audio", if (states == null) "Checking…" else "Off. Optional; plays the phone's sounds on the computer")
-            Button({ if (!Bt.openDetails(a, dev)) android.widget.Toast.makeText(a, "Tap the gear next to “$name”, then turn on Calls and Audio.", android.widget.Toast.LENGTH_LONG).show() },
-                Modifier.fillMaxWidth()) { Text("Open “$name” Bluetooth settings") }
+            Text("This phone is paired by Bluetooth with “$name”. These switches are in its Bluetooth settings on this phone.")
+            val open = { if (!Bt.openDetails(a, dev)) android.widget.Toast.makeText(a, "Tap the gear next to “$name”, then turn Calls and Audio on or off.", android.widget.Toast.LENGTH_LONG).show() }
+            if (states == null) Text("Checking…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else {
+                Feature(states?.first == on, "Calls", "Answer and talk through the computer's microphone and speakers", "On", "Off, or the computer is not nearby", "Turn on", open, open)
+                Feature(states?.second == on, "Audio", "Optional. Plays the phone's sounds on the computer", "On", "Off", "Turn on", open, open)
+            }
         }
     }
 }
 
 @Composable private fun Check(ok: Boolean, what: String, otherwise: String) = Column {
-    Text((if (ok) "✓  " else "○  ") + what, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    Text((if (ok) "✓  " else "!  ") + what, color = if (ok) MaterialTheme.colorScheme.primary else warn())
     if (!ok) Text(otherwise, Modifier.padding(start = 22.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@Composable private fun Step(t: Todo) {
+@Composable private fun Step(t: Todo) = Feature(t.done, t.title, t.why, "Allowed", "Not allowed", "Allow", t.go, t.change)
+
+/** One feature: what it is, whether it is on, in yellow when not, and where to change it. */
+@Composable private fun Feature(on: Boolean, title: String, why: String, yes: String, no: String, turnOn: String, go: () -> Unit, change: () -> Unit) {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(t.title, fontWeight = FontWeight.Medium)
-            Text(t.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontWeight = FontWeight.Medium, color = if (on) MaterialTheme.colorScheme.onSurface else warn())
+            Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (on) "✓  $yes" else "!  $no", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.primary else warn())
         }
-        if (t.done) Text("Allowed", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        else FilledTonalButton(t.go) { Text("Allow") }
+        if (on) TextButton(change) { Text("Change") } else FilledTonalButton(go) { Text(turnOn) }
     }
 }

@@ -63,6 +63,7 @@ class LinkService : Service() {
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
         if (prefs.fingerprint == null) { stopSelf(); return START_NOT_STICKY }
+        if (i?.action == QUIT) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
         wake.offer(Unit)
         return START_STICKY
     }
@@ -83,8 +84,11 @@ class LinkService : Service() {
 
     private fun foreground(text: String) {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        // Stops Tether Link on the phone until it is opened again, or the phone restarts.
+        val quit = PendingIntent.getService(this, 1, Intent(this, LinkService::class.java).setAction(QUIT), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "link").setSmallIcon(R.drawable.ic_link).setContentTitle(text)
-            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setOngoing(true).build()
+            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Quit", quit).build()).build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         state = text
     }
@@ -205,6 +209,7 @@ class LinkService : Service() {
     }
 
     fun knowBluetooth(a: String) { prefs.bluetooth = a }
+    fun knownBluetooth(): String? = prefs.bluetooth
 
     /** The computer is about to use other addresses, for example after a port change. */
     fun moved(addresses: List<Pair<String, Int>>) { prefs.addresses = addresses + prefs.addresses }
@@ -251,6 +256,7 @@ class LinkService : Service() {
     class Active(val session: Session, private val tls: TlsStream, val bluetooth: Boolean) { fun close() = tls.close() }
 
     companion object {
+        const val QUIT = "link.tether.app.QUIT"
         val BT_UUID: UUID = UUID.fromString("6b1f6f2e-7c0d-4f5e-9d0a-546574684c6b")
         @Volatile var session: Active? = null
         @Volatile var running: LinkService? = null
@@ -378,6 +384,15 @@ class Backend(private val c: LinkService) : PhoneBackend {
         val pi = item.open ?: c.packageManager.getLaunchIntentForPackage(item.pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ?.let { PendingIntent.getActivity(c, item.pkg.hashCode(), it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) } ?: return
         tapToOpen(pi, "Open in ${item.app}", "Tap to open what the computer showed")
+    }
+    /** This computer's page in Bluetooth settings, with its Calls and Audio switches where the phone has one. */
+    override fun btSettings() {
+        val d = Bt.computer(c, c.knownBluetooth())
+        val name = d?.let(Bt::name) ?: "this computer"
+        // The list, not the device's own page: some phones close that page at once, and a notification cannot tell.
+        val page = Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+        val text = if (d == null) "Pair with $name, then turn on Calls for it" else "Tap the gear next to “$name”, then turn on Calls and Audio"
+        tapToOpen(PendingIntent.getActivity(c, 7, page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT), "Turn on Bluetooth calls", text)
     }
     private fun tapToOpen(pi: PendingIntent, title: String, text: String) {
         val nm = c.getSystemService(NotificationManager::class.java)

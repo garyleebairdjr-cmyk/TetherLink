@@ -225,6 +225,14 @@ fn firewall_fix(s: S) -> Res<()> {
     let port = s.cfg.borrow().port;
     firewall::fix(port)
 }
+/// Quits for good, from the tray, the window or the keyboard, putting the computer's audio back first.
+#[tauri::command]
+fn quit(app: AppHandle) {
+    eprintln!("quitting");
+    #[cfg(target_os = "linux")]
+    callaudio::stop();
+    app.exit(0)
+}
 #[tauri::command]
 fn restart(app: AppHandle) {
     app.restart()
@@ -319,6 +327,11 @@ fn undelete_chats(app: AppHandle, h: H, was: Vec<(i64, Option<i64>)>) -> Res<()>
 #[tauri::command]
 fn open_on_phone(h: H, thread: i64) -> Res<()> {
     need(h.request(json!({"t":"chat.open","thread":thread})))
+}
+/// Puts a notification on the phone that opens this computer's Bluetooth settings there.
+#[tauri::command]
+fn bt_settings_on_phone(h: H) -> Res<()> {
+    need(h.request(json!({"t":"bt.settings"})))
 }
 #[tauri::command]
 fn older(h: H, thread: i64, before: i64, limit: i64) {
@@ -670,16 +683,21 @@ fn badge(app: &AppHandle, hub: &Hub) {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        // A second launch shows the window, or quits the running copy when asked to, as the launcher's Quit does.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app.clone()) } else { show(app) }))
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_open, notif_used, notif_patterns, notif_patterns_clear,
             settings_export, settings_import, backups_list, backup_restore, open_on_phone,
-            delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            bt_settings_on_phone, quit, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune
         ])
         .setup(|app| {
+            // Asked to quit, but no copy was running: there is nothing to do.
+            if std::env::args().any(|a| a == "--quit") {
+                std::process::exit(0);
+            }
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             #[cfg(unix)]
@@ -724,11 +742,7 @@ fn main() {
                 .menu(&Menu::with_items(app, &[&open_i, &quit_i])?)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "open" => show(app),
-                    "quit" => {
-                        #[cfg(target_os = "linux")]
-                        callaudio::stop();
-                        app.exit(0)
-                    }
+                    "quit" => quit(app.clone()),
                     _ => {}
                 })
                 .build(app)?;

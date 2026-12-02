@@ -5,6 +5,8 @@ import { dialable } from './lib.js'
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
   pairing: null, pairStep: null, code: null, ask: null, undo: null, bt: null, btState: null, btAddr: '', goto: null, gotoThread: null, now: Date.now(),
+  /** Whether the phone is connected to this computer for calls by Bluetooth; null when not known or not supported. */
+  btCalls: null, btCallsWarn: false,
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -78,6 +80,32 @@ export async function dial() {
   if ((await call('dial', { number })) === undefined) app.calls.dialing = false
 }
 export const act = (action) => call('call_action', { action })
+/**
+ * Asks the computer whether the phone's Bluetooth Calls connection is there.
+ * Turning Calls on or off makes the phone drop and remake its Bluetooth links for a few seconds,
+ * so the warning waits until Calls has been off for a while, and outlasts short disconnects.
+ */
+const OFF_FOR = 8_000, LINK_GRACE = 20_000
+let audioSeq = 0, offSince = 0, linkSeen = 0, recheck
+export async function audioCheck() {
+  const seq = ++audioSeq
+  const a = await invoke('audio_devices').catch(() => null)
+  if (seq !== audioSeq) return
+  const now = Date.now()
+  app.btCalls = !a || a.unsupported ? null : !!a.phone
+  if (app.status.via) linkSeen = now
+  offSince = app.btCalls === false ? offSince || now : 0
+  const linked = !!app.status.via || now - linkSeen < LINK_GRACE
+  app.btCallsWarn = linked && app.settings?.config.call_audio === 'computer' && !!offSince && now - offSince >= OFF_FOR
+  clearTimeout(recheck)
+  if (offSince && !app.btCallsWarn) recheck = setTimeout(audioCheck, OFF_FOR + 500)
+}
+/** Calls are meant to use this computer, but the phone cannot send them here by Bluetooth. */
+export const btCallsOff = () => !!app.btCallsWarn
+export async function btSettingsOnPhone() {
+  if (!app.status.via) return say('The phone is not connected right now. Try again in a moment.')
+  if ((await call('bt_settings_on_phone')) !== undefined) say('On your phone, tap “Turn on Bluetooth calls”, then turn on Calls.')
+}
 export async function btStart() {
   app.bt = { devices: [], code: null, name: '', connecting: '', error: '', on: true, asked: false }
   const asked = await call('bt_start')
@@ -97,8 +125,13 @@ export async function copy(text) {
 export function start(extra) {
   btCheck(); loadSettings(); refresh().then(() => extra({ t: 'status' })); loadThreads()
   const tick = setInterval(() => (app.now = Date.now()), 1000)
+  // The phone's Calls switch can change at any time, and nothing tells the computer.
+  audioCheck()
+  const audioTick = setInterval(audioCheck, 30_000)
+  window.addEventListener('focus', audioCheck)
   const off = listen('hub', ({ payload: e }) => {
     if (['status', 'routes', 'notif.posted', 'notif.removed', 'call'].includes(e.t)) refresh()
+    if (['status', 'call', 'audio'].includes(e.t)) audioCheck()
     if (e.t === 'threads' || e.t === 'status') loadThreads()
     if (e.t === 'send.result' && e.state === 'failed') say('Not sent: ' + e.error)
     if (e.t === 'call.result') {
@@ -130,5 +163,5 @@ export function start(extra) {
     if (e.t === 'paired') { app.code = null; app.pairing = null; app.pairStep = 'done'; refresh() }
     extra(e)
   })
-  return () => { clearInterval(tick); off.then((f) => f()) }
+  return () => { clearInterval(tick); clearInterval(audioTick); window.removeEventListener('focus', audioCheck); off.then((f) => f()) }
 }

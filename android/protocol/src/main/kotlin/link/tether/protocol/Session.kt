@@ -43,6 +43,8 @@ interface PhoneBackend {
     fun openChat(thread: Long) {}
     /** Puts a notification on the phone that opens what this mirrored notification would open. */
     fun notifOpen(key: String) {}
+    /** Puts a notification on the phone that opens this computer's Bluetooth settings, for turning on calls. */
+    fun btSettings() {}
     /** The computer's Bluetooth address, for call audio setup. */
     fun computer(bluetooth: String) {}
     /** The computer will be reachable at these addresses from now on. */
@@ -211,6 +213,7 @@ class Session(
             }
             "chat.open" -> backend.openChat(m.long("thread"))
             "notif.open" -> backend.notifOpen(m.str("key"))
+            "bt.settings" -> backend.btSettings()
             "computer" -> PairQr.mac(m.str("bt"))?.let(backend::computer)
             "addrs" -> m.strings("addrs").take(8).mapNotNull { a ->
                 val host = a.substringBeforeLast(':', "")

@@ -1,5 +1,6 @@
 <script>
-  import { app, dial, act, idle } from './state.svelte.js'
+  import { app, dial, act, idle, btCallsOff } from './state.svelte.js'
+  import BtCalls from './BtCalls.svelte'
   import { dialable, findPeople, callKind, formatPhone, clock, dayLabel } from './lib.js'
   import { people, byNumber, newContact } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
@@ -27,6 +28,7 @@
 <div class="calls">
   <div class="left">
     <h1>Calls</h1>
+    {#if btCallsOff()}<BtCalls />{/if}
     <label class="search"><Icon name="search" size={18} /><input bind:value={find} placeholder="Search name or number" aria-label="Search calls and contacts" /></label>
     <div class="seg" role="group">{#each [['recent', 'Recent'], ['missed', 'Missed'], ['contacts', 'Contacts']] as [k, t]}<button class:on={tab === k} aria-pressed={tab === k} onclick={() => (tab = k)}>{t}</button>{/each}</div>
     {#if tab === 'contacts' ? people.error : K.note}<p class="note">{tab === 'contacts' ? people.error : K.note}</p>{/if}

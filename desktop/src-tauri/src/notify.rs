@@ -54,12 +54,14 @@ fn toast(app: &AppHandle, title: String, body: String, open: Value, mute: bool) 
         sound(&mut n, alert_sound(mute, "message"));
         #[cfg(target_os = "linux")]
         {
-            n.action("default", "Open").action("reply", "Reply");
+            n.action("default", "Open").action("reply", "Reply").action("quit", "Quit Tether Link");
             if let Ok(h) = n.show() {
                 h.wait_for_action(|a| {
                     if a == "default" || a == "reply" {
                         crate::show(&app);
                         let _ = app.emit("hub", open);
+                    } else if a == "quit" {
+                        crate::quit(app.clone());
                     }
                 });
             }
