@@ -103,6 +103,7 @@ private fun Screen(a: MainActivity) {
                 }
                 ?: throw ProtocolException("Could not reach the computer. Check that both are on the same Wi-Fi and its firewall allows port ${qr.addresses.firstOrNull()?.second ?: 47110}.")
             tls.use { prefs.pair(Pairing.byQr(it, key, qr, LinkService.deviceName(a)), qr.addresses) }
+            prefs.bluetooth = qr.bluetooth
         }
     }
     val perms = rememberLauncherForActivityResult(RequestMultiplePermissions()) { r ->
@@ -216,6 +217,7 @@ private fun Screen(a: MainActivity) {
             }
             val inCall = a.getSystemService(AppOpsManager::class.java)
                 .unsafeCheckOpNoThrow("android:manage_ongoing_calls", android.os.Process.myUid(), a.packageName) == AppOpsManager.MODE_ALLOWED
+            if (paired) CallAudio(a, prefs)
             Panel {
                 Text("In-call controls", style = MaterialTheme.typography.titleMedium)
                 Text(if (inCall) "Ready: speaker, mute, hold and keypad can be used from the computer."
@@ -267,6 +269,45 @@ private class Todo(val title: String, val why: String, val done: Boolean, val go
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(18.dp), color) {
         Column(Modifier.padding(18.dp), Arrangement.spacedBy(10.dp), content = inner)
     }
+
+/** Where to turn on Calls and Audio for the computer, and whether they are on now. */
+@SuppressLint("MissingPermission")
+@Composable private fun CallAudio(a: MainActivity, prefs: Prefs) {
+    var states by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var tick by remember { mutableIntStateOf(0) }
+    val dev = remember(tick) { Bt.computer(a, prefs.bluetooth) }
+    // Asked again whenever the screen returns, since the user changes these in Settings.
+    DisposableEffect(Unit) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) tick++ }
+        a.lifecycle.addObserver(obs)
+        onDispose { a.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(dev, tick) {
+        val ad = a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+        if (dev == null || ad == null || !Bt.allowed(a)) { states = null; return@LaunchedEffect }
+        fun ask(profile: Int, got: (Int) -> Unit) = ad.getProfileProxy(a, object : android.bluetooth.BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(p: Int, proxy: android.bluetooth.BluetoothProfile) { got(proxy.getConnectionState(dev)); ad.closeProfileProxy(p, proxy) }
+            override fun onServiceDisconnected(p: Int) {}
+        }, profile)
+        var calls = -1
+        ask(android.bluetooth.BluetoothProfile.HEADSET) { calls = it; ask(android.bluetooth.BluetoothProfile.A2DP) { media -> states = calls to media } }
+    }
+    val name = dev?.let(Bt::name) ?: prefs.name
+    val on = android.bluetooth.BluetoothProfile.STATE_CONNECTED
+    Panel {
+        Text("Call audio on the computer", style = MaterialTheme.typography.titleMedium)
+        if (dev == null) {
+            Text("To talk through the computer's microphone and speakers, pair this phone with $name by Bluetooth first. Wi-Fi alone cannot carry call audio.")
+            OutlinedButton({ Bt.openDetails(a, null) }) { Text("Open Bluetooth settings") }
+        } else {
+            Text("This phone is paired by Bluetooth with “$name”. Turn on Calls and Audio for it so calls can use the computer.")
+            Check(states?.first == on, "Calls", if (states == null) "Checking…" else "Off, or the computer is not nearby")
+            Check(states?.second == on, "Audio", if (states == null) "Checking…" else "Off. Optional; plays the phone's sounds on the computer")
+            Button({ if (!Bt.openDetails(a, dev)) android.widget.Toast.makeText(a, "Tap the gear next to “$name”, then turn on Calls and Audio.", android.widget.Toast.LENGTH_LONG).show() },
+                Modifier.fillMaxWidth()) { Text("Open “$name” Bluetooth settings") }
+        }
+    }
+}
 
 @Composable private fun Check(ok: Boolean, what: String, otherwise: String) = Column {
     Text((if (ok) "✓  " else "○  ") + what, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)

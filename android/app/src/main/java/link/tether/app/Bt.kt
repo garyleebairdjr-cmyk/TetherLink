@@ -56,6 +56,25 @@ object Bt {
     }
     fun name(d: BluetoothDevice): String = d.name ?: "Computer"
 
+    /** The paired computer as a Bluetooth device, if this phone is paired with it by Bluetooth. */
+    fun computer(c: Context, address: String?): BluetoothDevice? =
+        address?.let { a -> computers(c).find { it.address.equals(a, true) } } ?: computers(c).singleOrNull()
+
+    /** Opens that device's own page in Bluetooth settings where the phone allows it, else the list. True if its own page. */
+    fun openDetails(c: Context, d: BluetoothDevice?): Boolean {
+        if (d != null) for (i in listOf(
+            // Samsung: the device's page with its Calls and Audio switches.
+            Intent("com.samsung.settings.DEVICE_PROFILES_SETTINGS").putExtra("address", d.address),
+            // Some other phones.
+            Intent("android.settings.BLUETOOTH_DEVICE_DETAIL_SETTINGS").putExtra("device_address", d.address),
+        )) {
+            if (i.resolveActivity(c.packageManager) == null) continue
+            try { c.startActivity(i); return true } catch (_: Exception) {}
+        }
+        c.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+        return false
+    }
+
     /** Connects to Tether Link on a bonded computer. */
     fun dial(d: BluetoothDevice, key: DeviceKey, pin: ByteArray?): TlsStream {
         val s = d.createRfcommSocketToServiceRecord(LinkService.BT_UUID)

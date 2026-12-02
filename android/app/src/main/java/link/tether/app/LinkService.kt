@@ -204,6 +204,8 @@ class LinkService : Service() {
         }
     }
 
+    fun knowBluetooth(a: String) { prefs.bluetooth = a }
+
     /** The computer is about to use other addresses, for example after a port change. */
     fun moved(addresses: List<Pair<String, Int>>) { prefs.addresses = addresses + prefs.addresses }
 
@@ -241,7 +243,7 @@ class LinkService : Service() {
         val ad = getSystemService(BluetoothManager::class.java)?.adapter?.takeIf { it.isEnabled } ?: return null
         for (d in ad.bondedDevices.orEmpty()) {
             if (d.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.COMPUTER) continue
-            try { return Bt.dial(d, key, fp) } catch (e: Exception) { failures += e }
+            try { return Bt.dial(d, key, fp).also { prefs.bluetooth = d.address } } catch (e: Exception) { failures += e }
         }
         return null
     }
@@ -362,6 +364,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
     }
 
     override fun btPair(address: String) = Bt.bond(c, address)
+    override fun computer(bluetooth: String) { c.knowBluetooth(bluetooth) }
     override fun moved(addresses: List<Pair<String, Int>>) = c.moved(addresses)
 
     /** Runs [f] on the main thread, then waits for the check it returns. */

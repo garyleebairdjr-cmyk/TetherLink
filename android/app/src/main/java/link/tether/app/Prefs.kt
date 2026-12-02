@@ -44,6 +44,10 @@ class Prefs(c: Context) {
 
     val fingerprint: ByteArray? get() = p.getString("fp", null)?.let { Crypto.unb64x32(it) }
     val name: String get() = p.getString("name", "") ?: ""
+    /** The computer's Bluetooth address, once known. */
+    var bluetooth: String?
+        get() = p.getString("bt", null)
+        set(v) { if (v != null && PairQr.mac(v) != null) p.edit().putString("bt", PairQr.mac(v)).apply() }
     var addresses: List<Pair<String, Int>>
         get() = (p.getString("addrs", "") ?: "").split('\n').mapNotNull { s ->
             s.substringAfterLast(' ', "").toIntOrNull()?.let { s.substringBeforeLast(' ') to it }

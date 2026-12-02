@@ -576,6 +576,15 @@ fn main() {
                 loop {
                     match events.recv().await {
                         Ok(v) => {
+                            // Tells the phone which Bluetooth device this computer is, for its call audio setup.
+                            if v["t"] == "status" && !hub.status()["via"].is_null() {
+                                let hub = hub.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    if let Ok(bt) = my_bt().await {
+                                        hub.request(json!({"t":"computer","bt":bt}));
+                                    }
+                                });
+                            }
                             if v["t"] == "threads" || v["t"] == "status" {
                                 badge(&handle, &hub);
                             }
