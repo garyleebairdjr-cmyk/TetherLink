@@ -25,15 +25,15 @@ pub fn event(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
                 None => sender.into(),
             };
             let body = m["body"].as_str().filter(|b| !b.is_empty()).unwrap_or("Attachment");
-            toast(app, head, hide(body.into(), "New message"), json!({"t":"open","thread":thread}));
+            toast(app, head, hide(body.into(), "New message"), json!({"t":"open","thread":thread}), cfg.mute_sounds);
         }
         // Texts already matched to a chat are announced by "incoming".
         "notif.posted" if cfg.notify_apps && v["thread"].is_null() && now_ms() - v["time"].as_i64().unwrap_or(0) < 60_000 => {
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            toast(app, if cfg.hide_content { s("app") } else { format!("{}: {}", s("app"), s("title")) }, hide(s("text"), "New notification"), json!({"t":"open","thread":-1}));
+            toast(app, if cfg.hide_content { s("app") } else { format!("{}: {}", s("app"), s("title")) }, hide(s("text"), "New notification"), json!({"t":"open","thread":-1}), cfg.mute_sounds);
         }
         // An old ringing notification must still be cleared when calls are turned off.
-        "call" if cfg.notify_calls || v["state"] != "ringing" => call(app, hub, v),
+        "call" if cfg.notify_calls || v["state"] != "ringing" => call(app, hub, v, cfg.mute_sounds),
         _ => {}
     }
 }
@@ -44,11 +44,12 @@ fn plain(s: &str) -> String {
     if cfg!(target_os = "linux") { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") } else { s }
 }
 
-fn toast(app: &AppHandle, title: String, body: String, open: Value) {
+fn toast(app: &AppHandle, title: String, body: String, open: Value, mute: bool) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut n = Notification::new();
         n.appname("Tether Link").summary(&title).body(&plain(&body)).icon("tether-link");
+        sound(&mut n, alert_sound(mute, "message"));
         #[cfg(target_os = "linux")]
         {
             n.action("default", "Open").action("reply", "Reply");
@@ -68,7 +69,7 @@ fn toast(app: &AppHandle, title: String, body: String, open: Value) {
     });
 }
 
-fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
+fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value, mute: bool) {
     let who = ["name", "number"].iter().filter_map(|k| v[*k].as_str()).find(|s| !s.is_empty()).unwrap_or("Unknown number").to_string();
     let (app, hub, state) = (app.clone(), hub.clone(), v["state"].as_str().unwrap_or("").to_string());
     std::thread::spawn(move || {
@@ -81,11 +82,14 @@ fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
                 CALL_ID.store(0, Ordering::SeqCst);
                 #[cfg(target_os = "linux")]
                 n.id(id);
+                // A call ending is not a new alert, so it never rings again.
+                sound(&mut n, alert_sound(true, "ended"));
                 let _ = n.summary(if state == "active" { "Call answered" } else { "Call ended" }).timeout(3000).show();
             }
             return;
         }
         n.summary("Incoming call").body(&plain(&who)).timeout(0);
+        sound(&mut n, alert_sound(mute, "ringing"));
         #[cfg(target_os = "linux")]
         {
             n.action("answer", "Answer on phone").action("decline", "Decline").action("mute", "Silence").action("default", "Open");
@@ -109,4 +113,46 @@ fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
             let _ = (n.show(), app, hub);
         }
     });
+}
+
+/// Freedesktop sound name for this alert. `None` stays quiet.
+/// This desktop plays a sound only when the notification names one.
+pub fn alert_sound(mute: bool, kind: &str) -> Option<&'static str> {
+    if mute {
+        return None;
+    }
+    match kind {
+        "message" => Some("message-new-instant"),
+        "ringing" => Some("phone-incoming-call"),
+        _ => None,
+    }
+}
+
+fn sound(n: &mut Notification, name: Option<&str>) {
+    // GNOME ignores suppress-sound when a sound name is also set, so silence means no name.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    match name {
+        Some(name) => { n.hint(notify_rust::Hint::SoundName(name.to_owned())); }
+        None => { n.hint(notify_rust::Hint::SuppressSound(true)); }
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    { let _ = (n, name); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mute_keeps_every_alert_quiet() {
+        assert_eq!(alert_sound(true, "message"), None);
+        assert_eq!(alert_sound(true, "ringing"), None);
+    }
+
+    #[test]
+    fn sounds_match_the_kind_of_alert() {
+        assert_eq!(alert_sound(false, "message"), Some("message-new-instant"));
+        assert_eq!(alert_sound(false, "ringing"), Some("phone-incoming-call"));
+        assert_eq!(alert_sound(false, "ended"), None);
+    }
 }

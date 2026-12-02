@@ -14,6 +14,8 @@ pub struct Config {
     pub notify_messages: bool,
     pub notify_calls: bool,
     pub notify_apps: bool,
+    /// Desktop notifications stay visible, but this computer plays no sound for them.
+    pub mute_sounds: bool,
     /// Show only who, not what, in desktop notifications.
     pub hide_content: bool,
     pub close_to_tray: bool,
@@ -31,7 +33,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
-            notify_calls: true, notify_apps: true, hide_content: false, close_to_tray: true, start_hidden: false,
+            notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
         }
     }
@@ -127,7 +129,8 @@ mod tests {
         let sys = w("sys", r#"{"port": 50000, "wifi": true, "bluetooth": false}"#);
         let user = w("user", r#"{"theme": "dark"}"#);
         let c = Config::load(&[sys.clone(), user]);
-        assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls), (50000, false, "dark", true));
+        assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls, c.mute_sounds), (50000, false, "dark", true, false));
+        assert!(Config::load(&[sys.clone(), w("quiet", r#"{"mute_sounds": true}"#)]).mute_sounds);
         for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
         }

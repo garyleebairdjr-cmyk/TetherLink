@@ -15,7 +15,7 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.5.4_amd64.deb
+    sudo apt install ./dist/tether-link_0.5.5_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
@@ -52,6 +52,7 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 1 | Wait after pairing | Chats appear within about 30 seconds the first time |
 | 2 | Open the family RCS group | Text and the right sender names |
 | 3 | Have someone text you | Desktop notification, badge and tray dot |
+| 3b | Settings → Notifications → turn on Mute sounds, then get another text | The notification still appears, and this computer stays quiet |
 | 4 | Answer with **Reply via Messages** | Google Messages sends it; check it says RCS there |
 | 5 | Dismiss that notification on the phone, reply again | May work or fail; either way it must not go out as SMS |
 | 6 | Open a chat with no notification | Button says **Send as SMS** |

@@ -72,6 +72,7 @@
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>
         <Toggle label="Messages" on={c.notify_messages} change={set('notify_messages')} /><Toggle label="Incoming calls" on={c.notify_calls} change={set('notify_calls')} /><Toggle label="Other apps on the phone" on={c.notify_apps} change={set('notify_apps')} />
+        <Toggle label="Mute sounds" note="Notifications still appear. This computer does not play a sound for them." on={c.mute_sounds} change={set('mute_sounds')} />
         <Toggle label="Hide message text" note="Show who it is from, but not what it says." on={c.hide_content} change={set('hide_content')} /></div>
     {:else if tab === 'general'}
       <div class="card"><h2>Appearance</h2><div class="seg" role="group">{#each [['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']] as [k, t]}<button class:on={c.theme === k} aria-pressed={c.theme === k} onclick={() => saveConfig({ theme: k })}>{t}</button>{/each}</div></div>
