@@ -4,9 +4,13 @@
   import Firewall from './Firewall.svelte'
   let tab = $state('connection'), port = $state('')
   const c = $derived(app.settings?.config)
-  const tabs = [['connection', 'Connection'], ['notifications', 'Notifications'], ['general', 'General'], ['keyboard', 'Keyboard'], ['about', 'About']]
+  const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['keyboard', 'Keyboard'], ['about', 'About']]
   $effect(() => { loadSettings().then(() => (port = String(app.settings?.config.port ?? ''))); loadNet() })
   const set = (k) => (v) => saveConfig({ [k]: v })
+  let audio = $state(null)
+  const loadAudio = async () => (audio = (await call('audio_devices')) ?? audio)
+  $effect(() => { if (tab === 'calls') loadAudio() })
+  const AUDIO = [['speaker', 'Phone speaker', 'The phone stays where it is and works like a speakerphone.'], ['phone', 'Phone earpiece', 'Pick up the phone to talk.'], ['computer', 'This computer', 'Talk through the microphone and speakers chosen below.']]
   const valid = $derived(/^\d{4,5}$/.test(port) && +port >= 1024 && +port <= 65535)
   async function applyPort() { if (await saveConfig({ port: +port })) say(`Now using port ${port}`); setTimeout(loadNet, 400) }
   async function toggleLink(k, v) { await saveConfig({ [k]: v }); setTimeout(loadNet, 400) }
@@ -37,6 +41,18 @@
         {#if c.bluetooth && app.settings.bluetoothSupported}
           <div class="acts"><button onclick={() => pair('btready')}>Set up Bluetooth…</button></div>
         {/if}</div>
+    {:else if tab === 'calls'}
+      <div class="card"><h2>When I answer or call from this computer, use</h2>
+        <div class="radios">{#each AUDIO as [k, t, n]}<label><input type="radio" name="callaudio" checked={c.call_audio === k} onchange={() => saveConfig({ call_audio: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
+        <p class="dim">You can switch during any call. Calls you answer on the phone itself are not changed.</p></div>
+      <div class="card"><h2>This computer’s microphone and speakers</h2>
+        {#if audio?.unsupported}<p class="dim">Not available on this system yet.</p>{:else if audio}
+          <label class="field">Microphone<select value={c.call_mic} onchange={(e) => saveConfig({ call_mic: e.target.value })}><option value="">System default</option>{#each audio.mics as d}<option value={d.name}>{d.label}</option>{/each}</select></label>
+          <label class="field">Speaker<span class="acts"><select value={c.call_speaker} onchange={(e) => saveConfig({ call_speaker: e.target.value })}><option value="">System default</option>{#each audio.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select><button onclick={() => call('audio_test')}>Test</button></span></label>
+          <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. Echo cancellation is always on, so the caller does not hear themselves." on={c.noise_suppression} change={set('noise_suppression')} />
+          <p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>
+          <p class="dim">Changes apply from the next call.</p>
+        {:else}<p class="dim">Checking…</p>{/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>
         <Toggle label="Messages" on={c.notify_messages} change={set('notify_messages')} /><Toggle label="Incoming calls" on={c.notify_calls} change={set('notify_calls')} /><Toggle label="Other apps on the phone" on={c.notify_apps} change={set('notify_apps')} />
@@ -57,5 +73,6 @@
 </div>
 <style>
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: grid; gap: 8px; justify-items: stretch; } .card p { margin: 0; } .acts { display: flex; gap: 8px; flex-wrap: wrap; } .row { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 4px 0 8px; } .row label { display: grid; } .row b { font-weight: 500; } .row small { color: var(--dim); font-size: 13px; } .row .acts { flex-wrap: nowrap; } #port { width: 92px; } .warn { color: var(--warn); } .seg { justify-self: start; }
+  .radios { display: grid; gap: 10px; } .radios label { display: flex; gap: 10px; align-items: flex-start; } .radios input { width: auto; margin-top: 4px; accent-color: var(--accent); } .radios span { display: grid; } .radios small, .field { color: var(--dim); font-size: 13.5px; } .field { display: grid; gap: 4px; } .field select { color: var(--ink); } .field .acts { flex-wrap: nowrap; } .ok { color: var(--go-ink); }
   dl { display: grid; grid-template-columns: 150px 1fr; gap: 10px; margin: 0; align-items: center; } dd { margin: 0; } kbd { font: 12px monospace; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; } pre { margin: 0; background: var(--soft); border-radius: 10px; padding: 12px; white-space: pre-wrap; font-size: 12.5px; }
 </style>

@@ -98,7 +98,7 @@ pub async fn address() -> Result<String, String> {
 pub async fn state() -> Value {
     let Ok(s) = bluer::Session::new().await else { return json!({"adapter": false, "on": false, "name": ""}) };
     let Ok(a) = s.default_adapter().await else { return json!({"adapter": false, "on": false, "name": ""}) };
-    json!({"adapter": true, "on": a.is_powered().await.unwrap_or(false), "name": a.alias().await.unwrap_or_default()})
+    json!({"adapter": true, "on": a.is_powered().await.unwrap_or(false), "name": a.alias().await.unwrap_or_default(), "addr": a.address().await.map(|x| x.to_string()).unwrap_or_default()})
 }
 
 /// Accepts Bluetooth pairing for a few minutes. Every request needs the user to confirm the code.

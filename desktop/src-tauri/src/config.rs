@@ -18,12 +18,19 @@ pub struct Config {
     pub hide_content: bool,
     pub close_to_tray: bool,
     pub start_hidden: bool,
+    /// For calls answered or placed from this computer: speaker, phone or computer.
+    pub call_audio: String,
+    /// Empty means the system default.
+    pub call_mic: String,
+    pub call_speaker: String,
+    pub noise_suppression: bool,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, hide_content: false, close_to_tray: true, start_hidden: false,
+            call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true,
         }
     }
 }
@@ -35,6 +42,13 @@ impl Config {
         }
         if !self.wifi && !self.bluetooth {
             return Err("Turn on Wi-Fi or Bluetooth so the phone can connect".into());
+        }
+        if !["speaker", "phone", "computer"].contains(&self.call_audio.as_str()) {
+            return Err("Unknown call audio choice".into());
+        }
+        // Device names go to the sound system as arguments, so only plain names are allowed.
+        if [&self.call_mic, &self.call_speaker].iter().any(|d| d.len() > 200 || !d.chars().all(|c| c.is_ascii_alphanumeric() || "._-:@+".contains(c))) {
+            return Err("Unknown sound device".into());
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
@@ -109,7 +123,7 @@ mod tests {
         let user = w("user", r#"{"theme": "dark"}"#);
         let c = Config::load(&[sys.clone(), user]);
         assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls), (50000, false, "dark", true));
-        for bad in [r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, "junk", "[]"] {
+        for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
         }
         c.save(&d).unwrap();

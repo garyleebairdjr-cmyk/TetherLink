@@ -46,6 +46,14 @@ class CallService : InCallService() {
             put("since", c.details?.connectTimeMillis ?: 0L)
             put("muted", callAudioState?.isMuted == true)
             put("canHold", alone && c.details?.can(Call.Details.CAPABILITY_HOLD) == true)
+            val a = callAudioState
+            put("route", when (a?.route) {
+                CallAudioState.ROUTE_BLUETOOTH -> "bluetooth"
+                CallAudioState.ROUTE_SPEAKER -> "speaker"
+                CallAudioState.ROUTE_WIRED_HEADSET -> "wired"
+                else -> "earpiece"
+            })
+            put("btAddr", if (a?.route == CallAudioState.ROUTE_BLUETOOTH) a.activeBluetoothDevice?.address.orEmpty() else "")
         }
     }
 
@@ -64,6 +72,12 @@ class CallService : InCallService() {
             setAudioRoute(if (bt) CallAudioState.ROUTE_BLUETOOTH else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
         }
     }
+    /** True if the phone can send this call's audio to that Bluetooth device now. */
+    fun canUse(addr: String) = callAudioState?.supportedBluetoothDevices.orEmpty().any { it.address.equals(addr, true) }
+    fun useBluetooth(addr: String) {
+        callAudioState?.supportedBluetoothDevices.orEmpty().find { it.address.equals(addr, true) }?.let(::requestBluetoothAudio)
+    }
+    fun usePhone() = setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
     fun setHold(on: Boolean) { current()?.let { if (on) it.hold() else it.unhold() } }
     fun tone(key: Char) {
         val c = current() ?: return

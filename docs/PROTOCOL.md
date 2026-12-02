@@ -63,8 +63,9 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `routes` | P | `threads`: [{`thread`, `live`}] that can be answered through Google Messages |
 | `notif.posted` / `notif.removed` | P | `key`, `pkg`, `app`, `title`, `text`, `time`, `reply`, `thread` |
 | `notif.reply` / `notif.dismiss` | D | `key`, (`cid`, `text`) |
-| `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`} when the phone allows in-call control |
-| `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off`/`mic.on`/`mic.off`/`hold.on`/`hold.off`/`tone.` + one of `0-9*#` |
+| `notif.dismissAll` | D | clears what the phone's Clear all would |
+| `call` | P | `state` = `ringing`/`active`/`idle`, `number`, `name`, `speaker` (only while active), `ctl` = {`phase` `dialing`/`active`/`held`, `since` ms, `muted`, `canHold`, `route`, `btAddr`} when the phone allows in-call control |
+| `call.action` | D | `action` = `answer`/`decline`/`mute`/`speaker.on`/`speaker.off`/`mic.on`/`mic.off`/`hold.on`/`hold.off`/`audio.bt:<address>`/`audio.phone`/`tone.` + one of `0-9*#` |
 | `contacts.get` | D | |
 | `contacts` | P | `seq`, `last`, `contacts`, `error`; first piece also `accounts`, `canEdit` |
 | `contacts.changed` | P | |

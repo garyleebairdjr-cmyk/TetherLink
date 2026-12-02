@@ -20,6 +20,8 @@ interface PhoneBackend {
     fun send(cid: String, thread: Long, addresses: List<String>, text: String, mode: String): Pair<String, String>
     fun notifReply(key: String, text: String): Pair<String, String>
     fun notifDismiss(key: String)
+    /** Every notification that can be cleared, as Clear all on the phone does. */
+    fun notifDismissAll() {}
     /** Null on success, otherwise a message for the user. */
     fun callAction(action: String): String?
     /** Recent calls, newest first. Throws SecurityException without permission. */
@@ -164,6 +166,7 @@ class Session(
             "send.status" -> m.strings("cids").forEach { result(it, ledger.result(it) ?: ("failed" to "The phone never received it")) }
             "notif.reply" -> once(m.str("cid")) { backend.notifReply(m.str("key"), m.str("text")) }
             "notif.dismiss" -> backend.notifDismiss(m.str("key"))
+            "notif.dismissAll" -> backend.notifDismissAll()
             "contacts.get" -> {
                 val (book, err) = try { backend.contactBook() to "" }
                     catch (e: SecurityException) { null to "Allow Texts and contacts in Tether Link on the phone to see contacts." }

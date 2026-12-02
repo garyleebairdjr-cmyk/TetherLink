@@ -15,7 +15,7 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.3.3_amd64.deb
+    sudo apt install ./dist/tether-link_0.4.0_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
@@ -61,6 +61,8 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 9b | **Calls**: pick a recent call or contact, or use the dial pad, then **Call** | The phone places the call; the call bar appears |
 | 9c | During a call: Mute, Keypad, Speaker, Hold | Each works and the panel follows the phone |
 | 9d | Settings → Connection: change the port while connected | The phone reconnects on the new port |
+| 9g | Settings → Calls: choose This computer; answer a call from the computer | You hear the caller on the computer and they hear you |
+| 9h | Notifications → Dismiss all | Cleared on the phone too; ongoing ones stay |
 | 9e | Contacts: add a test contact, edit it, give it a picture, delete it | Each change shows on the phone |
 | 9f | Import pictures named after a contact or number | Matched; nothing is saved until you press Save |
 | 10 | Turn the phone's Wi-Fi off and on | Reconnects without duplicate messages |

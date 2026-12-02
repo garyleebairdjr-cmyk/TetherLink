@@ -13,7 +13,9 @@
 - **One-time codes.** Android 15+ hides them from notification mirroring, and Android 17 can
   delay them. Self-managed companion registration is not open
   to ordinary apps, so it was removed.
-- **Calls.** Audio stays on the phone. Speaker on/off needs the special access "Manage
+- **Calls.** Audio stays on the phone unless you choose this computer (Linux only): the phone then
+  sends the call over Bluetooth hands-free, which needs Calls turned on for this computer in the
+  phone's Bluetooth settings. Bluetooth call audio is narrowband or wideband (16 kHz) at best. Speaker on/off needs the special access "Manage
   ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline use deprecated Android APIs.
 - **Placing calls.** Emergency numbers and `*`/`#` codes are refused. With two SIMs the phone may ask which to use.
 - **Contacts** are stored on the phone, so edits to Google contacts sync to Google. Parts that come
@@ -28,8 +30,8 @@
   without administrator rights, so the app may say a port is closed when it is open.
 
 # Later (v2)
-- **Call audio** by Bluetooth hands-free. Linux: needs a newer PipeWire than Ubuntu 24.04 has.
-  Windows: needs a packaged app with a restricted capability; developers report failures.
-  macOS: needs a prototype. Normal Android apps cannot capture cellular call audio.
+- **Call audio on Windows and macOS** through Bluetooth hands-free. Windows needs a packaged app
+  with a restricted capability; macOS needs a prototype. Normal Android apps cannot capture
+  cellular call audio, so Bluetooth is the only way.
 - **Clipboard and files** over the existing connection. Android blocks background clipboard
   reads, so phone to computer needs a tap.

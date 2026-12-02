@@ -307,6 +307,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
         return NotifService.reply(c, a, text)
     }
     override fun notifDismiss(key: String) { NotifService.instance?.cancelNotification(key) }
+    override fun notifDismissAll() { NotifService.instance?.cancelAllNotifications() }
 
     @Suppress("DEPRECATION")
     override fun callAction(action: String): String? = try {
@@ -320,9 +321,16 @@ class Backend(private val c: LinkService) : PhoneBackend {
             }
             "speaker.on", "speaker.off" ->
                 if (c.call().str("state") != "active") "There is no call in progress" else setSpeaker(action == "speaker.on")
+            "audio.phone" -> inCall { s -> s.usePhone(); { s.controls()?.str("route") != "bluetooth" } }
             "mic.off", "mic.on" -> inCall { s -> s.setMuted(action == "mic.off"); { s.controls()?.get("muted") == JsonPrimitive(action == "mic.off") } }
             "hold.on", "hold.off" -> inCall { s -> s.setHold(action == "hold.on"); { s.controls()?.str("phase") == if (action == "hold.on") "held" else "active" } }
-            else -> if (action.startsWith("tone.") && action.length == 6 && action[5] in "0123456789*#")
+            else -> if (action.startsWith("audio.bt:")) {
+                val addr = action.removePrefix("audio.bt:")
+                val s = CallService.live
+                if (s != null && !s.canUse(addr)) "Your phone cannot send this call to the computer. On the phone, open Settings, Bluetooth, tap the gear next to the computer and turn on Calls."
+                else inCall { svc -> svc.useBluetooth(addr); { svc.controls()?.str("btAddr").equals(addr, true) } }
+            }
+            else if (action.startsWith("tone.") && action.length == 6 && action[5] in "0123456789*#")
                 inCall { s -> s.tone(action[5]); { true } }
             else "Unknown action"
         }
@@ -360,7 +368,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
         val check = java.util.concurrent.CompletableFuture<() -> Boolean>()
         c.mainExecutor.execute { try { check.complete(f(s)) } catch (e: Exception) { check.completeExceptionally(e) } }
         val done = try { check.get(3, TimeUnit.SECONDS) } catch (_: Exception) { return "The phone did not do that." }
-        repeat(20) { if (done()) { c.callChanged(); return null }; Thread.sleep(100) }
+        repeat(40) { if (done()) { c.callChanged(); return null }; Thread.sleep(100) }
         c.callChanged()
         return "The phone did not do that."
     }

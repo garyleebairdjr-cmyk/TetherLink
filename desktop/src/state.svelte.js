@@ -4,7 +4,7 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, pairStep: null, code: null, ask: null, bt: null, btState: null, goto: null, now: Date.now(),
+  pairing: null, pairStep: null, code: null, ask: null, bt: null, btState: null, btAddr: '', goto: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
@@ -43,7 +43,7 @@ export async function btEnable() {
   if (!app.settings?.config.bluetooth) { if (!(await saveConfig({ bluetooth: true }))) return; await new Promise((r) => setTimeout(r, 1200)) }
   pair('bt')
 }
-export async function btCheck() { app.btState = (await call('bt_state')) ?? null }
+export async function btCheck() { app.btState = (await call('bt_state')) ?? null; app.btAddr = app.btState?.addr ?? '' }
 export function pairEnd() { app.pairing = null; app.pairStep = null; app.code = null; app.bt = null; call('pair_close') }
 export const fetchCalls = (contacts) => app.status.via && call('calls_get', { contacts })
 export function openCalls(number = '', name = '') {
@@ -80,7 +80,7 @@ export async function copy(text) {
 }
 
 export function start(extra) {
-  loadSettings(); refresh().then(() => extra({ t: 'status' })); loadThreads()
+  btCheck(); loadSettings(); refresh().then(() => extra({ t: 'status' })); loadThreads()
   const tick = setInterval(() => (app.now = Date.now()), 1000)
   const off = listen('hub', ({ payload: e }) => {
     if (['status', 'routes', 'notif.posted', 'notif.removed', 'call'].includes(e.t)) refresh()

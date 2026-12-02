@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
 mod bluetooth;
+#[cfg(target_os = "linux")]
+mod callaudio;
 mod config;
 mod firewall;
 mod lan;
@@ -24,6 +26,10 @@ type Res<T> = Result<T, String>;
 /// The port in use, or 0 when not listening on Wi-Fi.
 pub static PORT: AtomicU16 = AtomicU16::new(0);
 static UPDATED: AtomicBool = AtomicBool::new(false);
+/// When a call was answered or placed from this computer; the audio setting applies to that call.
+static OURS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The user moved this call's audio by hand, so the setting no longer applies.
+static MANUAL: AtomicBool = AtomicBool::new(false);
 
 pub struct Settings {
     dir: PathBuf,
@@ -146,8 +152,87 @@ fn notif_dismiss(h: H, key: String) -> Res<()> {
     need(h.request(json!({"t":"notif.dismiss","key":key})))
 }
 #[tauri::command]
-fn call_action(h: H, action: String) -> Res<()> {
+fn notif_dismiss_all(h: H) -> Res<()> {
+    need(h.request(json!({"t":"notif.dismissAll"})))
+}
+#[tauri::command]
+async fn call_action(h: H<'_>, action: String) -> Res<()> {
+    if action == "answer" {
+        OURS.store(now_ms(), Ordering::SeqCst);
+        MANUAL.store(false, Ordering::SeqCst);
+    }
+    if action.starts_with("audio.") || action.starts_with("speaker.") {
+        MANUAL.store(true, Ordering::SeqCst);
+    }
+    // The phone needs to know which Bluetooth device is this computer.
+    let action = if action == "audio.computer" { format!("audio.bt:{}", my_bt().await?) } else { action };
     need(h.request(json!({"t":"call.action","action":action})))
+}
+async fn my_bt() -> Res<String> {
+    #[cfg(target_os = "linux")]
+    let addr = bluetooth::state().await["addr"].as_str().unwrap_or("").to_uppercase();
+    #[cfg(not(target_os = "linux"))]
+    let addr = String::new();
+    if addr.is_empty() { Err("Bluetooth is not available on this computer".into()) } else { Ok(addr) }
+}
+#[tauri::command(async)]
+fn audio_devices() -> Value {
+    #[cfg(target_os = "linux")]
+    return callaudio::devices();
+    #[cfg(not(target_os = "linux"))]
+    json!({"mics": [], "speakers": [], "phone": false, "active": false, "unsupported": true})
+}
+#[tauri::command(async)]
+fn audio_test(s: S) -> Res<()> {
+    #[cfg(target_os = "linux")]
+    return callaudio::test_speaker(&s.cfg.borrow().call_speaker);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = s;
+        Err("Not available on this system yet".into())
+    }
+}
+/// Follows the call: applies the audio setting once, and runs this computer's audio while the
+/// phone sends the call here.
+fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
+    let state = v["state"].as_str().unwrap_or("");
+    if state != "active" {
+        if state == "idle" {
+            OURS.store(0, Ordering::SeqCst);
+            MANUAL.store(false, Ordering::SeqCst);
+        }
+        #[cfg(target_os = "linux")]
+        tauri::async_runtime::spawn_blocking(callaudio::stop);
+        return;
+    }
+    let cfg = app.state::<Settings>().cfg.borrow().clone();
+    let (app, hub, v) = (app.clone(), hub.clone(), v.clone());
+    tauri::async_runtime::spawn(async move {
+        let me = my_bt().await.unwrap_or_default();
+        let fresh = now_ms() - OURS.load(Ordering::SeqCst) < 120_000;
+        if fresh && v["ctl"].is_object() && !MANUAL.load(Ordering::SeqCst) {
+            OURS.store(0, Ordering::SeqCst);
+            let a = match cfg.call_audio.as_str() {
+                "speaker" => "speaker.on".to_string(),
+                "computer" if !me.is_empty() => format!("audio.bt:{me}"),
+                _ => String::new(),
+            };
+            if !a.is_empty() {
+                hub.request(json!({"t":"call.action","action":a}));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let here = !me.is_empty() && v["ctl"]["route"] == "bluetooth" && v["ctl"]["btAddr"].as_str().unwrap_or("").eq_ignore_ascii_case(&me);
+            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression) } else { callaudio::stop(); Ok(()) }).await;
+            if let Ok(Err(e)) = r {
+                let _ = app.emit("hub", json!({"t":"call.result","action":"audio","ok":false,"error":format!("Could not use this computer's audio. {e}")}));
+            }
+            let _ = app.emit("hub", json!({"t":"audio"}));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (app, hub);
+    });
 }
 /// Asks the phone for recent calls, and contacts if wanted; they are shown but never stored.
 #[tauri::command]
@@ -156,6 +241,8 @@ fn calls_get(h: H, contacts: bool) -> Res<()> {
 }
 #[tauri::command]
 fn dial(h: H, number: String) -> Res<()> {
+    OURS.store(now_ms(), Ordering::SeqCst);
+    MANUAL.store(false, Ordering::SeqCst);
     let cid = pairing::b64(&pairing::random32()[..16]);
     need(h.request(json!({"t":"call.dial","cid":cid,"number":number})))
 }
@@ -370,10 +457,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer
+            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
@@ -419,7 +506,11 @@ fn main() {
                 .menu(&Menu::with_items(app, &[&open_i, &quit_i])?)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "open" => show(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        #[cfg(target_os = "linux")]
+                        callaudio::stop();
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .build(app)?;
@@ -439,6 +530,9 @@ fn main() {
                                 badge(&handle, &hub);
                             }
                             notify::event(&handle, &hub, &v);
+                            if v["t"] == "call" {
+                                follow_call(&handle, &hub, &v);
+                            }
                             let _ = handle.emit("hub", v);
                         }
                         Err(RecvError::Lagged(_)) => {

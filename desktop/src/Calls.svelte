@@ -9,6 +9,7 @@
   const book = $derived(people.list.flatMap((c) => c.phones.map((p) => ({ name: c.name, number: p.value, label: p.type === 'custom' ? p.label : p.type[0].toUpperCase() + p.type.slice(1) }))))
   const c = $derived(app.status.call ?? {})
   const inCall = $derived(c.state === 'active')
+  const onPc = $derived(c.ctl?.route === 'bluetooth' && !!c.ctl?.btAddr && app.btAddr && c.ctl.btAddr.toUpperCase() === app.btAddr.toUpperCase())
   const source = $derived(tab === 'recent' ? K.recent : tab === 'missed' ? K.recent.filter((r) => r.type === 'missed') : book)
   const rows = $derived(findPeople(source, find))
   const ok = $derived(dialable(K.number) && app.status.via && !K.dialing && idle())
@@ -56,8 +57,10 @@
           <button class:on={c.ctl?.muted} aria-pressed={!!c.ctl?.muted} disabled={!c.ctl} onclick={() => act(c.ctl.muted ? 'mic.on' : 'mic.off')}><i><Icon name={c.ctl?.muted ? 'micoff' : 'mic'} size={24} /></i>Mute</button>
           <button disabled={!c.ctl} onclick={() => (pad = true)}><i><Icon name="keypad" size={24} /></i>Keypad</button>
           <button class:on={c.speaker} aria-pressed={!!c.speaker} onclick={() => act(c.speaker ? 'speaker.off' : 'speaker.on')}><i><Icon name="speaker" size={24} /></i>Speaker</button>
+          <button class:on={onPc} aria-pressed={onPc} disabled={!c.ctl} title="Use this computer's microphone and speakers" onclick={() => act(onPc ? 'audio.phone' : 'audio.computer')}><i><Icon name="laptop" size={24} /></i>Computer</button>
           <button class:on={c.ctl?.phase === 'held'} aria-pressed={c.ctl?.phase === 'held'} disabled={!c.ctl?.canHold} onclick={() => act(c.ctl.phase === 'held' ? 'hold.off' : 'hold.on')}><i><Icon name="pause" size={24} /></i>Hold</button>
         </div>
+        {#if onPc}<p class="sub">Talking through this computer{app.settings?.config.noise_suppression ? ', with noise suppression' : ''}.</p>{/if}
         {#if !c.ctl}<p class="sub">Mute, keypad and hold need the one-time in-call setup on the phone.</p>{/if}
       {/if}
       <div class="foot">{#if pad}<button class="text" onclick={() => (pad = false)}>Hide keypad</button>{/if}
@@ -90,5 +93,5 @@
   .display { border: 0; background: none; text-align: center; font-size: 28px; font-weight: 300; padding: 4px 0; font-variant-numeric: tabular-nums; } .display.small { font-size: 22px; min-height: 36px; } .match { min-height: 22px; color: var(--accent); font-weight: 500; }
   .keys { display: grid; grid-template-columns: repeat(3, 72px); gap: 12px 20px; justify-content: center; } .key { width: 72px; height: 72px; padding: 0; border: 0; border-radius: 50%; background: var(--soft); display: grid; align-content: center; justify-items: center; line-height: 1.1; } .key b { font-size: 26px; font-weight: 400; } .key small { font-size: 10px; letter-spacing: 1.5px; color: var(--dim); min-height: 11px; } .key:hover:enabled { background: var(--accent-soft); } .key:active:enabled { background: var(--accent); color: var(--on-accent); } .key:active small { color: inherit; }
   .foot { display: grid; grid-template-columns: repeat(3, 72px); gap: 20px; align-items: center; justify-items: center; margin-top: 12px; } .foot .round { grid-column: 2; } .foot .text:first-child { grid-column: 1; grid-row: 1; font-size: 12px; } .round { width: 68px; height: 68px; border: 0; border-radius: 50%; display: grid; place-items: center; padding: 0; color: #fff; } .go { background: var(--go); } .end { background: var(--end); } .down { display: grid; transform: rotate(135deg); } .text { border: 0; background: none; color: var(--dim); padding: 8px; }
-  .timer { font-size: 18px; font-variant-numeric: tabular-nums; } .tools { display: grid; grid-template-columns: repeat(2, 96px); gap: 18px; margin: 18px 0 6px; } .tools button { border: 0; background: none; padding: 0; display: grid; justify-items: center; gap: 6px; font-size: 13px; } .tools i { width: 64px; height: 64px; border-radius: 50%; background: var(--soft); display: grid; place-items: center; } .tools .on i { background: var(--accent); color: var(--on-accent); } .hint { margin-top: 10px !important; justify-content: center; }
+  .timer { font-size: 18px; font-variant-numeric: tabular-nums; } .tools { display: grid; grid-template-columns: repeat(3, 88px); gap: 18px; margin: 18px 0 6px; } .tools button { border: 0; background: none; padding: 0; display: grid; justify-items: center; gap: 6px; font-size: 13px; } .tools i { width: 64px; height: 64px; border-radius: 50%; background: var(--soft); display: grid; place-items: center; } .tools .on i { background: var(--accent); color: var(--on-accent); } .hint { margin-top: 10px !important; justify-content: center; }
 </style>
