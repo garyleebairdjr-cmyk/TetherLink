@@ -22,10 +22,8 @@ export async function markRead(ids, read = true) {
   await loadThreads()
 }
 export async function deleteChats(ids) {
-  const was = await call('delete_chats', { ids })
-  if (was === undefined) return
+  if ((await call('delete_chats', { ids })) === undefined) return
   if (ids.includes(app.current?.id)) app.current = null
-  say(ids.length === 1 ? 'Chat deleted. ' + HERE : `${ids.length} chats deleted. ` + HERE.replace('It is', 'They are'), () => call('undelete_chats', { was }))
 }
 /** Undefined means it failed and the user was told. */
 export const call = (c, a) => invoke(c, a).catch((e) => { say(String(e)); return undefined })

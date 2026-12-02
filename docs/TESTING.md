@@ -67,7 +67,7 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 9p | Phone app → Call audio on the computer → Open Bluetooth settings | Opens the computer's own page with Calls and Audio (Samsung); elsewhere the list |
 | 9q | Repeat that call with headphones plugged in before it starts | You still hear each other. The same line shows headset=true and gate=skip |
 | 9g | Settings → Calls: choose This computer; answer a call from the computer | You hear the caller on the computer and they hear you |
-| 9i | Delete a message, a chat, and several chats (Select); try Undo | Gone here, still on the phone |
+| 9i | Delete a message and try Undo. Delete a chat, and several chats (Select) | The message can be undone. Chats disappear here with no follow-up note, and stay on the phone |
 | 9j | New chat: type part of a name or number; add a new number; Choose people with checkboxes | Each becomes a recipient; two or more send as group MMS |
 | 9k | Click a picture in a chat, the call bar or a call | Its contact card opens and can be edited |
 | 9l | Right-click a chat: Mark as read, Mark as unread, Delete | Badge and list update |
