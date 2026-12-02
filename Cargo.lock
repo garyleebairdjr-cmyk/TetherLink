@@ -4288,7 +4288,7 @@ dependencies = [
 
 [[package]]
 name = "tetherlink"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "bluer",
@@ -4310,7 +4310,7 @@ dependencies = [
 
 [[package]]
 name = "tetherlink-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "hmac",

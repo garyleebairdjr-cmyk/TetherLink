@@ -59,12 +59,12 @@ export function pictureOf(contact, number) {
 }
 let started = ''
 export const unsaved = () => !!people.edit && JSON.stringify(people.edit) !== started
-export function newContact(number = '', name = '') {
+export function newContact(number = '', name = '', stay = false) {
   const [first = '', ...rest] = name.split(' ')
   people.edit = { id: 0, rev: '', first, last: rest.join(' '), company: '', starred: false, account: 0, phones: [{ ids: [], value: number, type: 'mobile', label: '' }], emails: [] }
   started = JSON.stringify(people.edit)
   people.selected = 0
-  app.view = 'contacts'
+  if (!stay) app.view = 'contacts'
   loadContacts()
 }
 export function editContact(c, extra = '') {
@@ -84,6 +84,19 @@ export async function saveEdit(e = people.edit) {
   say('Saved on your phone'); loadContacts()
 }
 
+/** The pop-up contact card for a contact, or for a number not in contacts yet. */
+export const card = $state({ open: false })
+export function openCard(contact, number = '', name = '') {
+  const c = contact ?? (number ? byNumber(number) : byName(name))
+  if (c) { people.edit = null; people.selected = c.id } else if (number) newContact(number, name, true)
+  else return
+  card.open = true
+  loadContacts()
+}
+export async function closeCard(ask) {
+  if (unsaved() && !(await ask('Discard the changes you have not saved?', 'Discard'))) return
+  people.edit = null; card.open = false
+}
 /** Opens a file as a picture. Location and other hidden details are dropped when it is redrawn. */
 export async function openPicture(file) {
   if (!file?.type.startsWith('image/')) throw new Error('Choose a picture file.')

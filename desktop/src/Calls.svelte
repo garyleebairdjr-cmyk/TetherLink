@@ -45,7 +45,7 @@
   </div>
   <div class="right">
     {#if inCall}
-      <Avatar name={c.name} number={c.number} size={96} />
+      <Avatar name={c.name} number={c.number} size={96} card />
       <h2>{c.name || formatPhone(c.number) || 'Unknown number'}</h2>
       <p class="sub">{c.name ? formatPhone(c.number) : ''}</p>
       <p class="timer">{c.ctl?.phase === 'dialing' ? 'Calling…' : c.ctl?.phase === 'held' ? 'On hold' : c.ctl?.since > 0 ? clock(app.now - c.ctl.since) : 'On your phone'}</p>

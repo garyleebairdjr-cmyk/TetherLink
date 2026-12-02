@@ -8,6 +8,10 @@
   sender all match one conversation. If unsure, the chat offers no reply; use Notifications.
 - **"Handed"** means Google Messages accepted the reply, not that it was delivered.
 - **Read state.** Reading on the computer does not mark messages read on the phone.
+- **Deleting from the computer** hides messages and chats there only. Android lets only the default
+  texting app delete messages, and RCS chats live inside Google Messages. A new message brings a
+  deleted chat back, showing only what came after.
+- **New group chats** are sent as group MMS; only Google Messages can start an RCS group.
 - **Deletions and edits** on the phone appear when that chat is opened or reconnects.
 - **Attachments** can be viewed and saved, not sent.
 - **One-time codes.** Android 15+ hides them from notification mirroring, and Android 17 can

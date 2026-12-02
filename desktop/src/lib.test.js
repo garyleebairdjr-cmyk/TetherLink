@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -78,4 +78,13 @@ test('contact edits are checked before saving', () => {
 
 test('every system has setup guidance', () => {
   for (const os of ['linux', 'windows', 'macos', 'other', undefined]) for (const k of ['name', 'bluetooth', 'wifi']) assert.ok(osGuide(os)[k])
+})
+
+test('recipients come from the address book, or a typed number', () => {
+  const people = [{ id: 1, name: 'Ana Lopez', phones: [{ value: '+1 555-010-0123', type: 'mobile' }, { value: '5550100124', type: 'work' }] }, { id: 2, name: 'Bo', phones: [] }]
+  assert.deepEqual(suggest(people, 'ana').map((s) => s.number), ['+1 555-010-0123', '5550100124'])
+  assert.deepEqual(suggest(people, 'ana', [{ number: '5550100123' }]).map((s) => s.number), ['5550100124'])
+  assert.deepEqual(suggest(people, '555 0199').map((s) => [s.number, s.label]), [['5550199', 'new number']])
+  assert.equal(suggest(people, '0123').length, 1) // matches Ana, not a separate new number
+  assert.deepEqual(suggest(people, ''), [])
 })

@@ -1,7 +1,8 @@
 <script>
   import { onMount } from 'svelte'
-  import { app, call, start, openCalls, btAnswer, pairEnd } from './state.svelte.js'
+  import { app, call, start, openCalls, btAnswer, pairEnd, undoNow } from './state.svelte.js'
   import Contacts from './Contacts.svelte'
+  import ContactCard from './ContactCard.svelte'
   import { event as peopleEvent, loadLocal } from './people.svelte.js'
   import Chats from './Chats.svelte'
   import Calls from './Calls.svelte'
@@ -50,16 +51,18 @@
   <!-- Kept alive so a draft survives switching views. -->
   <div class="chats" hidden={pairing || !['chats', 'new'].includes(app.view)}><Chats bind:this={chats} /></div>
 </main>
+<ContactCard />
 {#if app.ask}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label={app.ask.text}><p>{app.ask.text}</p><div><button onclick={() => app.ask.done(false)}>Cancel</button><button class="danger" onclick={() => app.ask.done(true)}>{app.ask.yes}</button></div></div></div>{/if}
 {#if app.bt?.code}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label="Bluetooth pairing code"><p><b>{app.bt.name || 'A device'}</b> wants to pair by Bluetooth. Does it show this code?</p><p class="btcode">{app.bt.code.slice(0, 3)} {app.bt.code.slice(3)}</p><div><button onclick={() => btAnswer(false)}>No, cancel</button><button class="primary" onclick={() => btAnswer(true)}>They match</button></div></div></div>{/if}
-{#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}
+{#if app.toast}<div class="toast" role="status"><span>{app.toast}</span>{#if app.undo}<button onclick={undoNow}>Undo</button>{/if}</div>{/if}
 <style>
   main { flex: 1; display: flex; min-height: 0; } .chats { flex: 1; display: flex; min-width: 0; min-height: 0; } .chats[hidden] { display: none; }
   nav { width: 98px; flex: none; background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: stretch; padding: 14px 8px; gap: 6px; }
   nav button { border: 0; background: none; padding: 6px 0; display: grid; justify-items: center; gap: 3px; font-size: 12px; color: var(--dim); border-radius: 10px; } nav .ic { position: relative; padding: 5px 16px; border-radius: 99px; display: grid; } nav button:hover .ic { background: var(--soft); } nav .on { color: var(--accent); font-weight: 600; } nav .on .ic { background: var(--accent-soft) !important; }
   nav .ic b { position: absolute; top: -3px; right: 2px; min-width: 18px; border-radius: 99px; background: var(--end); color: #fff; font-weight: 600; font-size: 11px; line-height: 18px; padding: 0 5px; text-align: center; } .gap { flex: 1; } .up { color: var(--go-ink) !important; }
   .update { display: flex; gap: 14px; justify-content: center; align-items: center; padding: 8px; background: var(--accent); color: var(--on-accent); } .update button { color: var(--ink); }
-  .veil { position: fixed; inset: 0; background: #0009; display: grid; place-items: center; } .dialog { background: var(--panel); border-radius: 16px; padding: 22px; width: min(420px, 90vw); } .dialog p { margin: 0 0 18px; } .dialog div { display: flex; justify-content: flex-end; gap: 8px; }
+  .toast button { background: none; border: 0; color: var(--accent-soft); font-weight: 600; padding: 2px 4px; text-decoration: underline; }
+  .veil { position: fixed; inset: 0; background: #0009; display: grid; place-items: center; z-index: 7; } .dialog { background: var(--panel); border-radius: 16px; padding: 22px; width: min(420px, 90vw); } .dialog p { margin: 0 0 18px; } .dialog div { display: flex; justify-content: flex-end; gap: 8px; }
   .btcode { font-size: 38px; letter-spacing: 4px; text-align: center; font-variant-numeric: tabular-nums; }
-  .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 80vw; background: var(--ink-panel); color: #fff; padding: 10px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0004; }
+  .toast { display: flex; gap: 14px; align-items: center; z-index: 9; position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 80vw; background: var(--ink-panel); color: #fff; padding: 10px 18px; border-radius: 12px; box-shadow: 0 6px 24px #0004; }
 </style>

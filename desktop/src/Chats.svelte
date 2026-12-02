@@ -1,15 +1,16 @@
 <script>
   import { tick } from 'svelte'
-  import { app, call, say, openCalls, loadThreads } from './state.svelte.js'
+  import { app, call, say, openCalls, loadThreads, deleteMessages, deleteChats, confirm } from './state.svelte.js'
   import { linkify, sendModes, when, layout, dayLabel, dialable, numberKey } from './lib.js'
   import { byNumber, newContact, people } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
+  import Recipients from './Recipients.svelte'
   import Icon from './Icon.svelte'
-  let msgs = $state([]), problems = $state([]), limit = $state(100), atEnd = $state(false), draft = $state(''), chosen = $state(null), search = $state(''), unread = $state(false), images = $state({}), newTo = $state('')
-  let list = $state(), box = $state(), find = $state()
+  let msgs = $state([]), problems = $state([]), limit = $state(100), atEnd = $state(false), draft = $state(''), chosen = $state(null), search = $state(''), unread = $state(false), images = $state({}), to = $state([]), selecting = $state(false), picked = $state({}), width = $state(storedWidth())
+  let list = $state(), box = $state(), find = $state(), rcpt = $state()
   const composing = $derived(app.view === 'new')
   const shown = $derived(app.threads.filter((t) => (!unread || t.unread > 0) && (t.title + t.snippet).toLowerCase().includes(search.toLowerCase())))
-  const modes = $derived(composing ? [{ mode: 'sms', label: 'Send as SMS', note: 'Carrier rates may apply.' }] : sendModes(app.current, app.status.routes))
+  const modes = $derived(composing ? [to.length > 1 ? { mode: 'sms', label: 'Send as group MMS', note: 'Everyone sees all replies. Carrier rates may apply.' } : { mode: 'sms', label: 'Send as SMS', note: 'Carrier rates may apply.' }] : sendModes(app.current, app.status.routes))
   const mode = $derived(modes.find((m) => m.mode === chosen) ?? modes[0])
   const rows = $derived(layout(msgs))
   const isImage = (m) => /^image\/(jpeg|png|gif|webp)$/.test(m)
@@ -19,7 +20,7 @@
     if (!n) return
     app.goto = null
     const t = app.threads.find((t) => !t.group && t.addresses?.length === 1 && numberKey(t.addresses[0]) === numberKey(n))
-    if (t) open(t); else { app.view = 'new'; app.current = null; newTo = n }
+    if (t) open(t); else { app.view = 'new'; app.current = null; to = [{ name: byNumber(n)?.name ?? '', number: n }] }
   })
   const solo = $derived(app.current && !app.current.group && dialable(app.current.addresses?.[0]) ? app.current.addresses[0] : '')
   const known = $derived(solo ? byNumber(solo) : null)
@@ -46,6 +47,20 @@
     if (e.t === 'page' && e.thread === app.current?.id) { atEnd = e.end; loadMsgs() }
     if (e.t === 'part') { if (e.error) images[e.part] = null; else for (const m of msgs) for (const p of m.parts) if (p.id === e.part) loadPart(p) }
   }
+  function storedWidth() { try { return Math.min(640, Math.max(300, +localStorage.getItem('chatsWidth') || 380)) } catch { return 380 } }
+  function resize(e) {
+    const x0 = e.clientX, w0 = width
+    const move = (ev) => (width = Math.min(640, Math.max(300, w0 + ev.clientX - x0)))
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); try { localStorage.setItem('chatsWidth', String(width)) } catch {} }
+    addEventListener('pointermove', move); addEventListener('pointerup', up)
+  }
+  const count = $derived(Object.keys(picked).length)
+  function endSelect() { selecting = false; picked = {} }
+  async function removeChats(ids) {
+    const n = ids.length
+    if (!(await confirm(`Delete ${n === 1 ? 'this chat' : n + ' chats'} from this computer? ${n === 1 ? 'It stays' : 'They stay'} on your phone and in Google Messages. Android lets only the phone's texting app delete messages.`, n === 1 ? 'Delete chat' : `Delete ${n} chats`))) return
+    await deleteChats(ids); endSelect()
+  }
   export const focusSearch = () => { find?.focus(); find?.select() }
   export function step(by) { const i = shown.findIndex((t) => t.id === app.current?.id) + by; if (shown[i]) open(shown[i]) }
   function older() { limit += 100; call('older', { thread: app.current.id, before: msgs[0]?.date ?? Date.now(), limit: 100 }) }
@@ -55,22 +70,28 @@
     const text = draft.trim()
     if (!text || !mode || !app.status.via) return
     if (composing) {
-      const to = newTo.split(',').map((s) => s.trim()).filter(Boolean)
-      if (!to.length) return
-      if ((await call('send', { thread: 0, addresses: to, text, mode: 'sms' })) !== undefined) { draft = ''; newTo = ''; app.view = 'chats' }
+      if (!to.length) { say('Add who it is for'); rcpt?.focus(); return }
+      // One person you already have a chat with: continue that chat.
+      const same = to.length === 1 && app.threads.find((t) => !t.group && t.addresses?.length === 1 && numberKey(t.addresses[0]) === numberKey(to[0].number))
+      if ((await call('send', { thread: same?.id ?? 0, addresses: to.map((c) => c.number), text, mode: 'sms' })) !== undefined) { draft = ''; to = []; app.view = 'chats'; if (same) open(same) }
       return
     }
     if ((await call('send', { thread: app.current.id, addresses: app.current.addresses, text, mode: mode.mode })) !== undefined) draft = ''
     loadMsgs(true)
   }
 </script>
-<aside>
-  <div class="top"><h1>Chats</h1><button class="icon" aria-label="New SMS" title="New SMS (Ctrl+N)" onclick={() => { app.view = 'new'; app.current = null }}><Icon name="edit" /></button></div>
+<aside style="width:{width}px">
+  <div class="top"><h1>Chats</h1><span>
+    <button class="icon" aria-label="Select chats" title="Select chats" aria-pressed={selecting} class:sel={selecting} onclick={() => (selecting ? endSelect() : (selecting = true))}><Icon name="check" /></button>
+    <button class="icon" aria-label="New chat" title="New chat (Ctrl+N)" onclick={() => { app.view = 'new'; app.current = null; endSelect(); setTimeout(() => rcpt?.focus()) }}><Icon name="edit" /></button></span></div>
   <label class="search"><Icon name="search" size={18} /><input bind:this={find} bind:value={search} placeholder="Search chats" aria-label="Search chats" /></label>
   <div class="seg" role="group"><button class:on={!unread} aria-pressed={!unread} onclick={() => (unread = false)}>All</button><button class:on={unread} aria-pressed={unread} onclick={() => (unread = true)}>Unread</button></div>
+  {#if selecting}<div class="selbar"><button class="link" onclick={() => (picked = count === shown.length ? {} : Object.fromEntries(shown.map((t) => [t.id, true])))}>{count === shown.length && count ? 'Select none' : 'Select all'}</button><span class="gap"></span>
+    <button class="danger" disabled={!count} onclick={() => removeChats(Object.keys(picked).map(Number))}>Delete {count || ''}</button><button onclick={endSelect}>Cancel</button></div>{/if}
   <div class="threads">
     {#each shown as t (t.id)}
-      <button class="thread" class:on={app.current?.id === t.id} class:unread={t.unread > 0} onclick={() => open(t)}>
+      <button class="thread" class:on={selecting ? picked[t.id] : app.current?.id === t.id} class:unread={t.unread > 0} aria-pressed={selecting ? !!picked[t.id] : undefined} onclick={() => { if (selecting) { if (picked[t.id]) delete picked[t.id]; else picked[t.id] = true; picked = { ...picked } } else open(t) }}>
+        {#if selecting}<span class="box" class:ticked={picked[t.id]} aria-hidden="true"></span>{/if}
         <Avatar name={t.title} number={t.group ? '' : t.addresses?.[0] ?? ''} group={t.group} size={44} />
         <span class="mid"><span class="row"><span class="cut title">{t.title}</span><span class="dim">{when(t.date)}</span></span>
           <span class="row"><span class="cut dim">{t.snippet}</span>{#if t.unread}<span class="badge">{t.unread}</span>{/if}</span></span>
@@ -78,11 +99,14 @@
     {:else}<p class="dim empty">{search || unread ? 'No matching chats.' : 'Chats appear here once your phone has synced.'}</p>{/each}
   </div>
 </aside>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="grip" title="Drag to resize" onpointerdown={resize}></div>
 <section>
   {#if app.current || composing}
     <header>
-      {#if composing}<input bind:value={newTo} placeholder="Phone numbers, separated by commas" aria-label="To" />
-      {:else}<Avatar name={app.current.title} number={app.current.group ? '' : app.current.addresses?.[0] ?? ''} group={app.current.group} size={36} /><b class="cut">{app.current.title}</b>
+      {#if composing}<Recipients bind:this={rcpt} bind:chosen={to} done={() => box?.focus()} />
+      {:else}<Avatar name={app.current.title} number={app.current.group ? '' : app.current.addresses?.[0] ?? ''} group={app.current.group} size={36} card /><b class="cut">{app.current.title}</b>
+        <button class="icon" aria-label="Delete chat" title="Delete chat from this computer" onclick={() => removeChats([app.current.id])}><Icon name="trash" /></button>
         {#if solo}<button class="icon" aria-label={known ? 'Show contact' : 'Add to contacts'} title={known ? 'Show contact' : 'Add to contacts'} onclick={() => { if (known) { people.selected = known.id; people.edit = null; app.view = 'contacts' } else newContact(solo) }}><Icon name={known ? 'people' : 'plus'} /></button>{/if}
         {#if solo}<button class="icon" aria-label="Call" title="Call" onclick={() => openCalls(app.current.addresses[0], app.current.title)}><Icon name="phone" /></button>{/if}{/if}
     </header>
@@ -92,7 +116,7 @@
         {#each rows as { m, day, first } (m.kind + m.id)}
           {#if day}<div class="day"><span>{dayLabel(m.date)}</span></div>{/if}
           <div class="line" class:mine={m.out} class:first>
-            {#if app.current.group && !m.out}<span class="slot">{#if first}<Avatar name={m.sender} size={32} />{/if}</span>{/if}
+            {#if app.current.group && !m.out}<span class="slot">{#if first}<Avatar name={m.sender} size={32} card />{/if}</span>{/if}
             <div class="msg">
               {#if app.current.group && !m.out && first}<div class="who">{m.sender}</div>{/if}
               {#each m.parts as p (p.id)}
@@ -101,6 +125,7 @@
                 <button class="link file" onclick={() => save(p)}><Icon name="clip" size={16} /> Save {p.name}</button>
               {/each}
               {#if m.body}<div class="body">{#each linkify(m.body) as s}{#if s.url}<button class="link" onclick={() => call('open_url', { url: s.url })}>{s.url}</button>{:else}{s.text}{/if}{/each}</div>{/if}
+              <button class="del" title="Delete from this computer" aria-label="Delete message" onclick={() => deleteMessages([[m.kind, m.id]])}><Icon name="trash" size={15} /></button>
               <div class="meta">{new Date(m.date).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {m.rcs ? 'RCS' : m.kind.toUpperCase()}{m.status ? ' · ' + m.status : ''}</div>
             </div>
           </div>
@@ -125,9 +150,12 @@
   {:else}<div class="blank"><Icon name="chat" size={44} /><p>Choose a chat to read and reply</p></div>{/if}
 </section>
 <style>
-  aside { width: 320px; flex: none; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 12px; padding: 20px 14px 0; min-height: 0; }
-  .top { display: flex; justify-content: space-between; align-items: center; padding-left: 6px; } .threads { flex: 1; overflow-y: auto; margin: 0 -6px; padding-bottom: 12px; } .empty { padding: 8px; }
-  .thread { display: flex; gap: 12px; align-items: center; width: 100%; border: 0; border-radius: 12px; background: none; text-align: left; padding: 9px 10px; } .thread:hover { background: var(--soft); } .thread.on { background: var(--accent-soft); } .mid { flex: 1; min-width: 0; display: grid; gap: 1px; } .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; } .row > .dim:last-child { flex: none; } .title { font-weight: 500; } .unread .title { font-weight: 700; }
+  aside { flex: none; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 12px; padding: 20px 14px 0; min-height: 0; }
+  .top { display: flex; justify-content: space-between; align-items: center; padding-left: 6px; } .threads { flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; margin: 0 -6px; padding-bottom: 12px; } .top span { display: flex; } .sel { color: var(--accent) !important; background: var(--accent-soft) !important; }
+  .grip { width: 6px; margin-left: -3px; cursor: col-resize; flex: none; position: relative; z-index: 1; } .grip:hover { background: var(--accent-soft); }
+  .selbar { display: flex; gap: 8px; align-items: center; } .gap { flex: 1; } .box { flex: none; width: 20px; height: 20px; border: 2px solid var(--track); border-radius: 6px; } .box.ticked { background: var(--accent); border-color: var(--accent); }
+  .msg { position: relative; } .del { position: absolute; top: 4px; right: -34px; border: 0; background: var(--panel); color: var(--dim); border-radius: 50%; padding: 6px; display: none; } .mine .del { right: auto; left: -34px; } .line:hover .del, .del:focus-visible { display: grid; } .del:hover { color: var(--end); } .empty { padding: 8px; }
+  .thread { display: flex; gap: 12px; align-items: center; width: 100%; min-width: 0; border: 0; border-radius: 12px; background: none; text-align: left; padding: 9px 10px; } .thread:hover { background: var(--soft); } .thread.on { background: var(--accent-soft); } .mid { flex: 1; min-width: 0; display: grid; gap: 1px; } .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; } .row > .dim:last-child { flex: none; } .title { font-weight: 500; } .unread .title { font-weight: 700; }
   section { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; } header { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); } header b { flex: 1; }
   .msgs { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 3px; } .older { align-self: center; } .day { text-align: center; margin: 14px 0 8px; } .day span { font-size: 12px; color: var(--dim); background: var(--soft); border-radius: 99px; padding: 3px 12px; }
   .line { display: flex; gap: 8px; align-items: flex-start; } .line.first { margin-top: 8px; } .line.mine { justify-content: flex-end; } .slot { width: 32px; flex: none; } .msg { max-width: min(70%, 620px); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 8px 13px; } .mine .msg { background: var(--accent); border-color: var(--accent); color: var(--on-accent); } .mine .link { color: inherit; } .mine .meta { color: inherit; opacity: .78; } .mine .problem { background: var(--warn-soft); border-color: var(--warn); color: var(--ink); } .problem .meta { color: var(--warn) !important; opacity: 1 !important; } .msg img { max-width: 100%; max-height: 320px; display: block; border-radius: 10px; } .file { display: inline-flex; gap: 6px; align-items: center; } .body { white-space: pre-wrap; overflow-wrap: anywhere; } .who { font-size: 13px; font-weight: 600; color: var(--accent); } .meta { font-size: 11.5px; color: var(--dim); }

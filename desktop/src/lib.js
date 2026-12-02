@@ -137,3 +137,22 @@ export function osGuide(os) {
     macos: { name: 'macOS', bluetooth: 'System Settings, Bluetooth: On.', wifi: 'If macOS asks, allow Tether Link to find devices on your local network and to accept incoming connections.' },
   }[os] ?? { name: 'this computer', bluetooth: 'Turn on Bluetooth in the system settings.', wifi: 'If the system asks, allow Tether Link on your local network.' }
 }
+
+/** Address-book suggestions for a recipient box: every number of every match, then the typed number. */
+export function suggest(people, text, chosen = []) {
+  const q = text.trim().toLowerCase()
+  if (!q) return []
+  const taken = new Set(chosen.map((c) => numberKey(c.number)))
+  const digits = /^[\d\s\-+().]+$/.test(q) ? q.replace(/\D/g, '') : ''
+  const out = []
+  for (const c of people) {
+    const byName = c.name.toLowerCase().includes(q)
+    const hit = (p) => byName || (digits && p.value.replace(/\D/g, '').includes(digits))
+    for (const p of c.phones) if (hit(p) && !taken.has(numberKey(p.value)) && dialable(p.value)) out.push({ name: c.name, number: p.value, label: p.type === 'custom' ? p.label : p.type, id: c.id })
+    if (out.length >= 8) break
+  }
+  const typed = dialable(text)
+  // A typed number that is only part of a listed one is not offered on its own.
+  if (typed && !taken.has(numberKey(typed)) && !out.some((o) => o.number.replace(/\D/g, '').includes(typed.replace(/\D/g, '')))) out.push({ name: '', number: typed, label: 'new number', id: 0 })
+  return out
+}

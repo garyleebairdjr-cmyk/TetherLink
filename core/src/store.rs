@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS peers(fp TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS threads(id INTEGER PRIMARY KEY, date INTEGER NOT NULL, unread INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(kind TEXT, id INTEGER, thread INTEGER NOT NULL, date INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(kind,id));
 CREATE INDEX IF NOT EXISTS by_thread ON messages(thread, date);
+-- Deleted on this computer only. They stay on the phone and are hidden from every view here.
+CREATE TABLE IF NOT EXISTS hidden_messages(kind TEXT, id INTEGER, PRIMARY KEY(kind,id));
+-- A deleted chat hides everything up to that moment; a newer message brings it back.
+CREATE TABLE IF NOT EXISTS hidden_threads(thread INTEGER PRIMARY KEY, before INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox(cid TEXT PRIMARY KEY, thread INTEGER, text TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', date INTEGER NOT NULL);
 ";
 
@@ -103,7 +107,7 @@ impl Store {
     /// Removes the pairing and every cached message.
     pub fn wipe(&mut self) -> Result<()> {
         self.clear_cache()?;
-        self.db.execute_batch("DELETE FROM peers; DELETE FROM outbox; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.db.execute_batch("DELETE FROM peers; DELETE FROM outbox; DELETE FROM hidden_messages; DELETE FROM hidden_threads; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
     fn clear_cache(&mut self) -> Result<()> {
@@ -174,22 +178,70 @@ impl Store {
     }
 
     pub fn threads(&self) -> Result<Vec<Thread>> {
-        let mut s = self.db.prepare("SELECT json FROM threads ORDER BY date DESC")?;
+        let mut s = self.db.prepare(
+            "SELECT t.json FROM threads t LEFT JOIN hidden_threads h ON h.thread=t.id WHERE h.thread IS NULL OR t.date>h.before ORDER BY t.date DESC",
+        )?;
         let rows = s.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|j| Ok(serde_json::from_str(&j?)?)).collect()
     }
     pub fn unread(&self) -> Result<i64> {
-        Ok(self.db.query_row("SELECT COALESCE(SUM(unread),0) FROM threads", [], |r| r.get(0))?)
+        Ok(self.db.query_row(
+            "SELECT COALESCE(SUM(t.unread),0) FROM threads t LEFT JOIN hidden_threads h ON h.thread=t.id WHERE h.thread IS NULL OR t.date>h.before",
+            [],
+            |r| r.get(0),
+        )?)
     }
     /// Newest `limit` messages, oldest first.
     pub fn messages(&self, thread: i64, limit: i64) -> Result<Vec<Message>> {
         let mut s = self
             .db
-            .prepare("SELECT json FROM messages WHERE thread=? ORDER BY date DESC, kind DESC, id DESC LIMIT ?")?;
+            .prepare(
+                "SELECT m.json FROM messages m WHERE m.thread=?1 \
+                 AND NOT EXISTS(SELECT 1 FROM hidden_messages x WHERE x.kind=m.kind AND x.id=m.id) \
+                 AND m.date > COALESCE((SELECT before FROM hidden_threads WHERE thread=?1), -9223372036854775808) \
+                 ORDER BY m.date DESC, m.kind DESC, m.id DESC LIMIT ?2",
+            )?;
         let rows = s.query_map(params![thread, limit], |r| r.get::<_, String>(0))?;
         let mut v: Vec<Message> = rows.map(|j| Ok(serde_json::from_str(&j?)?)).collect::<Result<_>>()?;
         v.reverse();
         Ok(v)
+    }
+
+    /// Hides messages on this computer. `undo` shows them again.
+    pub fn hide_messages(&mut self, ids: &[(String, i64)], undo: bool) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (k, i) in ids {
+            let sql = if undo { "DELETE FROM hidden_messages WHERE kind=? AND id=?" } else { "INSERT OR IGNORE INTO hidden_messages VALUES(?,?)" };
+            tx.execute(sql, params![k, i])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Hides chats on this computer up to now; returns what was hidden before, for undo.
+    pub fn hide_threads(&mut self, ids: &[i64], now: i64) -> Result<Vec<(i64, Option<i64>)>> {
+        let tx = self.db.transaction()?;
+        let mut was = vec![];
+        for i in ids {
+            let old: Option<i64> = tx.query_row("SELECT before FROM hidden_threads WHERE thread=?", [i], |r| r.get(0)).ok();
+            // Up to the chat's newest message too, in case the phone's clock is ahead.
+            let newest: i64 = tx.query_row("SELECT COALESCE(MAX(date),0) FROM messages WHERE thread=?", [i], |r| r.get(0))?;
+            let top: i64 = tx.query_row("SELECT COALESCE(MAX(date),0) FROM threads WHERE id=?", [i], |r| r.get(0))?;
+            tx.execute("INSERT OR REPLACE INTO hidden_threads VALUES(?,?)", params![i, now.max(newest).max(top)])?;
+            was.push((*i, old));
+        }
+        tx.commit()?;
+        Ok(was)
+    }
+    pub fn unhide_threads(&mut self, was: &[(i64, Option<i64>)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (i, old) in was {
+            match old {
+                Some(b) => tx.execute("INSERT OR REPLACE INTO hidden_threads VALUES(?,?)", params![i, b])?,
+                None => tx.execute("DELETE FROM hidden_threads WHERE thread=?", [i])?,
+            };
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn outbox_add(&self, cid: &str, thread: i64, text: &str, mode: &str, date: i64) -> Result<()> {
@@ -241,6 +293,41 @@ mod tests {
     }
     fn batch(ms: Vec<Message>, sms: i64, mms: i64) -> Batch {
         Batch { messages: ms, sms, mms, epoch: "e".into(), ..Default::default() }
+    }
+    fn t(id: i64, date: i64) -> Thread {
+        Thread { id, date, unread: 1, ..Default::default() }
+    }
+    #[test]
+    fn deleting_here_hides_and_survives_sync() {
+        let mut s = Store::memory().unwrap();
+        s.set_threads(&[t(5, 20), t(6, 30)]).unwrap();
+        s.apply(&batch(vec![m("sms", 1, 5, 10), m("mms", 2, 5, 20), m("sms", 3, 6, 30)], 3, 2)).unwrap();
+        s.hide_messages(&[("sms".into(), 1)], false).unwrap();
+        assert_eq!(s.messages(5, 9).unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [2]);
+        // The phone sends it again in a page: still hidden.
+        s.apply_page(5, 99, &[m("sms", 1, 5, 10), m("mms", 2, 5, 20)], true).unwrap();
+        assert_eq!(s.messages(5, 9).unwrap().len(), 1);
+        s.hide_messages(&[("sms".into(), 1)], true).unwrap();
+        assert_eq!(s.messages(5, 9).unwrap().len(), 2);
+
+        let was = s.hide_threads(&[5, 6], 25).unwrap();
+        // Thread 6's newest message is later than "now"; it is hidden all the same.
+        assert!(s.threads().unwrap().is_empty());
+        assert_eq!(s.unread().unwrap(), 0);
+        assert!(s.messages(5, 9).unwrap().is_empty());
+        s.set_threads(&[t(5, 20), t(6, 30)]).unwrap();
+        assert!(s.threads().unwrap().is_empty(), "a sync of the same chats keeps them hidden");
+        // A new message in chat 5 brings it back, with only the new message.
+        s.apply(&batch(vec![m("sms", 9, 5, 40)], 9, 2)).unwrap();
+        s.set_threads(&[t(5, 40), t(6, 30)]).unwrap();
+        assert_eq!(s.threads().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [5]);
+        assert_eq!(s.messages(5, 9).unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [9]);
+        s.unhide_threads(&was).unwrap();
+        assert_eq!(s.threads().unwrap().len(), 2);
+        assert_eq!(s.messages(5, 9).unwrap().len(), 3);
+        s.wipe().unwrap();
+        s.set_threads(&[t(6, 30)]).unwrap();
+        assert_eq!(s.threads().unwrap().len(), 1, "unpairing forgets what was hidden");
     }
     #[test]
     fn same_id_in_sms_and_mms_are_different_messages() {

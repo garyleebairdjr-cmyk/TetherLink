@@ -4,12 +4,25 @@ import { dialable } from './lib.js'
 
 export const app = $state({
   status: { peer: null, via: null, routes: [], notifs: [], call: {} }, threads: [], current: null, view: 'chats', toast: '', settings: null, net: null,
-  pairing: null, pairStep: null, code: null, ask: null, bt: null, btState: null, btAddr: '', goto: null, now: Date.now(),
+  pairing: null, pairStep: null, code: null, ask: null, undo: null, bt: null, btState: null, btAddr: '', goto: null, now: Date.now(),
   calls: { recent: [], people: [], note: '', loaded: false, number: '', name: '', dialing: false },
 })
 
 let sayTimer
-export function say(t) { app.toast = t; clearTimeout(sayTimer); sayTimer = setTimeout(() => (app.toast = ''), 6000) }
+/** A short message; `undo` adds an Undo button for a few seconds. */
+export function say(t, undo = null) { app.toast = t; app.undo = undo; clearTimeout(sayTimer); sayTimer = setTimeout(() => { app.toast = ''; app.undo = null }, undo ? 9000 : 6000) }
+export function undoNow() { const u = app.undo; app.toast = ''; app.undo = null; u?.() }
+const HERE = 'Deleted on this computer only. It is still on your phone.'
+export async function deleteMessages(items) {
+  if ((await call('delete_messages', { items, undo: false })) === undefined) return
+  say(items.length === 1 ? 'Message deleted. ' + HERE.replace('It is', 'It is') : `${items.length} messages deleted. ` + HERE.replace('It is', 'They are'), () => call('delete_messages', { items, undo: true }))
+}
+export async function deleteChats(ids) {
+  const was = await call('delete_chats', { ids })
+  if (was === undefined) return
+  if (ids.includes(app.current?.id)) app.current = null
+  say(ids.length === 1 ? 'Chat deleted. ' + HERE : `${ids.length} chats deleted. ` + HERE.replace('It is', 'They are'), () => call('undelete_chats', { was }))
+}
 /** Undefined means it failed and the user was told. */
 export const call = (c, a) => invoke(c, a).catch((e) => { say(String(e)); return undefined })
 export const refresh = async () => {
