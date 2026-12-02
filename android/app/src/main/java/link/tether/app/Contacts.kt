@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.provider.ContactsContract
+import android.provider.ContactsContract.AggregationExceptions
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
@@ -44,7 +45,12 @@ class ContactBook(private val c: Context) {
     private fun rev(l: List<Raw>) = l.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.version}" }
 
     /** Accounts new contacts can be saved to, the most used first. */
-    private fun accounts(l: List<Raw>) = l.filter { it.writable }.groupingBy { it.type to it.name }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+    private fun accounts(l: List<Raw>): List<Pair<String?, String?>> {
+        val used = l.filter { it.writable }.groupingBy { it.type to it.name }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+        // Samsung phones always have phone-only storage, even before anything is saved there.
+        val samsung = android.os.Build.MANUFACTURER.equals("samsung", true) && used.none { it.first == SAMSUNG_LOCAL }
+        return if (samsung) used + (SAMSUNG_LOCAL to SAMSUNG_LOCAL) else used
+    }
 
     private class Row(val id: Long, val raw: Long, val contact: Long, val mime: String, val d: List<String?>)
     private fun data(where: String) = rows(Data.CONTENT_URI, arrayOf(Data._ID, Data.RAW_CONTACT_ID, Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3),
@@ -102,7 +108,11 @@ class ContactBook(private val c: Context) {
         return buildJsonObject {
             put("id", id); put("rev", rev(raws)); put("name", name.take(200)); put("starred", starred); put("photo", photo)
             put("first", n?.d?.get(1).orEmpty()); put("last", n?.d?.get(2).orEmpty()); put("company", org?.d?.get(0).orEmpty())
-            put("editable", writable.isNotEmpty()); put("account", raws.firstOrNull { it.writable }?.let { label(it.type) } ?: raws.firstOrNull()?.let { label(it.type) } ?: "")
+            put("editable", writable.isNotEmpty())
+            putJsonArray("where") {
+                raws.distinctBy { it.type to it.name }.forEach { r -> addJsonObject { put("label", label(r.type)); put("type", r.type ?: ""); put("name", r.name ?: ""); put("writable", r.writable) } }
+            }
+            put("account", raws.firstOrNull { it.writable }?.let { label(it.type) } ?: raws.firstOrNull()?.let { label(it.type) } ?: "")
             put("phones", values(Phone.CONTENT_ITEM_TYPE)); put("emails", values(Email.CONTENT_ITEM_TYPE))
         }
     }
@@ -180,6 +190,64 @@ class ContactBook(private val c: Context) {
         return raws().find { it.id == raw }?.contact ?: 0L
     }
 
+    /** Shows several contacts as one, as the phone's own Merge does. Nothing is deleted. */
+    fun merge(ids: List<Long>, revs: List<String>): Long {
+        need()
+        if (ids.size !in 2..10 || ids.size != revs.size || ids.toSet().size != ids.size) throw ContactException("Choose two or more contacts to merge.")
+        val all = ids.zip(revs).map { (i, r) -> mine(i, r) }
+        val first = all[0]
+        val ops = ArrayList<ContentProviderOperation>()
+        for (other in all.drop(1)) for (a in first) for (b in other) {
+            ops += ContentProviderOperation.newUpdate(AggregationExceptions.CONTENT_URI).withValue(AggregationExceptions.TYPE, AggregationExceptions.TYPE_KEEP_TOGETHER)
+                .withValue(AggregationExceptions.RAW_CONTACT_ID1, a.id).withValue(AggregationExceptions.RAW_CONTACT_ID2, b.id).build()
+        }
+        cr.applyBatch(ContactsContract.AUTHORITY, ops)
+        return raws().find { it.id == first[0].id }?.contact ?: ids[0]
+    }
+
+    /**
+     * Saves a copy of a contact in another account. With [move], the parts in other accounts that
+     * may be changed are then deleted; parts from read-only apps stay.
+     */
+    fun copy(id: Long, rev: String, type: String?, name: String?, move: Boolean): Long {
+        need()
+        val all = mine(id, rev)
+        val target = accounts(raws()).find { it.first == type && it.second == name } ?: throw ContactException("That place cannot be saved to.")
+        if (all.any { it.type == target.first && it.name == target.second }) throw ContactException("This contact is already saved in ${label(target.first)}.")
+        val ids = all.map { it.id }.joinToString(",")
+        // Everything people see on a contact, except what only makes sense in its own account.
+        val kinds = listOf(StructuredName.CONTENT_ITEM_TYPE, Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Organization.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Relation.CONTENT_ITEM_TYPE)
+        val cols = arrayOf(Data.MIMETYPE) + (1..14).map { "data$it" }
+        val rows = rows(Data.CONTENT_URI, cols, "${Data.RAW_CONTACT_ID} IN ($ids) AND ${Data.MIMETYPE} IN (${kinds.joinToString(",") { "'$it'" }})", null, Data.RAW_CONTACT_ID) { q ->
+            List(cols.size) { q.getString(it) }
+        }.filter { !it[1].isNullOrBlank() }
+            // One name, and each value once.
+            .distinctBy { if (it[0] == StructuredName.CONTENT_ITEM_TYPE) it[0] else it[0] + "|" + it[1]!!.filterNot { ch -> ch in " -()." }.lowercase() }
+        if (rows.isEmpty()) throw ContactException("This contact has nothing to copy.")
+        val ops = arrayListOf(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI).withValue(RawContacts.ACCOUNT_TYPE, target.first).withValue(RawContacts.ACCOUNT_NAME, target.second).build())
+        rows.forEach { r ->
+            ops += ContentProviderOperation.newInsert(Data.CONTENT_URI).withValueBackReference(Data.RAW_CONTACT_ID, 0).withValue(Data.MIMETYPE, r[0])
+                .apply { (1..14).forEach { i -> withValue("data$i", r[i]) } }.build()
+        }
+        // Stay one contact with the parts it came from (until they are deleted below).
+        all.forEach { r ->
+            ops += ContentProviderOperation.newUpdate(AggregationExceptions.CONTENT_URI).withValue(AggregationExceptions.TYPE, AggregationExceptions.TYPE_KEEP_TOGETHER)
+                .withValueBackReference(AggregationExceptions.RAW_CONTACT_ID1, 0).withValue(AggregationExceptions.RAW_CONTACT_ID2, r.id).build()
+        }
+        val res = try { cr.applyBatch(ContactsContract.AUTHORITY, ops) } catch (x: IllegalArgumentException) { throw ContactException("The phone does not allow saving to ${label(target.first)}.") }
+        val fresh = res[0].uri?.let(ContentUris::parseId) ?: throw ContactException("The phone did not save the copy.")
+        val pic = Contacts.openContactPhotoInputStream(cr, ContentUris.withAppendedId(Contacts.CONTENT_URI, id), true)?.use { it.readBytes() }
+        if (pic != null && pic.size <= ContactPhoto.MAX * 4) try { writePhoto(fresh, pic) } catch (_: Exception) {}
+        if (move) {
+            val gone = all.filter { it.writable && !(it.type == target.first && it.name == target.second) }
+            if (gone.isNotEmpty()) cr.applyBatch(ContactsContract.AUTHORITY, ArrayList(gone.map { ContentProviderOperation.newDelete(ContentUris.withAppendedId(RawContacts.CONTENT_URI, it.id)).build() }))
+        }
+        return raws().find { it.id == fresh }?.contact ?: id
+    }
+
     fun delete(id: Long, rev: String) {
         need()
         mine(id, rev)
@@ -198,13 +266,17 @@ class ContactBook(private val c: Context) {
             cr.delete(Data.CONTENT_URI, "${Data.MIMETYPE}='${Photo.CONTENT_ITEM_TYPE}' AND ${Data.RAW_CONTACT_ID} IN (${own.joinToString(",") { it.id.toString() }})", null)
             return
         }
-        val raw = ContentUris.withAppendedId(RawContacts.CONTENT_URI, own[0].id)
+        writePhoto(own[0].id, jpeg)
+    }
+
+    private fun writePhoto(rawId: Long, jpeg: ByteArray) {
+        val raw = ContentUris.withAppendedId(RawContacts.CONTENT_URI, rawId)
         val fd = cr.openAssetFileDescriptor(Uri.withAppendedPath(raw, RawContacts.DisplayPhoto.CONTENT_DIRECTORY), "rw") ?: throw ContactException("The phone did not save the picture.")
         fd.createOutputStream().use { it.write(jpeg) }
         fd.close()
         // The phone processes the picture after the file is closed; then make it the one shown.
         repeat(30) {
-            val row = rows(Data.CONTENT_URI, arrayOf(Data._ID), "${Data.MIMETYPE}='${Photo.CONTENT_ITEM_TYPE}' AND ${Data.RAW_CONTACT_ID}=${own[0].id}") { it.getLong(0) }.firstOrNull()
+            val row = rows(Data.CONTENT_URI, arrayOf(Data._ID), "${Data.MIMETYPE}='${Photo.CONTENT_ITEM_TYPE}' AND ${Data.RAW_CONTACT_ID}=$rawId") { it.getLong(0) }.firstOrNull()
             if (row != null) {
                 cr.applyBatch(ContactsContract.AUTHORITY, arrayListOf(ContentProviderOperation.newUpdate(ContentUris.withAppendedId(Data.CONTENT_URI, row)).withValue(Data.IS_SUPER_PRIMARY, 1).build()))
                 return

@@ -341,6 +341,9 @@ class Backend(private val c: LinkService) : PhoneBackend {
     override fun contactSave(e: ContactEdit) = book.save(e)
     override fun contactDelete(id: Long, rev: String) = book.delete(id, rev)
     override fun contactPhoto(id: Long) = book.photo(id)
+    override fun contactMerge(ids: List<Long>, revs: List<String>) = book.merge(ids, revs)
+    override fun contactCopy(id: Long, rev: String, accountType: String?, accountName: String?, move: Boolean) = book.copy(id, rev, accountType, accountName, move)
+    override fun notifMarkRead(key: String) { NotifService.instance?.markRead(key) }
     override fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) = book.setPhoto(id, rev, jpeg)
     override fun recentCalls() = m.recentCalls()
     override fun contacts() = m.contactList()

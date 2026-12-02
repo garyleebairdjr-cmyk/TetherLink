@@ -10,12 +10,16 @@ export const app = $state({
 
 let sayTimer
 /** A short message; `undo` adds an Undo button for a few seconds. */
-export function say(t, undo = null) { app.toast = t; app.undo = undo; clearTimeout(sayTimer); sayTimer = setTimeout(() => { app.toast = ''; app.undo = null }, undo ? 9000 : 6000) }
+export function say(t, undo = null, label = 'Undo') { app.toast = t; app.undo = undo; app.undoLabel = label; clearTimeout(sayTimer); sayTimer = setTimeout(() => { app.toast = ''; app.undo = null }, undo ? 9000 : 6000) }
 export function undoNow() { const u = app.undo; app.toast = ''; app.undo = null; u?.() }
 const HERE = 'Deleted on this computer only. It is still on your phone.'
 export async function deleteMessages(items) {
   if ((await call('delete_messages', { items, undo: false })) === undefined) return
   say(items.length === 1 ? 'Message deleted. ' + HERE.replace('It is', 'It is') : `${items.length} messages deleted. ` + HERE.replace('It is', 'They are'), () => call('delete_messages', { items, undo: true }))
+}
+export async function markRead(ids, read = true) {
+  if ((await call('mark_read', { ids, read })) === undefined) return
+  await loadThreads()
 }
 export async function deleteChats(ids) {
   const was = await call('delete_chats', { ids })

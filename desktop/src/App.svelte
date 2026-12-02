@@ -54,7 +54,7 @@
 <ContactCard />
 {#if app.ask}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label={app.ask.text}><p>{app.ask.text}</p><div><button onclick={() => app.ask.done(false)}>Cancel</button><button class="danger" onclick={() => app.ask.done(true)}>{app.ask.yes}</button></div></div></div>{/if}
 {#if app.bt?.code}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label="Bluetooth pairing code"><p><b>{app.bt.name || 'A device'}</b> wants to pair by Bluetooth. Does it show this code?</p><p class="btcode">{app.bt.code.slice(0, 3)} {app.bt.code.slice(3)}</p><div><button onclick={() => btAnswer(false)}>No, cancel</button><button class="primary" onclick={() => btAnswer(true)}>They match</button></div></div></div>{/if}
-{#if app.toast}<div class="toast" role="status"><span>{app.toast}</span>{#if app.undo}<button onclick={undoNow}>Undo</button>{/if}</div>{/if}
+{#if app.toast}<div class="toast" role="status"><span>{app.toast}</span>{#if app.undo}<button onclick={undoNow}>{app.undoLabel ?? 'Undo'}</button>{/if}</div>{/if}
 <style>
   main { flex: 1; display: flex; min-height: 0; } .chats { flex: 1; display: flex; min-width: 0; min-height: 0; } .chats[hidden] { display: none; }
   nav { width: 98px; flex: none; background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: stretch; padding: 14px 8px; gap: 6px; }

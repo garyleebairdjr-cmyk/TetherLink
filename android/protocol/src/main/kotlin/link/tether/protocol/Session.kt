@@ -32,6 +32,10 @@ interface PhoneBackend {
     fun contactSave(e: ContactEdit): Long = throw ContactException("Contacts are not available.")
     fun contactDelete(id: Long, rev: String) { throw ContactException("Contacts are not available.") }
     fun contactPhoto(id: Long): ByteArray? = null
+    fun contactMerge(ids: List<Long>, revs: List<String>): Long = throw ContactException("Contacts are not available.")
+    fun contactCopy(id: Long, rev: String, accountType: String?, accountName: String?, move: Boolean): Long = throw ContactException("Contacts are not available.")
+    /** Presses the notification's own Mark as read button, if it has one. */
+    fun notifMarkRead(key: String) {}
     fun contactPhotoSet(id: Long, rev: String, jpeg: ByteArray?) { throw ContactException("Contacts are not available.") }
     /** Bonds with the computer by Bluetooth; may wait for the user. Null on success. */
     fun btPair(address: String): String? = "Bluetooth pairing is not available on this phone."
@@ -182,6 +186,13 @@ class Session(
             }
             "contact.save" -> contact(m) { backend.contactSave(ContactEdit.parse(m)) }
             "contact.delete" -> contact(m) { backend.contactDelete(m.long("id"), m.str("rev")); m.long("id") }
+            "contact.merge" -> contact(m) {
+                backend.contactMerge((m["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }, m.strings("revs"))
+            }
+            "contact.copy" -> contact(m) {
+                backend.contactCopy(m.long("id"), m.str("rev"), m.str("accountType").ifEmpty { null }, m.str("accountName").ifEmpty { null }, m["move"] == JsonPrimitive(true))
+            }
+            "notif.markRead" -> backend.notifMarkRead(m.str("key"))
             "contact.photo.set" -> contact(m) { backend.contactPhotoSet(m.long("id"), m.str("rev"), ContactPhoto.parse(m)); m.long("id") }
             "contact.photo.get" -> (m["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.take(50).forEach { id ->
                 val b = try { backend.contactPhoto(id) } catch (e: Exception) { null }

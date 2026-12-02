@@ -73,6 +73,9 @@ Both send `hello {v, name}` first. `ping`/`pong` every 20 s; 60 s of silence clo
 | `contact.delete` | D | `cid`, `id`, `rev` |
 | `contact.photo.set` | D | `cid`, `id`, `rev`, `data` (base64 JPEG, empty removes) |
 | `contact.result` | P | `cid`, `ok`, `error`, `id`. A stale `rev` is refused |
+| `contact.merge` | D | `cid`, `ids`, `revs` (2 to 10 contacts shown as one; nothing deleted) |
+| `contact.copy` | D | `cid`, `id`, `rev`, `accountType`, `accountName`, `move` |
+| `notif.markRead` | D | `key`: presses that notification's Mark as read button |
 | `contact.photo.get` / `contact.photo` | D / P | `ids` / `id`, `data` |
 | `bt.pair` | D | `addr`: ask the phone to bond with this Bluetooth address |
 | `bt.result` | P | `ok`, `error` |

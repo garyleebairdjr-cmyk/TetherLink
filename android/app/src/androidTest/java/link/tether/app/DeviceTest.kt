@@ -98,6 +98,9 @@ class DeviceTest {
         val photo = l.filter { it["photo"]!!.jsonPrimitive.content.isNotEmpty() }
         val got = photo.take(20).count { ContactBook(c).photo(it["id"]!!.jsonPrimitive.content.toLong()) != null }
         android.util.Log.i("TetherLinkTest", "contacts=${l.size} editable=${n { it["editable"]!!.jsonPrimitive.content == "true" }} withPhone=${n { it["phones"]!!.jsonArray.isNotEmpty() }} " +
+            "places=${l.flatMap { c -> c["where"]!!.jsonArray.map { it.jsonObject["label"]!!.jsonPrimitive.content.let { x -> if (x == "Google" || x == "This phone only") x else "app" } }.distinct() }.groupingBy { it }.eachCount()} " +
+            "inBoth=${l.count { c -> c["where"]!!.jsonArray.map { it.jsonObject["label"]!!.jsonPrimitive.content }.let { "Google" in it && "This phone only" in it } }} " +
+            "accountLabels=${b["accounts"]!!.jsonArray.map { it.jsonObject["label"]!!.jsonPrimitive.content }} " +
             "noRev=${n { it["rev"]!!.jsonPrimitive.content.isEmpty() }} noName=${n { it["name"]!!.jsonPrimitive.content.isEmpty() }} photos=${photo.size} read=$got/${minOf(20, photo.size)} accounts=${b["accounts"]!!.jsonArray.size} bytes=${b.toString().length} ms=$ms")
     }
 }

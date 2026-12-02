@@ -68,6 +68,8 @@ CREATE INDEX IF NOT EXISTS by_thread ON messages(thread, date);
 CREATE TABLE IF NOT EXISTS hidden_messages(kind TEXT, id INTEGER, PRIMARY KEY(kind,id));
 -- A deleted chat hides everything up to that moment; a newer message brings it back.
 CREATE TABLE IF NOT EXISTS hidden_threads(thread INTEGER PRIMARY KEY, before INTEGER NOT NULL);
+-- Marked read on this computer up to this time; the phone keeps its own read state.
+CREATE TABLE IF NOT EXISTS read_threads(thread INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox(cid TEXT PRIMARY KEY, thread INTEGER, text TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', date INTEGER NOT NULL);
 ";
 
@@ -107,7 +109,7 @@ impl Store {
     /// Removes the pairing and every cached message.
     pub fn wipe(&mut self) -> Result<()> {
         self.clear_cache()?;
-        self.db.execute_batch("DELETE FROM peers; DELETE FROM outbox; DELETE FROM hidden_messages; DELETE FROM hidden_threads; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.db.execute_batch("DELETE FROM peers; DELETE FROM outbox; DELETE FROM hidden_messages; DELETE FROM hidden_threads; DELETE FROM read_threads; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
     fn clear_cache(&mut self) -> Result<()> {
@@ -179,14 +181,24 @@ impl Store {
 
     pub fn threads(&self) -> Result<Vec<Thread>> {
         let mut s = self.db.prepare(
-            "SELECT t.json FROM threads t LEFT JOIN hidden_threads h ON h.thread=t.id WHERE h.thread IS NULL OR t.date>h.before ORDER BY t.date DESC",
+            "SELECT t.json, t.date <= COALESCE(r.at, -1) FROM threads t LEFT JOIN hidden_threads h ON h.thread=t.id LEFT JOIN read_threads r ON r.thread=t.id \
+             WHERE h.thread IS NULL OR t.date>h.before ORDER BY t.date DESC",
         )?;
-        let rows = s.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|j| Ok(serde_json::from_str(&j?)?)).collect()
+        let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+        rows.map(|x| {
+            let (j, read) = x?;
+            let mut t: Thread = serde_json::from_str(&j)?;
+            if read {
+                t.unread = 0;
+            }
+            Ok(t)
+        })
+        .collect()
     }
     pub fn unread(&self) -> Result<i64> {
         Ok(self.db.query_row(
-            "SELECT COALESCE(SUM(t.unread),0) FROM threads t LEFT JOIN hidden_threads h ON h.thread=t.id WHERE h.thread IS NULL OR t.date>h.before",
+            "SELECT COALESCE(SUM(CASE WHEN t.date <= COALESCE(r.at, -1) THEN 0 ELSE t.unread END),0) FROM threads t \
+             LEFT JOIN hidden_threads h ON h.thread=t.id LEFT JOIN read_threads r ON r.thread=t.id WHERE h.thread IS NULL OR t.date>h.before",
             [],
             |r| r.get(0),
         )?)
@@ -231,6 +243,19 @@ impl Store {
         }
         tx.commit()?;
         Ok(was)
+    }
+    /// Marks chats read (or unread again) on this computer, up to their newest message.
+    pub fn mark_read(&mut self, ids: &[i64], read: bool) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for i in ids {
+            if read {
+                tx.execute("INSERT OR REPLACE INTO read_threads SELECT id, date FROM threads WHERE id=?", [i])?;
+            } else {
+                tx.execute("DELETE FROM read_threads WHERE thread=?", [i])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn unhide_threads(&mut self, was: &[(i64, Option<i64>)]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -325,6 +350,14 @@ mod tests {
         s.unhide_threads(&was).unwrap();
         assert_eq!(s.threads().unwrap().len(), 2);
         assert_eq!(s.messages(5, 9).unwrap().len(), 3);
+        s.mark_read(&[5], true).unwrap();
+        assert_eq!((s.unread().unwrap(), s.threads().unwrap().iter().find(|x| x.id == 5).unwrap().unread), (1, 0));
+        s.set_threads(&[t(5, 50), t(6, 30)]).unwrap(); // a newer message
+        assert_eq!(s.unread().unwrap(), 2);
+        s.mark_read(&[5, 6], true).unwrap();
+        assert_eq!(s.unread().unwrap(), 0);
+        s.mark_read(&[6], false).unwrap();
+        assert_eq!(s.unread().unwrap(), 1);
         s.wipe().unwrap();
         s.set_threads(&[t(6, 30)]).unwrap();
         assert_eq!(s.threads().unwrap().len(), 1, "unpairing forgets what was hidden");

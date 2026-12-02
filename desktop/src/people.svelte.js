@@ -97,6 +97,26 @@ export async function closeCard(ask) {
   if (unsaved() && !(await ask('Discard the changes you have not saved?', 'Discard'))) return
   people.edit = null; card.open = false
 }
+/** The phone's own storage and the Google accounts, as places to copy or move contacts to. */
+export function places() {
+  const a = people.accounts
+  return { phone: a.find((x) => x.label === 'This phone only') ?? null, google: a.filter((x) => x.type === 'com.google') }
+}
+/** Copies or moves one contact; returns the new id or undefined. */
+export const transfer = (c, to, move) => change('copy', { id: c.id, rev: c.rev, accountType: to.type, accountName: to.name, move })
+/** Waits for the phone's pictures of these contacts, for an export. Returns id -> base64 JPEG. */
+export async function picturesOf(list, wait = 30000) {
+  const withPhoto = list.filter((c) => c.photo)
+  withPhoto.forEach(want)
+  const t0 = Date.now()
+  while (Date.now() - t0 < wait && withPhoto.some((c) => people.photos[`${c.id}/${c.photo}`] === undefined)) await new Promise((r) => setTimeout(r, 250))
+  const out = {}
+  for (const c of list) {
+    const src = pictureOf(c)
+    if (src?.startsWith('data:image/jpeg;base64,')) out[c.id] = src.slice(23)
+  }
+  return out
+}
 /** Opens a file as a picture. Location and other hidden details are dropped when it is redrawn. */
 export async function openPicture(file) {
   if (!file?.type.startsWith('image/')) throw new Error('Choose a picture file.')

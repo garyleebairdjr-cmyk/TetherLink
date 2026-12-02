@@ -156,3 +156,67 @@ export function suggest(people, text, chosen = []) {
   if (typed && !taken.has(numberKey(typed)) && !out.some((o) => o.number.replace(/\D/g, '').includes(typed.replace(/\D/g, '')))) out.push({ name: '', number: typed, label: 'new number', id: 0 })
   return out
 }
+
+/** Groups of separate contacts that look like the same person: a shared number or the same full name. */
+export function findDuplicates(list) {
+  const up = list.map((_, i) => i)
+  const root = (i) => (up[i] === i ? i : (up[i] = root(up[i])))
+  const seen = new Map()
+  const link = (k, i) => { if (!k) return; if (seen.has(k)) up[root(i)] = root(seen.get(k)); else seen.set(k, i) }
+  list.forEach((c, i) => {
+    for (const p of c.phones) link('n' + numberKey(p.value), i)
+    const name = c.name.trim().toLowerCase().replace(/\s+/g, ' ')
+    // One word is too often two different people.
+    if (name.includes(' ') && !/^[\d\s+\-().]+$/.test(name)) link('a' + name, i)
+  })
+  const groups = new Map()
+  list.forEach((c, i) => { if (c.editable) { const r = root(i); groups.set(r, [...(groups.get(r) ?? []), c]) } })
+  return [...groups.values()].filter((g) => g.length > 1 && g.length <= 10)
+}
+
+const TYPES = { mobile: 'CELL', home: 'HOME', work: 'WORK', main: 'MAIN', other: 'OTHER' }
+const vEsc = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1')
+/** Long lines are folded at 75 bytes, as vCard requires. */
+function fold(line) {
+  const out = []
+  let cur = '', n = 0
+  for (const ch of line) {
+    const b = new TextEncoder().encode(ch).length
+    if (n + b > (out.length ? 74 : 75)) { out.push(cur); cur = ''; n = 0 }
+    cur += ch; n += b
+  }
+  out.push(cur)
+  return out.join('\r\n ')
+}
+/** vCard 3.0, which Google, Outlook, Apple and Android all import. `photos` maps contact id to base64 JPEG. */
+export function toVCard(list, photos = {}) {
+  return list.map((c) => {
+    const l = ['BEGIN:VCARD', 'VERSION:3.0', `N:${vEsc(c.last)};${vEsc(c.first)};;;`, `FN:${vEsc(c.name || [c.first, c.last].filter(Boolean).join(' ') || c.company || c.phones[0]?.value || '')}`]
+    if (c.company) l.push(`ORG:${vEsc(c.company)}`)
+    for (const p of c.phones) l.push(`TEL;TYPE=${p.type === 'custom' ? 'VOICE' : TYPES[p.type] ?? 'VOICE'}:${vEsc(p.value)}`)
+    for (const m of c.emails) l.push(`EMAIL;TYPE=INTERNET,${m.type === 'work' ? 'WORK' : m.type === 'home' ? 'HOME' : 'OTHER'}:${vEsc(m.value)}`)
+    if (c.starred) l.push('CATEGORIES:Favorites')
+    if (photos[c.id]) l.push(`PHOTO;ENCODING=b;TYPE=JPEG:${photos[c.id]}`)
+    l.push('END:VCARD')
+    return l.map(fold).join('\r\n')
+  }).join('\r\n') + '\r\n'
+}
+/** A spreadsheet-friendly list, one row per contact. */
+export function toCSV(list) {
+  const q = (s) => { const t = String(s ?? ''); return /[",\n\r]/.test(t) || /^[=+\-@]/.test(t) ? `"${(/^[=+\-@]/.test(t) && !/^\+?\d/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"` : t }
+  const np = Math.max(1, ...list.map((c) => c.phones.length)), ne = Math.max(1, ...list.map((c) => c.emails.length))
+  const head = ['Name', 'First name', 'Last name', 'Company', 'Favorite', 'Saved in']
+  for (let i = 1; i <= np; i++) head.push(`Phone ${i} type`, `Phone ${i}`)
+  for (let i = 1; i <= ne; i++) head.push(`E-mail ${i} type`, `E-mail ${i}`)
+  const rows = list.map((c) => {
+    const r = [c.name, c.first, c.last, c.company, c.starred ? 'yes' : '', (c.where ?? []).map((w) => w.label).join(' + ')]
+    for (let i = 0; i < np; i++) r.push(c.phones[i] ? (c.phones[i].type === 'custom' ? c.phones[i].label : c.phones[i].type) : '', c.phones[i]?.value ?? '')
+    for (let i = 0; i < ne; i++) r.push(c.emails[i] ? (c.emails[i].type === 'custom' ? c.emails[i].label : c.emails[i].type) : '', c.emails[i]?.value ?? '')
+    return r.map(q).join(',')
+  })
+  return '\ufeff' + [head.map(q).join(','), ...rows].join('\r\n') + '\r\n'
+}
+/** Where a contact is saved, for filters: google, phone, or other. */
+export function placeOf(w) {
+  return w.type === 'com.google' ? 'google' : w.label === 'This phone only' ? 'phone' : 'other'
+}

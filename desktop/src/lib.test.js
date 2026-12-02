@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest, findDuplicates, toVCard, toCSV, placeOf } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -87,4 +87,33 @@ test('recipients come from the address book, or a typed number', () => {
   assert.deepEqual(suggest(people, '555 0199').map((s) => [s.number, s.label]), [['5550199', 'new number']])
   assert.equal(suggest(people, '0123').length, 1) // matches Ana, not a separate new number
   assert.deepEqual(suggest(people, ''), [])
+})
+
+const P = (o) => ({ id: 1, name: '', first: '', last: '', company: '', starred: false, editable: true, phones: [], emails: [], ...o })
+test('duplicates: a shared number or the same full name, never just a first name', () => {
+  const a = P({ id: 1, name: 'Ana Lopez', phones: [{ value: '+1 555-010-0123' }] })
+  const b = P({ id: 2, name: 'Mom', phones: [{ value: '5550100123' }] })
+  const c = P({ id: 3, name: 'ana  lopez' })
+  const d = P({ id: 4, name: 'Luis' }), e = P({ id: 5, name: 'Luis' })
+  const f = P({ id: 6, name: 'Ro Only', phones: [{ value: '5550100123' }], editable: false })
+  assert.deepEqual(findDuplicates([a, b, c, d, e, f]).map((g) => g.map((x) => x.id)), [[1, 2, 3]])
+})
+test('vCard export is escaped and folded', () => {
+  const v = toVCard([P({ id: 7, name: 'Lo; Ana', first: 'Ana', last: 'Lo; Jr', company: 'A, B', starred: true, phones: [{ value: '+15550100123', type: 'mobile' }], emails: [{ value: 'a@b.c', type: 'work' }] })], { 7: 'x'.repeat(200) })
+  assert.match(v, /^BEGIN:VCARD\r\nVERSION:3.0\r\nN:Lo\\; Jr;Ana;;;\r\nFN:Lo\\; Ana\r\nORG:A\\, B\r\nTEL;TYPE=CELL:\+15550100123\r\n/)
+  assert.ok(v.split('\r\n').every((l) => new TextEncoder().encode(l).length <= 75))
+  assert.ok(v.includes('\r\n x'))
+  assert.ok(v.endsWith('END:VCARD\r\n'))
+})
+test('CSV export quotes, and does not let a cell become a formula', () => {
+  const c = toCSV([P({ name: 'A "B", C', phones: [{ value: '+1555', type: 'mobile' }, { value: '2', type: 'custom', label: 'Boat' }], company: '=HYPERLINK("x")', where: [{ label: 'Google' }] })])
+  const [head, row] = c.slice(1).trim().split('\r\n')
+  assert.equal(head.split(',').length, 12) // 6 + 2 phones x 2 + 1 e-mail x 2
+  assert.ok(row.startsWith('"A ""B"", C"'))
+  assert.ok(row.includes(`"'=HYPERLINK(""x"")"`))
+  assert.ok(row.includes(',"+1555",') || row.includes(',+1555,'))
+  assert.ok(row.includes('Boat,2'))
+})
+test('places', () => {
+  assert.deepEqual([{ type: 'com.google', label: 'Google' }, { type: 'vnd.sec.contact.phone', label: 'This phone only' }, { type: 'com.whatsapp', label: 'WhatsApp' }].map(placeOf), ['google', 'phone', 'other'])
 })

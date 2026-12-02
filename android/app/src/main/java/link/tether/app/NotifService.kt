@@ -78,6 +78,12 @@ class NotifService : NotificationListenerService() {
         packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
     } catch (e: Exception) { pkg }
 
+    fun markRead(key: String) = handler.post {
+        val n = try { activeNotifications?.find { it.key == key }?.notification } catch (_: SecurityException) { null } ?: return@post
+        val a = n.actions?.find { it.semanticAction == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ } ?: return@post
+        try { a.actionIntent.send() } catch (_: android.app.PendingIntent.CanceledException) {}
+    }
+
     class Item(val key: String, val reply: Notification.Action?) { @Volatile var json: JsonObject? = null }
     class Route(val key: String, val action: Notification.Action) { @Volatile var live = true }
 

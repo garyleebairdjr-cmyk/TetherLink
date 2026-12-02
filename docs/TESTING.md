@@ -15,7 +15,7 @@ The pairing test is skipped unless you pass it a running interop server.
 Computer:
 
     ./scripts/build-deb.sh
-    sudo apt install ./dist/tether-link_0.4.1_amd64.deb
+    sudo apt install ./dist/tether-link_0.5.0_amd64.deb
 Start **Tether Link** from the applications menu, not from a VS Code (snap) terminal, whose
 environment makes GTK programs abort.
 
@@ -65,6 +65,10 @@ Wi-Fi. Without a camera, type the address shown under the code and compare six d
 | 9i | Delete a message, a chat, and several chats (Select); try Undo | Gone here, still on the phone |
 | 9j | New chat: type part of a name or number; add a new number; Choose people with checkboxes | Each becomes a recipient; two or more send as group MMS |
 | 9k | Click a picture in a chat, the call bar or a call | Its contact card opens and can be edited |
+| 9l | Right-click a chat: Mark as read, Mark as unread, Delete | Badge and list update |
+| 9m | Contacts → ⋯ → Export (vCard and CSV) | File in Downloads; imports elsewhere |
+| 9n | Contacts filter: Google, Phone, Apps | Counts match the phone |
+| 9o | Find duplicates on two test contacts; Copy to phone and Move to Google on a test contact | One card; saved where chosen |
 | 9h | Notifications → Dismiss all | Cleared on the phone too; ongoing ones stay |
 | 9e | Contacts: add a test contact, edit it, give it a picture, delete it | Each change shows on the phone |
 | 9f | Import pictures named after a contact or number | Matched; nothing is saved until you press Save |

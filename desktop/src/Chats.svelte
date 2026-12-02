@@ -1,12 +1,12 @@
 <script>
   import { tick } from 'svelte'
-  import { app, call, say, openCalls, loadThreads, deleteMessages, deleteChats, confirm } from './state.svelte.js'
+  import { app, call, say, openCalls, loadThreads, deleteMessages, deleteChats, markRead, confirm } from './state.svelte.js'
   import { linkify, sendModes, when, layout, dayLabel, dialable, numberKey } from './lib.js'
   import { byNumber, newContact, people } from './people.svelte.js'
   import Avatar from './Avatar.svelte'
   import Recipients from './Recipients.svelte'
   import Icon from './Icon.svelte'
-  let msgs = $state([]), problems = $state([]), limit = $state(100), atEnd = $state(false), draft = $state(''), chosen = $state(null), search = $state(''), unread = $state(false), images = $state({}), to = $state([]), selecting = $state(false), picked = $state({}), width = $state(storedWidth())
+  let msgs = $state([]), problems = $state([]), limit = $state(100), atEnd = $state(false), draft = $state(''), chosen = $state(null), search = $state(''), unread = $state(false), images = $state({}), to = $state([]), selecting = $state(false), picked = $state({}), menu = $state(null), width = $state(storedWidth())
   let list = $state(), box = $state(), find = $state(), rcpt = $state()
   const composing = $derived(app.view === 'new')
   const shown = $derived(app.threads.filter((t) => (!unread || t.unread > 0) && (t.title + t.snippet).toLowerCase().includes(search.toLowerCase())))
@@ -37,6 +37,8 @@
     for (const m of msgs) for (const p of m.parts) if (isImage(p.mime) && images[p.id] === undefined) loadPart(p)
   }
   export async function open(t) {
+    menu = null
+    if (t.unread > 0) markRead([t.id])
     app.view = 'chats'; app.current = t; limit = 100; atEnd = false; chosen = null; draft = ''; msgs = []
     await loadMsgs(true)
     call('older', { thread: t.id, before: Date.now() + 1000, limit: 60 })
@@ -55,6 +57,15 @@
     addEventListener('pointermove', move); addEventListener('pointerup', up)
   }
   const count = $derived(Object.keys(picked).length)
+  function context(e, t) {
+    e.preventDefault()
+    const r = e.currentTarget.getBoundingClientRect()
+    // From the keyboard there is no pointer position.
+    const x = e.clientX || r.left + 40, y = e.clientY || r.top + r.height / 2
+    menu = { t, x: Math.min(x, innerWidth - 230), y: Math.min(y, innerHeight - 190) }
+    setTimeout(() => document.querySelector('.menu button')?.focus())
+  }
+  const act = (f) => () => { const t = menu.t; menu = null; f(t) }
   function endSelect() { selecting = false; picked = {} }
   async function removeChats(ids) {
     const n = ids.length
@@ -87,10 +98,11 @@
   <label class="search"><Icon name="search" size={18} /><input bind:this={find} bind:value={search} placeholder="Search chats" aria-label="Search chats" /></label>
   <div class="seg" role="group"><button class:on={!unread} aria-pressed={!unread} onclick={() => (unread = false)}>All</button><button class:on={unread} aria-pressed={unread} onclick={() => (unread = true)}>Unread</button></div>
   {#if selecting}<div class="selbar"><button class="link" onclick={() => (picked = count === shown.length ? {} : Object.fromEntries(shown.map((t) => [t.id, true])))}>{count === shown.length && count ? 'Select none' : 'Select all'}</button><span class="gap"></span>
+    <button disabled={!count} onclick={async () => { await markRead(Object.keys(picked).map(Number)); endSelect() }}>Mark read</button>
     <button class="danger" disabled={!count} onclick={() => removeChats(Object.keys(picked).map(Number))}>Delete {count || ''}</button><button onclick={endSelect}>Cancel</button></div>{/if}
   <div class="threads">
     {#each shown as t (t.id)}
-      <button class="thread" class:on={selecting ? picked[t.id] : app.current?.id === t.id} class:unread={t.unread > 0} aria-pressed={selecting ? !!picked[t.id] : undefined} onclick={() => { if (selecting) { if (picked[t.id]) delete picked[t.id]; else picked[t.id] = true; picked = { ...picked } } else open(t) }}>
+      <button class="thread" class:on={selecting ? picked[t.id] : app.current?.id === t.id} class:unread={t.unread > 0} aria-pressed={selecting ? !!picked[t.id] : undefined} oncontextmenu={(e) => context(e, t)} onclick={() => { if (selecting) { if (picked[t.id]) delete picked[t.id]; else picked[t.id] = true; picked = { ...picked } } else open(t) }}>
         {#if selecting}<span class="box" class:ticked={picked[t.id]} aria-hidden="true"></span>{/if}
         <Avatar name={t.title} number={t.group ? '' : t.addresses?.[0] ?? ''} group={t.group} size={44} />
         <span class="mid"><span class="row"><span class="cut title">{t.title}</span><span class="dim">{when(t.date)}</span></span>
@@ -99,6 +111,17 @@
     {:else}<p class="dim empty">{search || unread ? 'No matching chats.' : 'Chats appear here once your phone has synced.'}</p>{/each}
   </div>
 </aside>
+{#if menu}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="shade" onpointerdown={() => (menu = null)} oncontextmenu={(e) => { e.preventDefault(); menu = null }}></div>
+  <div class="menu" role="menu" tabindex="-1" style="left:{menu.x}px;top:{menu.y}px" onkeydown={(e) => e.key === 'Escape' && (menu = null)}>
+    <button role="menuitem" onclick={act(open)}>Open</button>
+    {#if menu.t.unread > 0}<button role="menuitem" onclick={act((t) => markRead([t.id]))}>Mark as read</button>
+    {:else}<button role="menuitem" onclick={act((t) => markRead([t.id], false))}>Mark as unread</button>{/if}
+    <button role="menuitem" onclick={act((t) => { selecting = true; picked = { [t.id]: true } })}>Select</button>
+    <hr /><button role="menuitem" class="danger" onclick={act((t) => removeChats([t.id]))}>Delete chat…</button>
+  </div>
+{/if}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="grip" title="Drag to resize" onpointerdown={resize}></div>
 <section>
@@ -152,6 +175,7 @@
 <style>
   aside { flex: none; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 12px; padding: 20px 14px 0; min-height: 0; }
   .top { display: flex; justify-content: space-between; align-items: center; padding-left: 6px; } .threads { flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; margin: 0 -6px; padding-bottom: 12px; } .top span { display: flex; } .sel { color: var(--accent) !important; background: var(--accent-soft) !important; }
+  .shade { position: fixed; inset: 0; z-index: 5; } .menu { position: fixed; z-index: 6; min-width: 210px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px #0004; padding: 6px; display: grid; } .menu button { border: 0; background: none; text-align: left; padding: 8px 12px; border-radius: 8px; } .menu button:hover, .menu button:focus-visible { background: var(--accent-soft); } .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   .grip { width: 6px; margin-left: -3px; cursor: col-resize; flex: none; position: relative; z-index: 1; } .grip:hover { background: var(--accent-soft); }
   .selbar { display: flex; gap: 8px; align-items: center; } .gap { flex: 1; } .box { flex: none; width: 20px; height: 20px; border: 2px solid var(--track); border-radius: 6px; } .box.ticked { background: var(--accent); border-color: var(--accent); }
   .msg { position: relative; } .del { position: absolute; top: 4px; right: -34px; border: 0; background: var(--panel); color: var(--dim); border-radius: 50%; padding: 6px; display: none; } .mine .del { right: auto; left: -34px; } .line:hover .del, .del:focus-visible { display: grid; } .del:hover { color: var(--end); } .empty { padding: 8px; }

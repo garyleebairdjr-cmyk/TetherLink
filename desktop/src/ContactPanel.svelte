@@ -1,6 +1,6 @@
 <script>
   import { app, say, confirm, openCalls, openChat } from './state.svelte.js'
-  import { people, loadContacts, editContact, saveEdit, change } from './people.svelte.js'
+  import { people, loadContacts, editContact, saveEdit, change, places, transfer } from './people.svelte.js'
   import { formatPhone, contactProblem, dialable } from './lib.js'
   import Icon from './Icon.svelte'
   import Picture from './Picture.svelte'
@@ -26,6 +26,20 @@
     await saveEdit({ id: c.id, rev: c.rev, first: c.first, last: c.last, company: c.company, starred: !c.starred, phones: own(c.phones), emails: own(c.emails) })
   }
   const go = (f) => () => { close?.(); f() }
+  // Where this contact is saved, and where it could go.
+  const where = $derived((c?.where ?? []).map((w) => w.label))
+  const p = $derived(places())
+  const inGoogle = $derived((c?.where ?? []).some((w) => w.type === 'com.google'))
+  const inPhone = $derived((c?.where ?? []).some((w) => w.label === 'This phone only'))
+  async function moveTo(to, move) {
+    const gone = move && inGoogle && to.label === 'This phone only' ? ' It is deleted from Google, on every device and on the web.' : move ? ' It is removed from the phone’s own storage.' : ''
+    const sync = to.type === 'com.google' ? ' It syncs to Google and your other devices.' : ''
+    if (!(await confirm(`${move ? 'Move' : 'Copy'} ${c.name || 'this contact'} to ${to.label}${to.type === 'com.google' ? ` (${to.name})` : ''}?${gone}${sync}`, move ? 'Move' : 'Copy'))) return
+    busy = true
+    const id = await transfer(c, to, move)
+    busy = false
+    if (id !== undefined) { people.selected = id; say(move ? `Moved to ${to.label}` : `Copied to ${to.label}`); loadContacts() }
+  }
   function keys(ev) { if (ev.ctrlKey && ev.key === 's' && people.edit) { ev.preventDefault(); save() } }
 </script>
 <svelte:window onkeydown={keys} />
@@ -62,7 +76,11 @@
         <dl>{#each c.phones as p}<div><dt>{label(p, PT)}{p.ro ? ' · from another app' : ''}</dt><dd><span>{formatPhone(p.value)}</span>
             <button class="icon" aria-label={'Call ' + p.value} title="Call" disabled={!dialable(p.value)} onclick={go(() => openCalls(p.value, c.name))}><Icon name="phone" /></button><button class="icon" aria-label={'Message ' + p.value} title="Message" onclick={go(() => openChat(p.value))}><Icon name="chat" /></button></dd></div>{/each}
           {#each c.emails as m}<div><dt>{label(m, ET)}</dt><dd><span>{m.value}</span></dd></div>{/each}</dl>
-        <p class="dim">{c.editable ? `Saved in: ${c.account}` : `From ${c.account || 'another app'}, which does not allow changes.`}</p>
+        <p class="dim">{c.editable ? `Saved in: ${where.join(' + ') || c.account}` : `From ${c.account || 'another app'}, which does not allow changes.`}</p>
+        {#if c.editable && canEdit && ((inGoogle && !inPhone && p.phone) || (!inGoogle && p.google.length))}<div class="acts mid2">
+          {#if inGoogle && !inPhone && p.phone}<button disabled={busy} onclick={() => moveTo(p.phone, false)}>Copy to phone</button><button disabled={busy} onclick={() => moveTo(p.phone, true)}>Move to phone</button>{/if}
+          {#if !inGoogle && p.google.length}<button disabled={busy} onclick={() => moveTo(p.google[0], true)}>Move to Google</button>{/if}
+        </div>{/if}
       </div>
     {:else if !people.loaded}<p class="dim">Loading contacts from your phone…</p>
     {:else}<p class="dim">This contact is no longer on your phone.</p>{/if}

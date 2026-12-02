@@ -145,6 +145,35 @@ fn delete_chats(app: AppHandle, h: H, ids: Vec<i64>) -> Res<Value> {
     let _ = app.emit("hub", json!({"t":"threads"}));
     Ok(json!(was))
 }
+/// Marks chats read on this computer, and presses Mark as read on their phone notifications.
+#[tauri::command]
+fn mark_read(app: AppHandle, h: H, ids: Vec<i64>, read: bool) -> Res<()> {
+    h.store().mark_read(&ids, read).map_err(e)?;
+    if read {
+        for n in h.status()["notifs"].as_array().cloned().unwrap_or_default() {
+            if n["thread"].as_i64().is_some_and(|t| ids.contains(&t)) {
+                h.request(json!({"t":"notif.markRead","key":n["key"]}));
+            }
+        }
+    }
+    let _ = app.emit("hub", json!({"t":"threads"}));
+    Ok(())
+}
+/// Saves an export in Downloads and returns where.
+#[tauri::command(async)]
+fn save_export(app: AppHandle, name: String, content: String) -> Res<String> {
+    let ext = if name.ends_with(".csv") { "text/csv" } else { "text/vcard" };
+    let dir = app.path().download_dir().map_err(e)?;
+    let dst = free_path(dir, &safe_name(&name, ext));
+    tetherlink_core::identity::write_private(&dst, content.as_bytes()).map_err(e)?;
+    Ok(dst.display().to_string())
+}
+#[tauri::command]
+fn show_file(path: String) -> Res<()> {
+    let p = PathBuf::from(&path);
+    let dir = p.parent().ok_or("No folder")?;
+    open::that_detached(dir).map_err(e)
+}
 #[tauri::command]
 fn undelete_chats(app: AppHandle, h: H, was: Vec<(i64, Option<i64>)>) -> Res<()> {
     h.store().unhide_threads(&was).map_err(e)?;
@@ -478,7 +507,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, delete_messages, delete_chats, undelete_chats, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test

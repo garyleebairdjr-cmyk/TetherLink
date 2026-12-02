@@ -11,6 +11,9 @@
 - **Deleting from the computer** hides messages and chats there only. Android lets only the default
   texting app delete messages, and RCS chats live inside Google Messages. A new message brings a
   deleted chat back, showing only what came after.
+- **Marking read** is kept on this computer. It also presses Mark as read on the chat's phone
+  notification when there is one, which Google Messages honors; otherwise the phone stays unread.
+- **Contact export** files are not encrypted.
 - **New group chats** are sent as group MMS; only Google Messages can start an RCS group.
 - **Deletions and edits** on the phone appear when that chat is opened or reconnects.
 - **Attachments** can be viewed and saved, not sent.
