@@ -220,3 +220,16 @@ export function toCSV(list) {
 export function placeOf(w) {
   return w.type === 'com.google' ? 'google' : w.label === 'This phone only' ? 'phone' : 'other'
 }
+
+/** Auto-dismiss times, in minutes; -1 keeps. */
+export const AFTER = [[-1, 'Keep'], [0, 'Right away'], [5, 'After 5 min'], [15, 'After 15 min'], [60, 'After 1 hour'], [240, 'After 4 hours'], [1440, 'After 1 day']]
+export const afterLabel = (m) => AFTER.find((a) => a[0] === m)?.[1] ?? `After ${m} min`
+/** The rule for an app and kind, most specific first, as the desktop applies it. */
+export function ruleFor(rules, pkg, kind) {
+  return rules.find((r) => r.pkg === pkg && r.kind === kind) ?? rules.find((r) => r.pkg === pkg && !r.kind) ?? rules.find((r) => !r.pkg && r.kind === kind) ?? null
+}
+/** Rules with this one added, or replacing the one for the same app and kind. `after` null removes it. */
+export function withRule(rules, { kind = '', pkg = '', app = '', after }) {
+  const rest = rules.filter((r) => !(r.kind === kind && r.pkg === pkg))
+  return after === null || after === undefined ? rest : [...rest, { kind, pkg, app, after }]
+}

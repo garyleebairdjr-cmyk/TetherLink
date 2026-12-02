@@ -53,6 +53,8 @@ class NotifService : NotificationListenerService() {
                 put("t", "notif.posted"); put("key", s.key); put("pkg", s.packageName); put("app", label(s.packageName))
                 put("title", title.take(200)); put("text", text.take(4000)); put("time", s.postTime)
                 put("reply", item.reply != null); put("thread", t)
+                // Android's own sorting, which helps tell kinds of notifications apart on the computer.
+                put("category", n.category ?: ""); put("channel", n.channelId ?: "")
             }
         }
         item.json = j(null)

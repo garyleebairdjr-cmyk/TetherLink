@@ -5,9 +5,11 @@ mod bluetooth;
 mod callaudio;
 mod config;
 mod firewall;
+mod kinds;
 mod lan;
 mod net;
 mod notify;
+mod patterns;
 mod photos;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -38,6 +40,33 @@ pub struct Settings {
 }
 type S<'a> = State<'a, Settings>;
 
+/// What has been learned about notifications, and what auto-dismiss already asked for.
+pub struct Learn {
+    book: std::sync::Mutex<patterns::Book>,
+    sweeper: std::sync::Mutex<kinds::Sweeper>,
+}
+type L<'a> = State<'a, Learn>;
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn local_hour(ms: i64) -> usize {
+    use chrono::Timelike;
+    chrono::DateTime::from_timestamp_millis(ms).map_or(0, |d| d.with_timezone(&chrono::Local).hour() as usize)
+}
+
+/// Asks the phone to clear what auto-dismiss rules say is due.
+fn tidy(app: &AppHandle, hub: &Hub) {
+    let rules = app.state::<Settings>().cfg.borrow().auto_dismiss.clone();
+    let notifs = hub.status()["notifs"].as_array().cloned().unwrap_or_default();
+    let learn = app.state::<Learn>();
+    let keys = lock(&learn.sweeper).sweep(&notifs, &rules, now_ms());
+    for k in keys {
+        if hub.request(json!({"t":"notif.dismiss","key":k})) {
+            lock(&learn.book).acted(&k, "auto");
+        }
+    }
+}
+
 fn e(x: impl std::fmt::Display) -> String {
     x.to_string()
 }
@@ -49,15 +78,24 @@ fn need(ok: bool) -> Res<()> {
 fn status(h: H) -> Value {
     let mut v = h.status();
     v["updated"] = json!(UPDATED.load(Ordering::SeqCst));
+    if let Some(list) = v["notifs"].as_array_mut() {
+        for n in list {
+            n["kind"] = json!(kinds::kind(n));
+        }
+    }
     v
 }
 #[tauri::command]
 fn settings_get(app: AppHandle, s: S) -> Value {
     json!({"config": *s.cfg.borrow(), "autostart": config::autostart::enabled(), "autostartSupported": config::autostart::supported(),
-           "version": app.package_info().version.to_string(), "os": std::env::consts::OS, "bluetoothSupported": cfg!(target_os = "linux")})
+           "version": app.package_info().version.to_string(), "os": std::env::consts::OS, "bluetoothSupported": cfg!(target_os = "linux"),
+           "kinds": kinds::KINDS.iter().map(|k| json!({"key": k.0, "label": k.1, "note": k.2})).collect::<Vec<_>>()})
 }
 #[tauri::command]
-fn settings_set(s: S, h: H, config: config::Config) -> Res<()> {
+fn settings_set(app: AppHandle, s: S, h: H, config: config::Config) -> Res<()> {
+    apply_config(&app, &s, &h, config)
+}
+fn apply_config(app: &AppHandle, s: &Settings, h: &Hub, config: config::Config) -> Res<()> {
     config.check()?;
     let old = s.cfg.borrow().clone();
     if config.wifi && (config.port != old.port || !old.wifi) {
@@ -69,7 +107,30 @@ fn settings_set(s: S, h: H, config: config::Config) -> Res<()> {
         h.request(json!({"t":"addrs","addrs":lan::addresses(config.port)}));
     }
     s.cfg.send_replace(config);
+    // A new rule applies to what is already on the phone.
+    tidy(app, h);
     Ok(())
+}
+
+// ---- notification patterns ----
+
+/// A suggestion to show after the user dismissed one by hand, if its pattern is now clear and no rule covers it.
+fn suggestion(cfg: &config::Config, book: &patterns::Book, group: &str) -> Value {
+    match book.row_for(group, &cfg.auto_dismiss) {
+        Some(r) if r["rule"].is_null() && !r["suggest"].is_null() => r,
+        _ => Value::Null,
+    }
+}
+#[tauri::command]
+fn notif_patterns(s: S, l: L) -> Value {
+    let cfg = s.cfg.borrow().clone();
+    json!({"learning": cfg.learn_patterns, "rows": lock(&l.book).rows(&cfg.auto_dismiss)})
+}
+#[tauri::command]
+fn notif_patterns_clear(s: S, l: L) {
+    let mut b = lock(&l.book);
+    b.clear();
+    b.save(&s.dir);
 }
 #[tauri::command]
 fn autostart_set(on: bool) -> Res<()> {
@@ -197,13 +258,19 @@ fn dismiss(h: H, cid: String) -> Res<()> {
     h.store().outbox_dismiss(&cid).map_err(e)
 }
 #[tauri::command]
-fn notif_reply(h: H, key: String, text: String) -> Res<()> {
+fn notif_reply(h: H, l: L, key: String, text: String) -> Res<()> {
     let cid = pairing::b64(&pairing::random32()[..16]);
-    need(h.request(json!({"t":"notif.reply","cid":cid,"key":key,"text":text})))
+    need(h.request(json!({"t":"notif.reply","cid":cid,"key":key,"text":text})))?;
+    lock(&l.book).acted(&key, "reply");
+    Ok(())
 }
+/// Returns a suggested auto-dismiss rule when dismissing these by hand has become a habit.
 #[tauri::command]
-fn notif_dismiss(h: H, key: String) -> Res<()> {
-    need(h.request(json!({"t":"notif.dismiss","key":key})))
+fn notif_dismiss(h: H, s: S, l: L, key: String) -> Res<Value> {
+    need(h.request(json!({"t":"notif.dismiss","key":key})))?;
+    let cfg = s.cfg.borrow().clone();
+    let mut b = lock(&l.book);
+    Ok(match b.acted(&key, "dismiss") { Some(g) if cfg.learn_patterns => suggestion(&cfg, &b, &g), _ => Value::Null })
 }
 #[tauri::command]
 fn notif_dismiss_all(h: H) -> Res<()> {
@@ -530,7 +597,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
-            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, open_on_phone, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_patterns, notif_patterns_clear,
+            open_on_phone,
+            delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune
@@ -551,6 +620,7 @@ fn main() {
             let (cfg, cfg_rx) = tokio::sync::watch::channel(config::Config::load(&config::Config::layers(&dir)));
             let hidden = std::env::args().any(|a| a == "--hidden") || cfg.borrow().start_hidden;
             app.manage(Settings { dir: dir.clone(), cfg, net_error: Default::default() });
+            app.manage(Learn { book: std::sync::Mutex::new(patterns::Book::load(&dir)), sweeper: Default::default() });
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Tether Link")
                 .inner_size(1000.0, 680.0)
@@ -591,6 +661,16 @@ fn main() {
             tauri::async_runtime::spawn(net::run(app.handle().clone(), hub.clone(), cfg_rx));
             tauri::async_runtime::spawn(watch_update(app.handle().clone()));
 
+            // Timed auto-dismiss rules, and saving what was learned.
+            let (h2, hub2, dir2) = (app.handle().clone(), hub.clone(), dir.clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    tidy(&h2, &hub2);
+                    lock(&h2.state::<Learn>().book).save(&dir2);
+                }
+            });
+
             let handle = app.handle().clone();
             let mut events = hub.events();
             badge(&handle, &hub);
@@ -610,6 +690,15 @@ fn main() {
                             }
                             if v["t"] == "threads" || v["t"] == "status" {
                                 badge(&handle, &hub);
+                            }
+                            if v["t"] == "notif.posted" {
+                                if handle.state::<Settings>().cfg.borrow().learn_patterns {
+                                    lock(&handle.state::<Learn>().book).posted(&v, local_hour(v["time"].as_i64().unwrap_or(0)));
+                                }
+                                tidy(&handle, &hub);
+                            }
+                            if v["t"] == "notif.removed" {
+                                lock(&handle.state::<Learn>().book).removed(v["key"].as_str().unwrap_or(""), now_ms());
                             }
                             notify::event(&handle, &hub, &v);
                             if v["t"] == "call" {

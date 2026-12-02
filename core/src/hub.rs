@@ -344,8 +344,11 @@ impl Hub {
                 self.emit(v);
             }
             "notif.removed" => {
-                lock(&self.live).notifs.remove(&s("key"));
-                self.emit(v);
+                // What was removed goes along, so the desktop can learn how notifications are handled.
+                let was = lock(&self.live).notifs.remove(&s("key"));
+                let mut e = v.clone();
+                e["was"] = was.unwrap_or(Value::Null);
+                self.emit(e);
             }
             "call" => {
                 lock(&self.live).call = v.clone();

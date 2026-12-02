@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest, findDuplicates, toVCard, toCSV, placeOf } from './lib.js'
+import { linkify, sendModes, speakerButton, dialable, findPeople, callKind, initials, formatPhone, clock, dayLabel, layout, numberKey, indexPeople, findContacts, matchPicture, contactProblem, osGuide, suggest, findDuplicates, toVCard, toCSV, placeOf, ruleFor, withRule, afterLabel } from './lib.js'
 
 test('links are found and trailing punctuation is not part of them', () => {
   assert.deepEqual(linkify('see https://a.b/c?d=1, ok'), [{ text: 'see ' }, { url: 'https://a.b/c?d=1' }, { text: ', ok' }])
@@ -116,4 +116,15 @@ test('CSV export quotes, and does not let a cell become a formula', () => {
 })
 test('places', () => {
   assert.deepEqual([{ type: 'com.google', label: 'Google' }, { type: 'vnd.sec.contact.phone', label: 'This phone only' }, { type: 'com.whatsapp', label: 'WhatsApp' }].map(placeOf), ['google', 'phone', 'other'])
+})
+
+test('auto-dismiss rules: most specific wins, one per app and kind', () => {
+  const rules = [{ kind: 'promotions', pkg: '', after: 0 }, { kind: '', pkg: 'com.shop', after: -1 }]
+  assert.equal(ruleFor(rules, 'com.any', 'promotions').after, 0)
+  assert.equal(ruleFor(rules, 'com.shop', 'promotions').after, -1)
+  assert.equal(ruleFor(rules, 'com.any', 'news'), null)
+  assert.deepEqual(withRule(rules, { kind: 'promotions', after: 60 }).map((r) => r.after), [-1, 60])
+  assert.deepEqual(withRule(rules, { pkg: 'com.shop', after: null }), [rules[0]])
+  assert.equal(afterLabel(15), 'After 15 min')
+  assert.equal(afterLabel(30), 'After 30 min')
 })

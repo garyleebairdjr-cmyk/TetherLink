@@ -10,7 +10,7 @@ export const app = $state({
 
 let sayTimer
 /** A short message; `undo` adds an Undo button for a few seconds. */
-export function say(t, undo = null, label = 'Undo') { app.toast = t; app.undo = undo; app.undoLabel = label; clearTimeout(sayTimer); sayTimer = setTimeout(() => { app.toast = ''; app.undo = null }, undo ? 9000 : 6000) }
+export function say(t, undo = null, label = 'Undo') { app.toast = t; app.undo = undo; app.undoLabel = label; clearTimeout(sayTimer); sayTimer = setTimeout(() => { app.toast = ''; app.undo = null }, undo ? (label === 'Undo' ? 9000 : 15000) : 6000) }
 export function undoNow() { const u = app.undo; app.toast = ''; app.undo = null; u?.() }
 const HERE = 'Deleted on this computer only. It is still on your phone.'
 export async function deleteMessages(items) {

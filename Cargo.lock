@@ -4292,6 +4292,7 @@ version = "0.5.7"
 dependencies = [
  "base64 0.22.1",
  "bluer",
+ "chrono",
  "futures-util",
  "gethostname",
  "if-addrs",

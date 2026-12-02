@@ -30,6 +30,24 @@ pub struct Config {
     pub call_mic_volume: u32,
     /// off, normal or strong. Speakers only; headphones skip it.
     pub echo_reduce: String,
+    /// Phone notifications this computer clears by itself.
+    pub auto_dismiss: Vec<DismissRule>,
+    /// Count how notifications are handled, to suggest auto-dismiss rules. Counts only, never content.
+    pub learn_patterns: bool,
+}
+
+/// Clears matching phone notifications. The most specific rule wins: app and kind, then app, then kind.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DismissRule {
+    /// One of [`crate::kinds::KINDS`]; empty means every kind from `pkg`.
+    pub kind: String,
+    /// Android package name; empty means every app.
+    pub pkg: String,
+    /// The app's name, for display.
+    pub app: String,
+    /// Minutes after the notification arrived. 0 is right away, -1 keeps it (an exception).
+    pub after: i32,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -37,7 +55,7 @@ impl Default for Config {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
-            echo_reduce: "normal".into(),
+            echo_reduce: "normal".into(), auto_dismiss: vec![], learn_patterns: true,
         }
     }
 }
@@ -65,6 +83,27 @@ impl Config {
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
+        }
+        if self.auto_dismiss.len() > 300 {
+            return Err("Too many auto-dismiss rules".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for r in &self.auto_dismiss {
+            if !r.kind.is_empty() && !crate::kinds::KINDS.iter().any(|k| k.0 == r.kind) {
+                return Err("Unknown kind of notification".into());
+            }
+            if r.pkg.len() > 200 || !r.pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') || r.app.chars().count() > 100 {
+                return Err("Unknown app".into());
+            }
+            if r.kind.is_empty() && r.pkg.is_empty() {
+                return Err("A rule needs a kind or an app".into());
+            }
+            if !(-1..=10080).contains(&r.after) {
+                return Err("Choose a time up to a week".into());
+            }
+            if !seen.insert((r.kind.as_str(), r.pkg.as_str())) {
+                return Err("That rule is already there".into());
+            }
         }
         Ok(())
     }
@@ -138,6 +177,13 @@ mod tests {
         assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls, c.mute_sounds, c.echo_reduce.as_str()), (50000, false, "dark", true, false, "normal"));
         assert!(Config::load(&[sys.clone(), w("quiet", r#"{"mute_sounds": true}"#)]).mute_sounds);
         assert_eq!(Config::load(&[sys.clone(), w("echo", r#"{"echo_reduce": "strong"}"#)]).echo_reduce, "strong");
+        let rules = Config::load(&[sys.clone(), w("rules", r#"{"auto_dismiss": [{"kind": "promotions", "after": 0}, {"pkg": "com.shop", "app": "Shop", "after": -1}]}"#)]);
+        assert_eq!(rules.auto_dismiss.len(), 2);
+        assert!(rules.learn_patterns);
+        for bad in [r#"{"auto_dismiss": [{"kind": "spam"}]}"#, r#"{"auto_dismiss": [{"after": 5}]}"#, r#"{"auto_dismiss": [{"kind": "news", "after": 99999}]}"#,
+                    r#"{"auto_dismiss": [{"pkg": "a b", "after": 0}]}"#, r#"{"auto_dismiss": [{"kind": "news"}, {"kind": "news", "after": 5}]}"#] {
+            assert!(Config::load(&[sys.clone(), w("bad", bad)]).auto_dismiss.is_empty(), "{bad}");
+        }
         for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, r#"{"echo_reduce": "max"}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
         }

@@ -28,9 +28,11 @@ pub fn event(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
             toast(app, head, hide(body.into(), "New message"), json!({"t":"open","thread":thread}), cfg.mute_sounds);
         }
         // Texts already matched to a chat are announced by "incoming".
-        "notif.posted" if cfg.notify_apps && v["thread"].is_null() && now_ms() - v["time"].as_i64().unwrap_or(0) < 60_000 => {
+        // Ones an auto-dismiss rule clears right away never alert.
+        "notif.posted" if cfg.notify_apps && v["thread"].is_null() && now_ms() - v["time"].as_i64().unwrap_or(0) < 60_000
+            && !crate::kinds::due(&cfg.auto_dismiss, v).is_some_and(|d| d <= now_ms()) => {
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            toast(app, if cfg.hide_content { s("app") } else { format!("{}: {}", s("app"), s("title")) }, hide(s("text"), "New notification"), json!({"t":"open","thread":-1}), cfg.mute_sounds);
+            toast(app, if cfg.hide_content { s("app") } else { format!("{}: {}", s("app"), s("title")) }, hide(s("text"), "New notification"), json!({"t":"open","thread":-1,"key":v["key"]}), cfg.mute_sounds);
         }
         // An old ringing notification must still be cleared when calls are turned off.
         "call" if cfg.notify_calls || v["state"] != "ringing" => call(app, hub, v, cfg.mute_sounds),
