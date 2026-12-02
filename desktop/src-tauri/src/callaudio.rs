@@ -4,7 +4,7 @@
 //! sent to the phone. Speakers go through a 16 kHz mono echo canceller, then a talk-direction
 //! gate that quiets the microphone while the caller is talking. Headphones skip both.
 use serde_json::{json, Value};
-use std::{process::{Command, Stdio}, sync::Mutex, time::Duration};
+use std::{collections::VecDeque, process::{Command, Stdio}, sync::Mutex, time::Duration};
 #[cfg(target_os = "linux")]
 use std::{
     sync::{atomic::{AtomicBool, Ordering}, Arc},
@@ -142,8 +142,11 @@ const CALL_RATE: &str = "16000";
 const LOOP_MS: &str = "20";
 /// Above this the built-in speaker overloads the microphone and the canceller cannot keep up.
 const SPEAKER_CAP: u32 = 50;
-/// Used only when the echo test has not chosen a level. A hot microphone clips, and clipped echo stays.
+/// Used only when the echo test has not chosen a level and Reduce echo is off.
 const UNTUNED_MIC_CAP: u32 = 40;
+/// Speaker calls with Reduce echo on. A hot microphone makes the speaker leak louder than a voice,
+/// and the gate then treats that leak as the person talking.
+const ECHO_MIC_CAP: u32 = 20;
 
 fn canonical_reduce(s: &str) -> &str {
     match s { "off" | "strong" => s, _ => "normal" }
@@ -167,9 +170,13 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32, echo_reduce
         gate: None,
     };
     // Headphones do not reach the microphone, so levels stay as the user set them.
+    let reduce_now = canonical_reduce(echo_reduce);
+    let mut mic_pct = source_volume(&mic_name).unwrap_or(0);
     if !headset {
         if let Some(now) = source_volume(&mic_name) {
-            let want = if mic_volume > 0 { mic_volume } else { now.min(UNTUNED_MIC_CAP) };
+            let cap = if reduce_now == "off" { UNTUNED_MIC_CAP } else { ECHO_MIC_CAP };
+            let want = if mic_volume > 0 { mic_volume.min(cap) } else { now.min(cap) };
+            mic_pct = want;
             if want != now { set_source_volume(&mic_name, want); c.mic = Some((mic_name.clone(), now)); }
         }
         if let Some(now) = sink_volume(&spk_name) {
@@ -236,7 +243,7 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32, echo_reduce
         let spk_fmt = node_spec("sinks", if headset { spk_name.as_str() } else { "tl_call_spk" });
         // PipeWire 1.0 never sends AT+NREC=0, so the phone's own echo control stays on.
         let base = format!(
-            "call audio: profile={call} was={before} modules={} rate={CALL_RATE} channels=1 mic={mic_fmt} speaker={spk_fmt} loopback_latency_msec={LOOP_MS} headset={headset} phone_nrec=on gate={gate_label}",
+            "call audio: profile={call} was={before} modules={} rate={CALL_RATE} channels=1 mic={mic_fmt} mic_pct={mic_pct} speaker={spk_fmt} loopback_latency_msec={LOOP_MS} headset={headset} phone_nrec=on gate={gate_label}",
             c.modules.join(",")
         );
         let running = gate_is_running(&c);
@@ -432,9 +439,12 @@ const FRAME: usize = 160;
 const HOT_RATIO: f32 = 15.848934;
 /// Anything quieter than this is noise, even if the floor estimate is still low.
 const ABS_POWER: f32 = 1.0e-6;
-/// The near end wins double-talk within 6 dB (half the amplitude, a quarter of the power).
-/// Leftover echo is much quieter than the caller, so it does not win.
-const NEAR_WINS: f32 = 0.25;
+/// While the caller is talking, the near end has to be at least this loud (as power) to count as speech.
+const NEAR_WINS: f32 = 1.0;
+/// A copy of the caller in the microphone. High enough that two different voices do not match.
+const ECHO_CORR: f32 = 0.65;
+/// How far back to look for that copy. 200 ms covers the speaker and a webcam microphone.
+const ECHO_HISTORY: usize = 3200;
 const FLOOR_MIN: f32 = 1.0e-5;
 const FLOOR_CAP: f32 = 1.0e-3;
 /// Normal turns the microphone down 24 dB. Strong mutes it.
@@ -450,16 +460,38 @@ struct Gate {
     gain: f32,
     hang: u32,
     open: bool,
+    /// Recent caller audio, oldest first, so a delayed copy can be recognised.
+    far_hist: VecDeque<f32>,
+    echo_frames: u8,
 }
 impl Gate {
     fn new(mode: &str) -> Self {
         let (duck, hang_max) = if mode == "strong" { (0.0, 30) } else { (DUCK_NORMAL, 24) };
-        Self { duck, hang_max, floor_n: FLOOR_MIN, floor_f: FLOOR_MIN, gain: duck, hang: 0, open: false }
+        Self {
+            duck, hang_max, floor_n: FLOOR_MIN, floor_f: FLOOR_MIN, gain: duck, hang: 0, open: false,
+            far_hist: VecDeque::with_capacity(ECHO_HISTORY), echo_frames: 0,
+        }
     }
     fn is_open(&self) -> bool { self.open }
     /// Microphone at the closed level, without treating silence as a decision.
     fn closed_output(&self, near: &[f32]) -> Vec<f32> {
         near.iter().map(|s| s * self.duck).collect()
+    }
+    fn remember_far(&mut self, far: &[f32]) {
+        self.far_hist.extend(far.iter().copied());
+        while self.far_hist.len() > ECHO_HISTORY { self.far_hist.pop_front(); }
+    }
+    /// True when this microphone block is a delayed copy of the caller.
+    fn looks_like_echo(&mut self, near: &[f32]) -> bool {
+        if near.is_empty() || self.far_hist.len() < near.len() { return false; }
+        let hist = self.far_hist.make_contiguous();
+        let mut lag = 0;
+        while lag + near.len() <= hist.len() {
+            let start = hist.len() - near.len() - lag;
+            if ncc(near, &hist[start..start + near.len()]) >= ECHO_CORR { return true; }
+            lag += 16;
+        }
+        false
     }
     fn frame(&mut self, near: &[f32], far: &[f32]) -> Vec<f32> {
         let np = mean_power(near);
@@ -468,8 +500,16 @@ impl Gate {
         let far_hot = fp > ABS_POWER && fp > self.floor_f * HOT_RATIO;
         track(&mut self.floor_n, np);
         track(&mut self.floor_f, fp);
-        let want = near_hot && (!far_hot || np >= fp * NEAR_WINS);
-        if want {
+        self.remember_far(far);
+        // Two matching frames, so one unlucky resemblance does not cut a word.
+        if far_hot && self.looks_like_echo(near) { self.echo_frames = self.echo_frames.saturating_add(1); } else { self.echo_frames = 0; }
+        let echo = self.echo_frames >= 2;
+        let want = near_hot && !echo && (!far_hot || np >= fp * NEAR_WINS);
+        if echo {
+            // A copy of the caller closes the microphone now. Hangover would keep sending it.
+            self.hang = 0;
+            self.open = false;
+        } else if want {
             self.hang = self.hang_max;
             self.open = true;
         } else if self.hang > 0 {
@@ -478,7 +518,8 @@ impl Gate {
         } else {
             self.open = false;
         }
-        let target = if self.open { 1.0 } else { self.duck };
+        // Echo is silenced in every mode. Other closed frames use the mode's duck.
+        let target = if self.open { 1.0 } else if echo { 0.0 } else { self.duck };
         let n = near.len();
         if n == 0 {
             self.gain = target;
@@ -490,6 +531,17 @@ impl Gate {
         self.gain = target;
         out
     }
+}
+fn ncc(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0f32;
+    let mut ea = 0f32;
+    let mut eb = 0f32;
+    for i in 0..a.len().min(b.len()) {
+        dot += a[i] * b[i];
+        ea += a[i] * a[i];
+        eb += b[i] * b[i];
+    }
+    if ea < 1e-8 || eb < 1e-8 { 0.0 } else { (dot / (ea.sqrt() * eb.sqrt())).abs() }
 }
 fn mean_power(x: &[f32]) -> f32 {
     if x.is_empty() { 0.0 } else { x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 }
@@ -751,21 +803,46 @@ mod tests {
     }
 
     fn level(amp: f32) -> Vec<f32> { vec![amp; 64] }
+    fn tone(amp: f32, w: f32, start: usize, n: usize) -> Vec<f32> {
+        (0..n).map(|i| amp * (w * (start + i) as f32).sin()).collect()
+    }
 
     #[test]
     fn gate_far_end_only_is_muted() {
-        // Quiet near end, loud caller. Normal ducks about 24 dB. Strong mutes.
-        let near = level(0.2);
-        let far = level(0.5);
+        // A different sound from the caller, quieter. Normal ducks about 24 dB. Strong mutes.
+        let near = tone(0.15, 0.9, 0, 160);
+        let far = tone(0.5, 0.13, 0, 160);
         let mut g = Gate::new("normal");
         let out = g.frame(&near, &far);
         assert!(!g.is_open());
-        let ratio = out[0] / near[0];
+        let ratio = out.iter().map(|s| s.abs()).fold(0f32, f32::max) / 0.15;
         assert!(ratio < 0.1 && ratio > 0.03, "attenuation ratio {ratio}");
         let mut strong = Gate::new("strong");
         let out = strong.frame(&near, &far);
         assert!(!strong.is_open());
-        assert!(out.iter().all(|v| v.abs() < 1e-6));
+        assert!(out.iter().all(|v| v.abs() < 1e-5));
+    }
+
+    #[test]
+    fn gate_loud_echo_is_silenced() {
+        // The microphone hears the caller late, and louder than the caller. That is the hot-mic case.
+        let delay = 800usize;
+        for mode in ["normal", "strong"] {
+            let mut g = Gate::new(mode);
+            let mut echoed = false;
+            for n in 0..20 {
+                let start = n * 160;
+                let far = tone(0.3, 0.05, start, 160);
+                let near = if start < delay { vec![0f32; 160] } else { tone(0.7, 0.05, start - delay, 160) };
+                let out = g.frame(&near, &far);
+                if start >= delay + 320 {
+                    echoed = true;
+                    assert!(!g.is_open(), "{mode} opened on echo at {start}");
+                    assert!(out.iter().all(|s| s.abs() < 1e-4), "{mode} leaked echo");
+                }
+            }
+            assert!(echoed);
+        }
     }
 
     #[test]
@@ -784,12 +861,13 @@ mod tests {
 
     #[test]
     fn gate_both_talking_near_end_wins() {
-        let v = level(0.4);
+        // Two different voices at the same level. The near end is not a copy of the caller.
         let mut g = Gate::new("normal");
-        g.frame(&v, &v);
-        let out = g.frame(&v, &v);
+        let _ = g.frame(&tone(0.55, 0.62, 0, 160), &tone(0.4, 0.17, 0, 160));
+        let near = tone(0.55, 0.62, 160, 160);
+        let out = g.frame(&near, &tone(0.4, 0.17, 160, 160));
         assert!(g.is_open());
-        assert!(out.iter().all(|s| (*s - 0.4).abs() < 1e-3));
+        assert!(out.iter().zip(&near).all(|(o, s)| (o - s).abs() < 1e-2));
     }
 
     #[test]

@@ -28,8 +28,9 @@
   phone's Bluetooth settings. Bluetooth call audio is narrowband (8 kHz) or wideband (16 kHz), one
   channel. This computer runs the echo canceller at 16 kHz mono. During a speakerphone call it
   also caps the speaker, because a loud speaker overloads the microphone and clipped echo cannot
-  be removed. On speakers, Reduce echo (Settings → Calls, default Normal) turns the microphone down
-  while the other person is talking, and brings it back as soon as you speak. Headphones skip the
+  be removed. On speakers, Reduce echo (Settings → Calls, default Normal) mutes the microphone
+  when what it hears is a copy of the other person, even if that copy is loud, and it lowers the
+  microphone for the call. Headphones skip the
   canceller and that gate. The phone's own echo control stays on: PipeWire 1.0
   does not send the Bluetooth command that would turn it off. Speaker on/off needs the special
   access "Manage ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline

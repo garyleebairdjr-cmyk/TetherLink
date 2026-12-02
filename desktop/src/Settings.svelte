@@ -70,7 +70,7 @@
           <div class="echo"><div><b>Echo test</b><small>If callers hear themselves. Plays a hiss for 5 to 25 seconds; keep the room quiet. Finds a microphone level that the speaker does not overload, which echo cancelling needs, and uses it during calls only.</small></div>
             <button disabled={tuning} onclick={tune}>{tuning ? 'Testing…' : 'Run echo test'}</button></div>
           {#if tuned}<p class={tuned.leftover < 3 && tuned.clipped < 0.001 ? 'ok' : 'warn'}>{tuned.text}</p>{:else if c.call_mic_volume}<p class="dim">Calls use microphone level {c.call_mic_volume}%, set by the echo test.</p>{/if}
-          <p class="dim">Headphones skip echo cancelling and Reduce echo. On speakers, the speaker is capped for the call and put back afterwards.</p>
+          <p class="dim">Headphones skip echo cancelling and Reduce echo. On speakers, the microphone is lowered and the speaker is capped for the call, then both are put back.</p>
           {#if audio.chain}<p class="dim">{audio.chain}</p>{/if}
         {:else}<p class="dim">Checking…</p>{/if}</div>
     {:else if tab === 'notifications'}

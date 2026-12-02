@@ -10,8 +10,8 @@ android {
         applicationId = "link.tether.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.5.6"
+        versionCode = 16
+        versionName = "0.5.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
