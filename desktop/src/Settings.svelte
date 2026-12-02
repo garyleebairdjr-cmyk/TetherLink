@@ -61,12 +61,13 @@
         {#if audio?.unsupported}<p class="dim">Not available on this system yet.</p>{:else if audio}
           <label class="field">Microphone<select value={c.call_mic} onchange={(e) => saveConfig({ call_mic: e.target.value })}><option value="">System default</option>{#each audio.mics as d}<option value={d.name}>{d.label}</option>{/each}</select></label>
           <label class="field">Speaker<span class="acts"><select value={c.call_speaker} onchange={(e) => saveConfig({ call_speaker: e.target.value })}><option value="">System default</option>{#each audio.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select><button onclick={() => call('audio_test')}>Test</button></span></label>
-          <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. Echo cancellation is always on, so the caller does not hear themselves." on={c.noise_suppression} change={set('noise_suppression')} />
+          <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. With speakers, echo cancellation stays on so the caller does not hear themselves. Headphones skip it." on={c.noise_suppression} change={set('noise_suppression')} />
           <p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>
           <div class="echo"><div><b>Echo test</b><small>If callers hear themselves. Plays a hiss for 5 to 25 seconds; keep the room quiet. Finds a microphone level that the speaker does not overload, which echo cancelling needs, and uses it during calls only.</small></div>
             <button disabled={tuning} onclick={tune}>{tuning ? 'Testing…' : 'Run echo test'}</button></div>
           {#if tuned}<p class={tuned.leftover < 3 && tuned.clipped < 0.001 ? 'ok' : 'warn'}>{tuned.text}</p>{:else if c.call_mic_volume}<p class="dim">Calls use microphone level {c.call_mic_volume}%, set by the echo test.</p>{/if}
-          <p class="dim">Headphones avoid echo entirely. Changes apply from the next call.</p>
+          <p class="dim">Headphones skip echo cancelling. On speakers, the speaker is capped for the call and put back afterwards. Changes apply from the next call.</p>
+          {#if audio.chain}<p class="dim">{audio.chain}</p>{/if}
         {:else}<p class="dim">Checking…</p>{/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>

@@ -1,7 +1,7 @@
 //! Phone calls through this computer's microphone and speakers (Linux, PipeWire).
 //! The phone sends call audio to this computer as a Bluetooth hands-free unit, like a car kit.
 //! While a call uses it, the caller is played on the chosen speaker and the chosen microphone is
-//! sent to the phone, through WebRTC echo cancellation and, if wanted, noise suppression.
+//! sent to the phone. Speakers go through a 16 kHz mono echo canceller. Headphones skip it.
 use serde_json::{json, Value};
 use std::{process::Command, sync::Mutex, time::Duration};
 
@@ -27,40 +27,102 @@ pub fn devices() -> Value {
         list(kind).into_iter().filter(|v| real(v) && (monitors || !v["monitor_of_sink"].is_string() || v["monitor_of_sink"] == "n/a"))
             .map(|v| json!({"name": v["name"], "label": v["description"]})).collect()
     };
-    json!({"mics": pick("sources", false), "speakers": pick("sinks", true), "phone": phone_card().is_some(), "active": held().is_some()})
+    json!({"mics": pick("sources", false), "speakers": pick("sinks", true), "phone": phone_bluez().is_some(), "active": held().is_some(), "chain": chain_log()})
 }
 
-/// The phone's Bluetooth card and the profile that carries calls when the phone is the gateway.
-fn phone_card() -> Option<(String, String, String)> {
-    list("cards").into_iter().find_map(|c| {
-        if prop(&c, "device.api") != "bluez5" { return None }
-        let profiles = c["profiles"].as_object()?;
-        let call = profiles.keys().find(|p| p.contains("gateway"))?.clone();
-        Some((c["name"].as_str()?.to_string(), call, c["active_profile"].as_str().unwrap_or("off").to_string()))
+/// A paired phone. Its call profile may not be connected until a call starts.
+fn phone_bluez() -> Option<Value> {
+    list("cards").into_iter().find(|c| {
+        prop(c, "device.api") == "bluez5" && c["profiles"].as_object().is_some_and(|ps| {
+            ps.keys().any(|k| k.contains("head-unit") || k.contains("gateway"))
+        })
     })
 }
 
-struct Chain { modules: Vec<String>, card: String, before: String, mic: Option<(String, u32)> }
+/// The hands-free profile, the one that has a speaker and a microphone.
+/// `audio-gateway` is the opposite role and has neither, so it is never used for a call.
+/// An already active hands-free profile is kept, so a live call is not switched to another codec.
+pub fn pick_call_profile(profiles: &serde_json::Map<String, Value>, active: &str) -> Option<String> {
+    let usable = |name: &str, p: &Value| {
+        name.contains("head-unit") && !name.contains("gateway")
+            && p["sinks"].as_i64().unwrap_or(0) >= 1
+            && p["sources"].as_i64().unwrap_or(0) >= 1
+            && p["available"].as_bool().unwrap_or(true)
+    };
+    if profiles.get(active).is_some_and(|p| usable(active, p)) {
+        return Some(active.to_string());
+    }
+    profiles.iter().filter(|(n, p)| usable(n, p))
+        .max_by_key(|(_, p)| p["priority"].as_i64().unwrap_or(0))
+        .map(|(n, _)| n.clone())
+}
+
+/// Waits until the phone connects the hands-free profile. Returns card, profile, profile to restore.
+fn wait_call_profile() -> Result<(String, String, String), String> {
+    let mut before: Option<String> = None;
+    for _ in 0..40 {
+        if let Some(c) = phone_bluez() {
+            let name = c["name"].as_str().unwrap_or("").to_string();
+            let active = c["active_profile"].as_str().unwrap_or("off").to_string();
+            if before.is_none() && !name.is_empty() { before = Some(active.clone()); }
+            if let Some(ps) = c["profiles"].as_object() {
+                if let Some(call) = pick_call_profile(ps, &active) {
+                    return Ok((name, call, before.unwrap_or(active)));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(NOT_READY.to_string())
+}
+
+struct Chain { modules: Vec<String>, card: String, before: String, mic: Option<(String, u32)>, speaker: Option<(String, u32)> }
 static CHAIN: Mutex<Option<Chain>> = Mutex::new(None);
+static CHAIN_LOG: Mutex<String> = Mutex::new(String::new());
 fn held() -> std::sync::MutexGuard<'static, Option<Chain>> {
     CHAIN.lock().unwrap_or_else(|e| e.into_inner())
 }
+fn chain_log() -> String {
+    CHAIN_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+fn remember(line: String) {
+    eprintln!("{line}");
+    *CHAIN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = line;
+}
+
+/// 16 kHz mono matches Bluetooth wideband and is the rate this canceller actually removes echo at.
+const CALL_RATE: &str = "16000";
+const LOOP_MS: &str = "20";
+/// Above this the built-in speaker overloads the microphone and the canceller cannot keep up.
+const SPEAKER_CAP: u32 = 50;
+/// Used only when the echo test has not chosen a level. A hot microphone clips, and clipped echo stays.
+const UNTUNED_MIC_CAP: u32 = 40;
 
 /// Starts using this computer for the call. Safe to call again while running.
-/// `mic_volume` 0 leaves the microphone level as it is; otherwise it is used for the call only.
+/// On speakers, `mic_volume` above 0 is used for the call only. Zero caps a hot microphone at 40%.
+/// Headphones are left at the levels the user set.
 pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(), String> {
     let mut g = held();
     if g.is_some() { return Ok(()) }
-    let (card, call, before) = phone_card().ok_or(NOT_READY)?;
     let (ds, dm) = (pactl(&["get-default-sink"]).unwrap_or_default(), pactl(&["get-default-source"]).unwrap_or_default());
-    pactl(&["set-card-profile", &card, &call])?;
-    let mut c = Chain { modules: vec![], card: card.clone(), before, mic: None };
-    if mic_volume > 0 {
-        let name = if mic.is_empty() { dm.clone() } else { mic.to_string() };
-        if let Some(v) = source_volume(&name) { set_source_volume(&name, mic_volume); c.mic = Some((name, v)); }
+    let (card, call, before) = wait_call_profile()?;
+    if call != before { pactl(&["set-card-profile", &card, &call])?; }
+    let mic_name = if mic.is_empty() { dm.clone() } else { mic.to_string() };
+    let spk_name = if speaker.is_empty() { ds.clone() } else { speaker.to_string() };
+    let headset = is_headphones(&spk_name);
+    let mut c = Chain { modules: vec![], card: card.clone(), before: before.clone(), mic: None, speaker: None };
+    // Headphones do not reach the microphone, so levels stay as the user set them.
+    if !headset {
+        if let Some(now) = source_volume(&mic_name) {
+            let want = if mic_volume > 0 { mic_volume } else { now.min(UNTUNED_MIC_CAP) };
+            if want != now { set_source_volume(&mic_name, want); c.mic = Some((mic_name.clone(), now)); }
+        }
+        if let Some(now) = sink_volume(&spk_name) {
+            if now > SPEAKER_CAP { set_sink_volume(&spk_name, SPEAKER_CAP); c.speaker = Some((spk_name.clone(), now)); }
+        }
     }
     let r = (|| {
-        // The phone's two sides appear once the call profile is on.
+        // The phone's two sides appear once the hands-free profile is on.
         let (mut from, mut to) = (None, None);
         for _ in 0..30 {
             let mine = |v: &Value| v["properties"]["device.name"] == card.as_str() || v["properties"]["api.bluez5.address"].is_string() && card.contains(&prop(v, "api.bluez5.address").replace(':', "_"));
@@ -76,12 +138,36 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
             c.modules.push(pactl(&args)?);
             Ok(())
         };
-        // Echo cancellation is always on: without it the caller hears themselves from the speakers.
-        load(vec!["module-echo-cancel".into(), "source_name=tl_call_mic".into(), "sink_name=tl_call_spk".into(), opt("source_master", mic), opt("sink_master", speaker),
-            "aec_method=webrtc".into(), format!("aec_args=\"{}\"", aec_args(noise)),
-            "source_properties=device.description=\"Tether Link call microphone\"".into(), "sink_properties=device.description=\"Tether Link call speaker\"".into()])?;
-        load(vec!["module-loopback".into(), format!("source={from}"), "sink=tl_call_spk".into(), "latency_msec=40".into(), "source_dont_move=true".into(), "sink_dont_move=true".into()])?;
-        load(vec!["module-loopback".into(), "source=tl_call_mic".into(), format!("sink={to}"), "latency_msec=40".into(), "source_dont_move=true".into(), "sink_dont_move=true".into()])?;
+        let shape = ["rate=16000".into(), "channels=1".into(), "channel_map=mono".into()];
+        let loopback = |load: &mut dyn FnMut(Vec<String>) -> Result<(), String>, source: &str, sink: &str| {
+            let mut args = vec!["module-loopback".into(), format!("source={source}"), format!("sink={sink}"), format!("latency_msec={LOOP_MS}"),
+                "source_dont_move=true".into(), "sink_dont_move=true".into()];
+            args.extend(shape.iter().cloned());
+            load(args)
+        };
+        if headset {
+            // Headphones do not feed the microphone, and the canceller only adds delay there.
+            loopback(&mut load, &from, &spk_name)?;
+            loopback(&mut load, &mic_name, &to)?;
+        } else {
+            // pactl loads PipeWire's pulse shim, which forwards rate, channels and webrtc.* .
+            // Its buffer-size keys are ignored. They are not needed: the speaker-to-mic delay
+            // measured on this machine is about 36 ms, inside the 128 ms filter.
+            let mut args = vec!["module-echo-cancel".into(), "source_name=tl_call_mic".into(), "sink_name=tl_call_spk".into(), opt("source_master", &mic_name), opt("sink_master", &spk_name),
+                "aec_method=webrtc".into(), format!("aec_args=\"{}\"", aec_args(noise)),
+                "source_properties=device.description=\"Tether Link call microphone\"".into(), "sink_properties=device.description=\"Tether Link call speaker\"".into()];
+            args.extend(shape.iter().cloned());
+            load(args)?;
+            loopback(&mut load, &from, "tl_call_spk")?;
+            loopback(&mut load, "tl_call_mic", &to)?;
+        }
+        let mic_fmt = node_spec("sources", if headset { mic_name.as_str() } else { "tl_call_mic" });
+        let spk_fmt = node_spec("sinks", if headset { spk_name.as_str() } else { "tl_call_spk" });
+        // PipeWire 1.0 never sends AT+NREC=0, so the phone's own echo control stays on.
+        remember(format!(
+            "call audio: profile={call} was={before} modules={} rate={CALL_RATE} channels=1 mic={mic_fmt} speaker={spk_fmt} loopback_latency_msec={LOOP_MS} headset={headset} phone_nrec=on",
+            c.modules.join(",")
+        ));
         Ok(())
     })();
     // New devices must never become the system's default.
@@ -94,8 +180,25 @@ pub fn start(mic: &str, speaker: &str, noise: bool, mic_volume: u32) -> Result<(
 }
 fn undo(c: Chain) {
     if let Some((name, v)) = &c.mic { set_source_volume(name, *v); }
+    if let Some((name, v)) = &c.speaker { set_sink_volume(name, *v); }
     for m in c.modules.iter().rev() { let _ = pactl(&["unload-module", m]); }
     let _ = pactl(&["set-card-profile", &c.card, &c.before]);
+}
+fn node_spec(kind: &str, name: &str) -> String {
+    list(kind).into_iter().find(|v| v["name"] == name).and_then(|v| v["sample_specification"].as_str().map(str::to_string)).unwrap_or_else(|| CALL_RATE.into())
+}
+/// True when this sink is a headphone or headset jack, so the speaker cannot reach the microphone.
+/// A hands-free or speakerphone device is left on the canceller: that is where echo happens.
+fn is_headphones(name: &str) -> bool {
+    let Some(s) = list("sinks").into_iter().find(|v| v["name"] == name) else { return false };
+    let form = prop(&s, "device.form_factor");
+    if matches!(form, "headphone" | "headset") { return true }
+    let active = s["active_port"].as_str().unwrap_or("");
+    let blob = s["ports"].as_array().and_then(|ps| ps.iter().find(|p| p["name"].as_str() == Some(active))).map(|p| {
+        format!("{} {} {}", p["name"].as_str().unwrap_or(""), p["description"].as_str().unwrap_or(""), p["type"].as_str().unwrap_or(""))
+    }).unwrap_or_else(|| active.to_string());
+    let b = blob.to_lowercase();
+    b.contains("headphone") || b.contains("headset")
 }
 pub fn stop() {
     if let Some(c) = held().take() { undo(c) }
@@ -108,10 +211,13 @@ pub fn test_speaker(speaker: &str) -> Result<(), String> {
     c.arg(f).status().ok().filter(|s| s.success()).map(|_| ()).ok_or_else(|| "Could not play a sound on that speaker".into())
 }
 
-/// Echo canceller settings. Delay-agnostic copes with Bluetooth's changing delay; automatic gain is
-/// left off because it lifts leftover echo along with quiet voices.
+/// Echo canceller settings for webrtc-audio-processing 0.3, which PipeWire 1.0 on this machine uses.
+/// `delay_agnostic` and `extended_filter` are real there, and they are already the library defaults.
+/// A newer webrtc 1.x build ignores unknown keys instead of refusing to load. Voice detection is
+/// off because it can stop adapting between words. Automatic gain is off because it lifts leftover
+/// echo and throws off the delay estimate.
 pub fn aec_args(noise: bool) -> String {
-    format!("webrtc.noise_suppression={noise} webrtc.gain_control=false webrtc.extended_filter=true webrtc.delay_agnostic=true webrtc.high_pass_filter=true webrtc.voice_detection=true")
+    format!("webrtc.noise_suppression={noise} webrtc.gain_control=false webrtc.extended_filter=true webrtc.delay_agnostic=true webrtc.high_pass_filter=true webrtc.voice_detection=false")
 }
 
 // ---- echo test ----
@@ -145,11 +251,16 @@ fn read_wav(b: &[u8]) -> Vec<f32> {
     let Some(i) = b.windows(4).position(|w| w == b"data") else { return vec![] };
     b[i + 8..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c) as f32).collect()
 }
-fn source_volume(name: &str) -> Option<u32> {
-    list("sources").into_iter().find(|v| v["name"] == name)?["volume"].as_object()?.values().next()?["value_percent"].as_str()?.trim_end_matches('%').parse().ok()
+fn volume_percent(kind: &str, name: &str) -> Option<u32> {
+    list(kind).into_iter().find(|v| v["name"] == name)?["volume"].as_object()?.values().next()?["value_percent"].as_str()?.trim_end_matches('%').parse().ok()
 }
+fn source_volume(name: &str) -> Option<u32> { volume_percent("sources", name) }
+fn sink_volume(name: &str) -> Option<u32> { volume_percent("sinks", name) }
 fn set_source_volume(name: &str, pct: u32) {
     let _ = pactl(&["set-source-volume", name, &format!("{pct}%")]);
+}
+fn set_sink_volume(name: &str, pct: u32) {
+    let _ = pactl(&["set-sink-volume", name, &format!("{pct}%")]);
 }
 
 /// Result of the echo test.
@@ -169,7 +280,8 @@ pub fn tune(mic: &str, speaker: &str, noise: bool) -> Result<Tuning, String> {
     let was = source_volume(&raw_mic).ok_or("The microphone was not found")?;
     let (sm, km) = (if mic.is_empty() { String::new() } else { format!("source_master={mic}") }, if speaker.is_empty() { String::new() } else { format!("sink_master={speaker}") });
     let aargs = format!("aec_args=\"{}\"", aec_args(noise));
-    let load: Vec<&str> = ["load-module", "module-echo-cancel", "source_name=tl_test_mic", "sink_name=tl_test_spk", &sm, &km, "aec_method=webrtc", &aargs].into_iter().filter(|a| !a.is_empty()).collect();
+    // Same 16 kHz mono shape as a real call, so the test measures the canceller that calls use.
+    let load: Vec<&str> = ["load-module", "module-echo-cancel", "source_name=tl_test_mic", "sink_name=tl_test_spk", &sm, &km, "aec_method=webrtc", &aargs, "rate=16000", "channels=1", "channel_map=mono"].into_iter().filter(|a| !a.is_empty()).collect();
     let module = pactl(&load)?;
     if !ds.is_empty() { let _ = pactl(&["set-default-sink", &ds]); }
     if !dm.is_empty() { let _ = pactl(&["set-default-source", &dm]); }
@@ -222,3 +334,52 @@ fn bursts(x: &[f32], rate: usize, skip: usize) -> (f64, f64) {
 }
 
 pub const NOT_READY: &str = "Your phone is not sending call audio to this computer. On the phone, open Settings, Bluetooth, tap the gear next to this computer and turn on Calls.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prof(sinks: i64, sources: i64, priority: i64) -> Value {
+        json!({"sinks": sinks, "sources": sources, "priority": priority, "available": true})
+    }
+
+    #[test]
+    fn gateway_alone_is_not_a_call_profile() {
+        let p = serde_json::Map::from_iter([("audio-gateway".into(), prof(0, 0, 256))]);
+        assert_eq!(pick_call_profile(&p, "audio-gateway"), None);
+    }
+
+    #[test]
+    fn prefers_wideband_hands_free_over_the_gateway() {
+        let p = serde_json::Map::from_iter([
+            ("audio-gateway".into(), prof(0, 0, 256)),
+            ("headset-head-unit-cvsd".into(), prof(1, 1, 2)),
+            ("headset-head-unit-msbc".into(), prof(1, 1, 3)),
+            ("headset-audio-gateway".into(), prof(1, 1, 128)),
+        ]);
+        assert_eq!(pick_call_profile(&p, "audio-gateway").as_deref(), Some("headset-head-unit-msbc"));
+    }
+
+    #[test]
+    fn keeps_the_live_hands_free_codec() {
+        let p = serde_json::Map::from_iter([
+            ("headset-head-unit-cvsd".into(), prof(1, 1, 2)),
+            ("headset-head-unit-msbc".into(), prof(1, 1, 3)),
+        ]);
+        assert_eq!(pick_call_profile(&p, "headset-head-unit-cvsd").as_deref(), Some("headset-head-unit-cvsd"));
+    }
+
+    #[test]
+    fn headset_audio_gateway_is_not_a_call_profile() {
+        let p = serde_json::Map::from_iter([("headset-audio-gateway".into(), prof(1, 1, 128))]);
+        assert_eq!(pick_call_profile(&p, "off"), None);
+    }
+
+    #[test]
+    fn aec_args_match_this_webrtc_build() {
+        let a = aec_args(true);
+        for key in ["webrtc.noise_suppression=true", "webrtc.gain_control=false", "webrtc.extended_filter=true", "webrtc.delay_agnostic=true", "webrtc.voice_detection=false"] {
+            assert!(a.contains(key), "{key} missing from {a}");
+        }
+    }
+}

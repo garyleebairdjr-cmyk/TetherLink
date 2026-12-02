@@ -25,11 +25,13 @@
   to ordinary apps, so it was removed.
 - **Calls.** Audio stays on the phone unless you choose this computer (Linux only): the phone then
   sends the call over Bluetooth hands-free, which needs Calls turned on for this computer in the
-  phone's Bluetooth settings. Bluetooth call audio is narrowband or wideband (16 kHz) at best.
-  Echo cancelling fails if the speaker overloads the microphone; the echo test finds a level that
-  works. Headphones avoid echo altogether. Echo is
-  cancelled only if the speaker does not overload the microphone; the echo test finds a level. Speaker on/off needs the special access "Manage
-  ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline use deprecated Android APIs.
+  phone's Bluetooth settings. Bluetooth call audio is narrowband (8 kHz) or wideband (16 kHz), one
+  channel. This computer runs the echo canceller at 16 kHz mono. During a speakerphone call it
+  also caps the speaker, because a loud speaker overloads the microphone and clipped echo cannot
+  be removed. Headphones skip the canceller. The phone's own echo control stays on: PipeWire 1.0
+  does not send the Bluetooth command that would turn it off. Speaker on/off needs the special
+  access "Manage ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline
+  use deprecated Android APIs.
 - **Placing calls.** Emergency numbers and `*`/`#` codes are refused. With two SIMs the phone may ask which to use.
 - **Contacts** are stored on the phone, so edits to Google contacts sync to Google. Parts that come
   from read-only apps are never edited. Not shown: addresses, notes, birthdays, groups. Contact
