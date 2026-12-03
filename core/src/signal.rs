@@ -32,8 +32,8 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 pub const DEFAULT_SIGNAL_PORT: u16 = 47300;
 /// The largest message a client may send through the server.
 pub const MAX_MESSAGE: usize = 64 * 1024;
-/// Only call setup goes through the server.
-const RELAYED: [&str; 3] = ["vc.hello", "vc.hello2", "vc.env"];
+/// Only call setup goes through the server (with knocks to join a group call).
+const RELAYED: [&str; 5] = ["vc.hello", "vc.hello2", "vc.env", "vc.knock", "vc.knock2"];
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

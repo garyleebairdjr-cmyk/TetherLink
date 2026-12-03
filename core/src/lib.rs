@@ -1,4 +1,5 @@
 //! Shared core of Tether Link's desktop side. See docs/PROTOCOL.md.
+pub mod conf;
 pub mod frame;
 pub mod hub;
 pub mod identity;

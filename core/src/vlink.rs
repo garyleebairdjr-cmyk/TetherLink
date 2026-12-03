@@ -5,6 +5,7 @@
 //! phone link never accepts a contact. Media is not handled here: an engine (str0m on Linux, the
 //! webview elsewhere, libwebrtc on Android) makes and takes SDP through [`Peers`]'s events and calls.
 use crate::{
+    conf::{self, Applied, Conf, ConfId, Invite, KnockOutcome, Mode},
     frame,
     hub::{now_ms, Hub},
     identity::{fingerprint, Fingerprint},
@@ -143,6 +144,9 @@ struct Call {
     since: i64,
     answered: i64,
     gen: u64,
+    /// The group call this leg belongs to (or, while it rings, the one it invites to).
+    conf: Option<ConfId>,
+    conf_mode: Mode,
 }
 struct Link {
     gen: u64,
@@ -153,6 +157,17 @@ struct Link {
 /// The connection to the signaling server, while it is up.
 struct SignalConn {
     tx: mpsc::Sender<Value>,
+}
+/// This device joining someone's group call with a link, until it is let in.
+struct Joining {
+    invite: Invite,
+    /// The knock's id and key.
+    room: [u8; 16],
+    key: [u8; 32],
+    /// The host's certificate, once the host let us in.
+    host_cert: Option<Vec<u8>>,
+    /// The signaling server to go back to after the call, if the link's one replaced it.
+    restore_signal: Option<Option<SignalUrl>>,
 }
 
 pub struct Peers {
@@ -182,6 +197,13 @@ pub struct Peers {
     pub signal_only: AtomicBool,
     /// Dial contacts only at local-network addresses (Settings: local network only).
     pub lan_only: AtomicBool,
+    /// The group call this device is in (one at a time).
+    conf: Mutex<Option<Conf>>,
+    joining: Mutex<Option<Joining>>,
+    signal_url: Mutex<Option<SignalUrl>>,
+    /// The signaling server to go back to when a group call joined with a link ends.
+    signal_restore: Mutex<Option<Option<SignalUrl>>>,
+    this: std::sync::Weak<Peers>,
 }
 
 /// Why a call ended, in words for the user.
@@ -195,13 +217,15 @@ pub fn reason_words(r: &str) -> &'static str {
         "lost" => "Connection lost",
         "verify" => "This call could not be verified, so it was ended.",
         "cancelled" => "Cancelled",
+        "removed" => "The host removed you from the call.",
+        "ended" => "The host ended the call for everyone.",
         _ => "Call ended",
     }
 }
 
 impl Peers {
     pub fn new(hub: Arc<Hub>) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
             hub,
             window: Default::default(),
             code_answer: Default::default(),
@@ -221,6 +245,11 @@ impl Peers {
             asks: Default::default(),
             signal_only: AtomicBool::new(false),
             lan_only: AtomicBool::new(false),
+            conf: Default::default(),
+            joining: Default::default(),
+            signal_url: Default::default(),
+            signal_restore: Default::default(),
+            this: this.clone(),
         })
     }
     pub fn events(&self) -> broadcast::Receiver<Value> {
@@ -232,11 +261,24 @@ impl Peers {
     fn me(&self) -> Fingerprint {
         self.hub.identity.fingerprint()
     }
+    /// The certificate to check this key against: a contact's, or one the current group call
+    /// vouches for (its host's roster, guests waiting at this host, the host we are joining).
     fn cert_of(&self, fp: &Fingerprint) -> Option<Vec<u8>> {
-        self.hub.store().vcontact(fp).ok().flatten().map(|c| c.cert)
+        if let Some(c) = self.hub.store().vcontact(fp).ok().flatten() { return Some(c.cert) }
+        if let Some(c) = lock(&self.conf).as_ref().and_then(|c| c.cert_of(fp)) { return Some(c) }
+        lock(&self.joining).as_ref().filter(|j| j.invite.host == *fp).and_then(|j| j.host_cert.clone())
+    }
+    fn is_contact(&self, fp: &Fingerprint) -> bool {
+        self.hub.store().vcontact(fp).ok().flatten().is_some()
     }
     fn name_of(&self, fp: &Fingerprint) -> String {
-        self.hub.store().vcontact(fp).ok().flatten().map(|c| c.name).unwrap_or_else(|| "Unknown".into())
+        if let Some(c) = self.hub.store().vcontact(fp).ok().flatten() { return c.name }
+        let g = lock(&self.conf);
+        if let Some(m) = g.as_ref().and_then(|c| c.member(fp)) { return m.name.clone() }
+        if let Some(w) = g.as_ref().and_then(|c| c.waiting.iter().find(|w| w.fp == *fp)) { return w.name.clone() }
+        drop(g);
+        if lock(&self.joining).as_ref().is_some_and(|j| j.invite.host == *fp) { return "Host".into() }
+        "Unknown".into()
     }
     pub fn contacts(&self) -> Value {
         let me = self.me();
@@ -457,6 +499,12 @@ impl Peers {
         if first["t"].as_str().is_some_and(|t| t.starts_with("peer.pair.") || t == "peer.who") {
             return self.pair_in(first, cert, &mut tls).await;
         }
+        // A guest with an invite to the group call this device hosts: keep the connection for the
+        // knock and the call, but only when the knock names an invite that still works.
+        if first["t"] == "vc.knock" && self.knock_plausible(&first, &fp) {
+            drop(slot);
+            return self.link(fp, tls, Some(first)).await;
+        }
         // A stranger, or a known key with a different certificate: never a call.
         if self.cert_of(&fp).is_none_or(|c| c != cert) {
             if self.log_unknown.load(Ordering::Relaxed) {
@@ -523,6 +571,7 @@ impl Peers {
     /// Uses this signaling server from now on (`None`: no server). Keeps a connection open and
     /// reconnects when it drops; tells the window through `vsignal` events.
     pub fn set_signal(self: &Arc<Self>, url: Option<SignalUrl>) {
+        *lock(&self.signal_url) = url.clone();
         if let Some(t) = lock(&self.signal_task).take() { t.abort(); }
         self.signal_down();
         let Some(url) = url else {
@@ -587,7 +636,7 @@ impl Peers {
         tokio::spawn(async move {
             while let Some(v) = rx.recv().await {
                 // Only call setup: never this device's addresses, never keep-alives.
-                if matches!(v["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env"))
+                if matches!(v["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env" | "vc.knock" | "vc.knock2"))
                     && server.send(json!({"t":"sig.to","to":b64(&fp),"m":v})).await.is_err() {
                     break;
                 }
@@ -621,8 +670,10 @@ impl Peers {
                             "sig.from" => {
                                 let Ok(fp) = unb64_32(v["from"].as_str().unwrap_or("")) else { continue };
                                 let m = v["m"].clone();
-                                if !matches!(m["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env")) { continue }
-                                if self.cert_of(&fp).is_none() {
+                                if !matches!(m["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env" | "vc.knock" | "vc.knock2")) { continue }
+                                let knock = (m["t"] == "vc.knock" && self.knock_plausible(&m, &fp))
+                                    || (m["t"] == "vc.knock2" && lock(&self.joining).as_ref().is_some_and(|j| j.invite.host == fp));
+                                if !knock && self.cert_of(&fp).is_none() {
                                     if self.log_unknown.load(Ordering::Relaxed) { eprintln!("video: unknown caller through the signaling server, ignored"); }
                                     self.emit(json!({"t":"vcall.unknown"}));
                                     continue;
@@ -665,7 +716,10 @@ impl Peers {
         let (tx, mut rx) = mpsc::channel::<Value>(64);
         lock(&self.links).insert(fp, Link { gen, tx: tx.clone(), via_signal: false });
         let (mut r, mut w) = tokio::io::split(s);
-        let _ = tx.try_send(json!({"t":"peer.hello","v":1,"addrs":*lock(&self.addrs)}));
+        // Our addresses only to contacts, not to a guest or a host we are only in a call with.
+        if self.is_contact(&fp) {
+            let _ = tx.try_send(json!({"t":"peer.hello","v":1,"addrs":*lock(&self.addrs)}));
+        }
         if let Some(rd) = ready { let _ = rd.send(()); }
         self.emit(json!({"t":"vcontacts"}));
         if let Some(f) = first {
@@ -708,7 +762,32 @@ impl Peers {
         res
     }
     fn send_raw(&self, fp: &Fingerprint, v: Value) -> bool {
-        lock(&self.links).get(fp).is_some_and(|l| l.tx.try_send(v).is_ok())
+        if let Some(l) = lock(&self.links).get(fp) {
+            return l.tx.try_send(v).is_ok();
+        }
+        // A member of our group call we have no connection to: the host passes it on. It stays
+        // signed and encrypted between the two of us; the host only sees that it goes by.
+        let host = {
+            let g = lock(&self.conf);
+            match g.as_ref() {
+                Some(c) if !c.is_host() && c.has(fp) && matches!(v["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env")) => c.host,
+                _ => return false,
+            }
+        };
+        match self.leg_with(&host) {
+            Some(r) => self.send_body(&r, json!({"t":"conf.fwd","to":b64(fp),"m":v})),
+            None => false,
+        }
+    }
+    /// The room of this device's leg with `fp` in the current group call.
+    fn leg_with(&self, fp: &Fingerprint) -> Option<Room> {
+        let id = lock(&self.conf).as_ref().map(|c| c.id)?;
+        lock(&self.calls).iter().find(|(_, c)| c.peer == *fp && c.conf == Some(id) && c.chan.is_some()).map(|(r, _)| *r)
+    }
+    /// Every leg of the current group call that is set up, with whom.
+    fn legs(&self) -> Vec<(Room, Fingerprint)> {
+        let Some(id) = lock(&self.conf).as_ref().map(|c| c.id) else { return vec![] };
+        lock(&self.calls).iter().filter(|(_, c)| c.conf == Some(id) && c.chan.is_some()).map(|(r, c)| (*r, c.peer)).collect()
     }
     fn send_body(&self, room: &Room, body: Value) -> bool {
         let (fp, env) = {
@@ -722,7 +801,8 @@ impl Peers {
 
     // ---- calls ----
     fn busy(&self) -> bool {
-        self.busy_elsewhere.load(Ordering::SeqCst) || lock(&self.calls).values().any(|c| matches!(c.phase, Phase::Ringing | Phase::Connecting | Phase::Active) && c.chan.is_some())
+        self.busy_elsewhere.load(Ordering::SeqCst) || lock(&self.conf).is_some()
+            || lock(&self.calls).values().any(|c| matches!(c.phase, Phase::Ringing | Phase::Connecting | Phase::Active) && c.chan.is_some())
     }
     /// Starts a call. `kind` is "video" or "audio". Returns the room id.
     pub async fn call(self: &Arc<Self>, fp: &Fingerprint, kind: &str) -> Result<String> {
@@ -735,7 +815,7 @@ impl Peers {
         let room = peer::random_room();
         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
         lock(&self.calls).insert(room, Call { peer: *fp, outgoing: true, kind: if kind == "audio" { "audio".into() } else { "video".into() },
-            phase: Phase::Setup, started: None, chan: None, since: now_ms(), answered: 0, gen });
+            phase: Phase::Setup, started: None, chan: None, since: now_ms(), answered: 0, gen, conf: None, conf_mode: Mode::Mesh });
         self.emit(json!({"t":"vcall.progress","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"connecting","outgoing":true,"kind":kind}));
         if self.connect(fp).await.is_err() {
             self.end(&room, "offline", false);
@@ -755,6 +835,13 @@ impl Peers {
         Ok(b64(&room))
     }
     pub fn accept(&self, room: &Room, audio_only: bool) -> bool {
+        // An invite to a contact's group call: this device joins that room.
+        let invite = lock(&self.calls).get(room).filter(|c| !c.outgoing && c.phase == Phase::Ringing).and_then(|c| c.conf.map(|id| (id, c.peer, c.conf_mode)));
+        if let Some((id, host, mode)) = invite {
+            let mut g = lock(&self.conf);
+            if g.is_some() { return false }
+            *g = Some(Conf::joined(id, host, self.me(), mode));
+        }
         let ok = lock(&self.calls).get_mut(room).filter(|c| !c.outgoing && c.phase == Phase::Ringing).map(|c| { c.phase = Phase::Connecting; c.answered = now_ms(); }).is_some();
         ok && self.send_body(room, json!({"t":"video.accept","audioOnly":audio_only}))
     }
@@ -805,9 +892,18 @@ impl Peers {
         let Some(c) = lock(&self.calls).remove(room) else { return };
         let now = now_ms();
         let result = if c.answered > 0 { "answered" } else { reason };
-        let _ = self.hub.store().vcall_log(&c.peer, c.since, now, if c.outgoing { "out" } else { "in" }, &c.kind, result);
+        // A group call is one line in the history, from the leg with its host (or, for the host, none).
+        let in_conf = c.conf.is_some_and(|id| lock(&self.conf).as_ref().is_some_and(|k| k.id == id));
+        let log = c.conf.is_none() || !in_conf || lock(&self.conf).as_ref().is_some_and(|k| !k.is_host() && k.host == c.peer);
+        if log {
+            let kind = if c.conf.is_some() { "group" } else { c.kind.as_str() };
+            let _ = self.hub.store().vcall_log(&c.peer, c.since, now, if c.outgoing { "out" } else { "in" }, kind, result);
+        }
         self.emit(json!({"t":"vcall.ended","room":b64(room),"fp":b64(&c.peer),"reason":reason,"words":reason_words(reason),
-                         "secs": if c.answered > 0 { (now - c.answered) / 1000 } else { 0 }}));
+                         "secs": if c.answered > 0 { (now - c.answered) / 1000 } else { 0 }, "conf": c.conf.map(|k| b64(&k))}));
+        if let Some(id) = c.conf.filter(|_| in_conf) {
+            self.leg_ended(&id, &c.peer);
+        }
     }
     fn refuse(&self, room: &Room, why: Refused) {
         eprintln!("video: refused a call message: {why}");
@@ -833,7 +929,7 @@ impl Peers {
                         if lock(&self.calls).contains_key(&room) { return }
                         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
                         lock(&self.calls).insert(room, Call { peer: *fp, outgoing: false, kind: "video".into(), phase: Phase::Setup,
-                            started: None, chan: Some(ch), since: now_ms(), answered: 0, gen });
+                            started: None, chan: Some(ch), since: now_ms(), answered: 0, gen, conf: None, conf_mode: Mode::Mesh });
                         self.send_raw(fp, reply);
                     }
                     Err(e) => eprintln!("video: refused a call from a contact: {e}"),
@@ -846,19 +942,23 @@ impl Peers {
                 let Some(st) = st else { return };
                 match st.finish(&v, &cert, &mut lock(&self.replay), now_ms()) {
                     Ok(ch) => {
-                        let kind = {
+                        let (kind, conf) = {
                             let mut calls = lock(&self.calls);
                             let Some(c) = calls.get_mut(&room) else { return };
                             c.chan = Some(ch);
                             c.phase = Phase::Ringing;
-                            c.kind.clone()
+                            (c.kind.clone(), c.conf)
                         };
-                        self.send_body(&room, json!({"t":"video.ring","kind":kind,"name":self.hub.name}));
-                        self.emit(json!({"t":"vcall.progress","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"ringing","outgoing":true,"kind":kind}));
+                        let mut ring = json!({"t":"video.ring","kind":kind,"name":self.hub.name});
+                        if let Some(info) = conf.and_then(|id| self.ring_info(&id)) { ring["conf"] = info; }
+                        self.send_body(&room, ring);
+                        self.emit(json!({"t":"vcall.progress","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"ringing","outgoing":true,"kind":kind,"conf":conf.map(|c| b64(&c))}));
                     }
                     Err(e) => { self.refuse(&room, e); self.end(&room, "verify", false); }
                 }
             }
+            "vc.knock" => self.on_knock(fp, &v),
+            "vc.knock2" => self.on_knock_answer(fp, &v),
             "vc.env" => {
                 let Some(room) = room_of(&v) else { return };
                 let body = {
@@ -879,6 +979,7 @@ impl Peers {
         let r = b64(room);
         let name = self.name_of(fp);
         match b["t"].as_str().unwrap_or("") {
+            "video.ring" if b["conf"].is_object() => self.on_conf_ring(fp, room, &b),
             "video.ring" => {
                 let kind = if b["kind"] == "audio" { "audio" } else { "video" };
                 let busy = self.busy_elsewhere.load(Ordering::SeqCst)
@@ -894,7 +995,9 @@ impl Peers {
                 let ok = lock(&self.calls).get_mut(room).filter(|c| c.outgoing && c.phase == Phase::Ringing)
                     .map(|c| { c.phase = Phase::Connecting; c.answered = now_ms(); }).is_some();
                 if ok {
-                    self.emit(json!({"t":"vcall.accepted","room":r,"fp":b64(fp),"name":name,"audioOnly":b["audioOnly"] == true}));
+                    let conf = lock(&self.calls).get(room).and_then(|c| c.conf);
+                    self.emit(json!({"t":"vcall.accepted","room":r,"fp":b64(fp),"name":name,"audioOnly":b["audioOnly"] == true,"conf":conf.map(|c| b64(&c))}));
+                    if let Some(id) = conf { self.conf_leg_accepted(&id, fp, room); }
                 }
             }
             "video.decline" | "video.busy" | "video.hangup" => {
@@ -919,6 +1022,7 @@ impl Peers {
                     None => {}
                 }
             }
+            t if t.starts_with("conf.") => self.on_conf_body(fp, room, &b),
             "video.ice" | "video.state" | "video.share" => {
                 let mut e = b.clone();
                 e["t"] = json!(format!("vcall.{}", &b["t"].as_str().unwrap_or("")[6..]));
@@ -928,10 +1032,579 @@ impl Peers {
             _ => {}
         }
     }
+    /// For tests: sends any body on a call's encrypted channel, as a misbehaving install could.
+    #[doc(hidden)]
+    pub fn send_body_for_tests(&self, room: &Room, body: Value) -> bool {
+        self.send_body(room, body)
+    }
     /// For tests: a message as if it came from this contact's connection.
     #[doc(hidden)]
     pub fn inject(&self, fp: &Fingerprint, v: Value) {
         self.handle(fp, v)
+    }
+}
+
+// ---- group calls ----
+/// How long a group call's leg between two members may take to answer before it is given up.
+const LEG_SETUP: Duration = Duration::from_secs(20);
+fn short_words(v: &Value) -> String {
+    v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+impl Peers {
+    fn arc(&self) -> Option<Arc<Self>> {
+        self.this.upgrade()
+    }
+    fn me_member(&self) -> conf::Member {
+        conf::Member { fp: self.me(), cert: self.hub.identity.cert.clone(), name: self.hub.name.clone(), guest: false, addrs: lock(&self.addrs).clone(), order: 0 }
+    }
+    /// What the window shows about the group call (no keys, no certificates), with each person's leg.
+    pub fn conf_state(&self) -> Value {
+        let legs: HashMap<String, String> = self.legs().into_iter().map(|(r, f)| (b64(&f), b64(&r))).collect();
+        match lock(&self.conf).as_ref() {
+            Some(c) => { let mut v = c.state(now_ms()); v["legs"] = json!(legs); v }
+            None => Value::Null,
+        }
+    }
+    fn emit_conf(&self) {
+        let s = self.conf_state();
+        self.emit(json!({"t":"vconf","state":s}));
+    }
+    /// The room's media key and its number (for frame encryption with a group-call server).
+    pub fn conf_key(&self) -> Option<(ConfId, u32, [u8; 32])> {
+        lock(&self.conf).as_ref().and_then(|c| c.key.map(|k| (c.id, c.epoch, k)))
+    }
+    /// What a ring says about the group call it invites to, or that it is a leg of.
+    fn ring_info(&self, id: &ConfId) -> Option<Value> {
+        let g = lock(&self.conf);
+        let c = g.as_ref().filter(|c| c.id == *id)?;
+        Some(json!({"id": b64(&c.id), "host": b64(&c.host), "mode": c.mode.as_str(), "count": c.members.len(),
+                    "names": c.members.iter().take(6).map(|m| m.name.clone()).collect::<Vec<_>>()}))
+    }
+
+    /// Starts a group call hosted here. With `from`, the 1:1 call in progress becomes its first leg.
+    pub fn conf_start(&self, from: Option<&Room>) -> Result<String> {
+        let mut g = lock(&self.conf);
+        if g.is_some() { return Err(proto("You are already in a group call.")) }
+        let mut c = Conf::host_new(self.me_member(), Mode::Mesh);
+        let id = c.id;
+        let first = match from {
+            Some(r) => {
+                let calls = lock(&self.calls);
+                let call = calls.get(r).filter(|k| k.chan.is_some() && k.conf.is_none()).ok_or_else(|| proto("That call is over."))?;
+                let peer = call.peer;
+                drop(calls);
+                let cert = self.cert_of(&peer).ok_or_else(|| proto("not a contact"))?;
+                let addrs = self.hub.store().vcontact(&peer).ok().flatten().map(|k| k.addrs).unwrap_or_default();
+                c.add_contact(peer, cert, self.name_of(&peer), addrs).map_err(conf::words)?;
+                Some(*r)
+            }
+            None => None,
+        };
+        *g = Some(c);
+        drop(g);
+        if let Some(r) = first {
+            if let Some(k) = lock(&self.calls).get_mut(&r) { k.conf = Some(id); }
+            self.broadcast_room();
+        }
+        self.emit_conf();
+        Ok(b64(&id))
+    }
+    /// The host invites a contact with one tap: it rings there like a call.
+    pub async fn conf_invite(self: &Arc<Self>, fp: &Fingerprint) -> Result<()> {
+        let id = {
+            let g = lock(&self.conf);
+            let c = g.as_ref().ok_or_else(|| proto("No group call is in progress."))?;
+            if !c.is_host() { return Err(proto("Only the host can add people.")) }
+            if c.has(fp) { return Err(proto("Already in the call.")) }
+            c.can_add().map_err(conf::words)?;
+            c.id
+        };
+        if !self.is_contact(fp) { return Err(proto("not a contact")) }
+        self.call_leg(*fp, id, true).await.map(|_| ())
+    }
+    /// Sets up a leg of the group call to `fp`: the host inviting someone (`invite`), or a member
+    /// connecting to another member.
+    async fn call_leg(self: &Arc<Self>, fp: Fingerprint, id: ConfId, invite: bool) -> Result<Room> {
+        let room = peer::random_room();
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst);
+        let host = lock(&self.conf).as_ref().is_some_and(|c| c.is_host());
+        lock(&self.calls).insert(room, Call { peer: fp, outgoing: true, kind: "video".into(), phase: Phase::Setup, started: None, chan: None,
+            since: now_ms(), answered: 0, gen, conf: Some(id), conf_mode: Mode::Mesh });
+        let linked = lock(&self.links).contains_key(&fp);
+        // A contact can be dialled directly; anyone else in the call is reached through its host.
+        if !linked && (host || invite) && (!self.is_contact(&fp) || self.connect(&fp).await.is_err()) {
+            self.end(&room, "offline", false);
+            return Err(proto("not online"));
+        }
+        let (st, hello) = Started::new(&self.hub.identity, &fp, room, now_ms())?;
+        if let Some(c) = lock(&self.calls).get_mut(&room) { c.started = Some(st); } else { return Err(proto("cancelled")) }
+        if !self.send_raw(&fp, hello) {
+            self.end(&room, "offline", false);
+            return Err(proto("not online"));
+        }
+        let me = self.clone();
+        let wait = if invite { *lock(&self.ring_for) } else { LEG_SETUP };
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let waiting = lock(&me.calls).get(&room).is_some_and(|c| c.gen == gen && matches!(c.phase, Phase::Setup | Phase::Ringing));
+            if waiting { me.end(&room, "no-answer", true); }
+        });
+        Ok(room)
+    }
+    /// A ring that names a group call.
+    fn on_conf_ring(&self, fp: &Fingerprint, room: &Room, b: &Value) {
+        let info = &b["conf"];
+        let Some(id) = info["id"].as_str().and_then(conf::conf_from) else { return };
+        let mode = Mode::parse(info["mode"].as_str().unwrap_or(""));
+        let member_leg = lock(&self.conf).as_ref().is_some_and(|c| c.id == id && c.has(fp) && !c.ended);
+        let host_leg = !member_leg && lock(&self.joining).as_ref().is_some_and(|j| j.invite.conf == id && j.invite.host == *fp && j.host_cert.is_some());
+        if member_leg || host_leg {
+            if host_leg {
+                let mut g = lock(&self.conf);
+                if g.is_some() { drop(g); self.end(room, "busy", true); return }
+                let j = lock(&self.joining).take();
+                let mut c = Conf::joined(id, *fp, self.me(), mode);
+                c.host_cert = j.as_ref().and_then(|j| j.host_cert.clone());
+                *g = Some(c);
+                drop(g);
+                if let Some(r) = j.and_then(|j| j.restore_signal) { *lock(&self.signal_restore) = Some(r); }
+            }
+            // Someone already in our call: no ringing, the leg just connects.
+            if let Some(c) = lock(&self.calls).get_mut(room) { c.conf = Some(id); c.conf_mode = mode; c.phase = Phase::Connecting; c.answered = now_ms(); }
+            self.send_body(room, json!({"t":"video.accept","audioOnly":false}));
+            self.emit(json!({"t":"vcall.leg","room":b64(room),"fp":b64(fp),"name":self.name_of(fp),"conf":b64(&id)}));
+            self.emit_conf();
+            return;
+        }
+        let busy = self.busy_elsewhere.load(Ordering::SeqCst) || lock(&self.conf).is_some()
+            || lock(&self.calls).iter().any(|(k, c)| k != room && c.chan.is_some() && matches!(c.phase, Phase::Ringing | Phase::Connecting | Phase::Active));
+        if busy || !self.is_contact(fp) {
+            self.end(room, "busy", true);
+            return;
+        }
+        // A contact invites us to their group call: it rings, and the user decides.
+        if let Some(c) = lock(&self.calls).get_mut(room) { c.phase = Phase::Ringing; c.conf = Some(id); c.conf_mode = mode; }
+        let names: Vec<String> = info["names"].as_array().map(|a| a.iter().take(6).map(short_words).collect()).unwrap_or_default();
+        self.emit(json!({"t":"vcall.incoming","room":b64(room),"fp":b64(fp),"name":self.name_of(fp),"kind":"video",
+                         "conf":{"id":b64(&id),"count":info["count"].as_u64().unwrap_or(0),"names":names,"mode":mode.as_str()}}));
+    }
+    /// The host: an invited contact answered, or a guest's leg connected.
+    fn conf_leg_accepted(&self, id: &ConfId, fp: &Fingerprint, room: &Room) {
+        let added = {
+            let mut g = lock(&self.conf);
+            let Some(c) = g.as_mut().filter(|c| c.id == *id && c.is_host()) else { return };
+            if c.has(fp) { Ok(()) } else {
+                let cert = self.hub.store().vcontact(fp).ok().flatten();
+                match cert {
+                    Some(k) => c.add_contact(*fp, k.cert, k.name, k.addrs).map(|_| ()),
+                    None => Err("not a contact"),
+                }
+            }
+        };
+        if let Err(why) = added {
+            self.emit(json!({"t":"vconf.note","words":why}));
+            self.end(room, "busy", true);
+            return;
+        }
+        self.broadcast_room();
+        self.emit_conf();
+    }
+    /// The host tells every member who is in and the current media key.
+    fn broadcast_room(&self) {
+        let (roster, key, members) = {
+            let g = lock(&self.conf);
+            let Some(c) = g.as_ref().filter(|c| c.is_host()) else { return };
+            (c.roster(), c.key_msg(), c.members.iter().map(|m| m.fp).collect::<Vec<_>>())
+        };
+        for (room, fp) in self.legs() {
+            if members.contains(&fp) {
+                self.send_body(&room, roster.clone());
+                if let Some(k) = &key { self.send_body(&room, k.clone()); }
+            }
+        }
+    }
+    fn to_all_legs(&self, body: &Value) {
+        for (room, _) in self.legs() { self.send_body(&room, body.clone()); }
+    }
+    /// A leg of the group call ended.
+    fn leg_ended(&self, id: &ConfId, fp: &Fingerprint) {
+        let (host, gone_host) = {
+            let mut g = lock(&self.conf);
+            let Some(c) = g.as_mut().filter(|c| c.id == *id) else { return };
+            if c.is_host() { (c.left(fp), false) } else {
+                if *fp == c.host { c.host_left = true; }
+                (false, *fp == c.host)
+            }
+        };
+        if host { self.broadcast_room(); }
+        let _ = gone_host;
+        // A member with no legs left is alone: the call is over for it.
+        let alone = lock(&self.conf).as_ref().is_some_and(|c| !c.is_host()) && self.legs().is_empty()
+            && !lock(&self.calls).values().any(|c| c.conf == Some(*id));
+        if alone { self.conf_over("hangup"); } else { self.emit_conf(); }
+    }
+    /// This device is out of the group call: its legs end, the room is forgotten.
+    fn conf_over(&self, reason: &str) {
+        let legs: Vec<Room> = { let id = lock(&self.conf).as_ref().map(|c| c.id); lock(&self.calls).iter().filter(|(_, c)| c.conf.is_some() && c.conf == id).map(|(r, _)| *r).collect() };
+        let was = lock(&self.conf).take().is_some();
+        for r in legs { self.end(&r, "hangup", true); }
+        self.restore_signal();
+        if was {
+            self.emit(json!({"t":"vconf.ended","reason":reason,"words":reason_words(reason)}));
+            self.emit_conf();
+        }
+    }
+    fn restore_signal(&self) {
+        let back = lock(&self.joining).take().and_then(|j| j.restore_signal);
+        let back = back.or_else(|| lock(&self.signal_restore).take());
+        if let (Some(url), Some(me)) = (back, self.arc()) { me.set_signal(url); }
+    }
+
+    /// Messages about the group call on a leg: from the host (checked), or chat, hands and passing on.
+    fn on_conf_body(&self, fp: &Fingerprint, room: &Room, b: &Value) {
+        let mut leg_conf = lock(&self.calls).get(room).and_then(|c| c.conf);
+        match b["t"].as_str().unwrap_or("") {
+            "conf.chat" => {
+                let text: String = b["text"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
+                if text.trim().is_empty() { return }
+                self.emit(json!({"t":"vconf.chat","room":b64(room),"from":b64(fp),"name":self.name_of(fp),"text":text,"ts":now_ms(),"id":short_words(&b["id"])}));
+            }
+            "conf.hand" => if leg_conf.is_some() { self.emit(json!({"t":"vconf.hand","from":b64(fp),"up":b["up"] == true})); },
+            "conf.fwd" => self.on_forward(fp, b),
+            "conf.leave" => {}
+            _ => {
+                // The other side of a 1:1 call made it a group call: this device joins that room.
+                if b["t"] == "conf.roster" && leg_conf.is_none() && lock(&self.conf).is_none() {
+                    let Some(id) = b["conf"].as_str().and_then(conf::conf_from) else { return };
+                    if b["host"].as_str() != Some(&b64(fp)) { return }
+                    *lock(&self.conf) = Some(Conf::joined(id, *fp, self.me(), Mode::parse(b["mode"].as_str().unwrap_or(""))));
+                    if let Some(c) = lock(&self.calls).get_mut(room) { c.conf = Some(id); }
+                    leg_conf = Some(id);
+                }
+                let r = {
+                    let mut g = lock(&self.conf);
+                    match g.as_mut() { Some(c) if leg_conf == Some(c.id) => c.apply(fp, b), _ => return }
+                };
+                match r {
+                    Err(e) => eprintln!("video: refused a group call message that only the host may send: {e}"),
+                    Ok(Applied::Roster { left, .. }) => {
+                        for f in left {
+                            if let Some(r) = self.leg_with(&f) { self.end(&r, "hangup", false); }
+                        }
+                        self.dial_members();
+                        self.emit_conf();
+                    }
+                    Ok(Applied::Removed(f)) => {
+                        if let Some(r) = self.leg_with(&f) { self.end(&r, "hangup", true); }
+                        self.emit_conf();
+                    }
+                    Ok(Applied::RemovedMe) => self.conf_over("removed"),
+                    Ok(Applied::Ended) => self.conf_over("ended"),
+                    Ok(Applied::MuteAll) => self.emit(json!({"t":"vconf.muteall","words":"The host muted everyone. Unmute when you want to talk."})),
+                    Ok(Applied::Key(_) | Applied::Locked(_) | Applied::Mode(_)) => self.emit_conf(),
+                }
+            }
+        }
+    }
+    /// After a roster: set up the legs to the members who joined before this device.
+    fn dial_members(&self) {
+        let (id, list) = {
+            let g = lock(&self.conf);
+            let Some(c) = g.as_ref().filter(|c| !c.ended) else { return };
+            (c.id, c.to_dial())
+        };
+        let have: Vec<Fingerprint> = lock(&self.calls).values().filter(|c| c.conf == Some(id)).map(|c| c.peer).collect();
+        let Some(me) = self.arc() else { return };
+        for m in list.into_iter().filter(|m| !have.contains(&m.fp)) {
+            let me = me.clone();
+            tokio::spawn(async move {
+                if let Err(e) = me.call_leg(m.fp, id, false).await { eprintln!("video: a group call leg did not start: {e}"); }
+            });
+        }
+    }
+    /// `conf.fwd`: the host passes call setup between two members; a member receives it.
+    fn on_forward(&self, fp: &Fingerprint, b: &Value) {
+        let m = b["m"].clone();
+        if !matches!(m["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env")) { return }
+        let (host, ok_to, from) = {
+            let g = lock(&self.conf);
+            let Some(c) = g.as_ref() else { return };
+            if c.is_host() {
+                let Ok(to) = unb64_32(b["to"].as_str().unwrap_or("")) else { return };
+                // Only between two members, and only as the one it says it is from.
+                let ok = c.has(fp) && c.has(&to) && m["from"].as_str() == Some(&b64(fp)) && m["to"].as_str() == Some(&b64(&to));
+                (true, ok.then_some(to), *fp)
+            } else {
+                let Ok(from) = unb64_32(b["from"].as_str().unwrap_or("")) else { return };
+                let ok = *fp == c.host && c.has(&from) && m["from"].as_str() == Some(&b64(&from)) && m["to"].as_str() == Some(&b64(&c.me));
+                (false, ok.then_some(c.me), from)
+            }
+        };
+        let Some(to) = ok_to else { return };
+        if host {
+            if let Some(r) = self.leg_with(&to) { self.send_body(&r, json!({"t":"conf.fwd","from":b64(&from),"m":m})); }
+        } else {
+            self.handle(&from, m);
+        }
+    }
+
+    // ---- what the host can do ----
+    fn host_conf<T>(&self, f: impl FnOnce(&mut Conf) -> std::result::Result<T, &'static str>) -> Result<T> {
+        let mut g = lock(&self.conf);
+        let c = g.as_mut().ok_or_else(|| proto("No group call is in progress."))?;
+        if !c.is_host() { return Err(proto("Only the host can do that.")) }
+        f(c).map_err(conf::words)
+    }
+    /// A new invite link (also shown as a QR code), valid for `minutes`.
+    pub fn conf_link(&self, minutes: u32) -> Result<String> {
+        let signal = lock(&self.signal_url).as_ref().map(|u| u.to_string()).unwrap_or_default();
+        let addrs: Vec<String> = lock(&self.addrs).clone();
+        self.host_conf(|c| Ok(c.make_invite(now_ms(), minutes as i64 * 60_000, &signal, &addrs).link()))
+            .inspect(|_| self.emit_conf())
+    }
+    pub fn conf_revoke(&self, inv: Option<&str>) -> Result<()> {
+        self.host_conf(|c| {
+            match inv.and_then(conf::unb64_inv) {
+                Some(i) => { c.revoke(&i); }
+                None => c.revoke_all(),
+            }
+            Ok(())
+        })?;
+        self.emit_conf();
+        Ok(())
+    }
+    pub fn conf_admit(&self, fp: &Fingerprint) -> Result<()> {
+        let (m, w, key, id) = self.host_conf(|c| {
+            let (m, w) = c.admit(fp)?;
+            let key = c.any_invite_key(&w.inv).ok_or("That invite is gone.")?;
+            Ok((m, w, key, c.id))
+        })?;
+        let me = self.me();
+        self.send_raw(fp, conf::knock_msg("vc.knock2", &key, &w.room, &id, &w.inv, &me, fp, now_ms(),
+            &json!({"state":"ok","cert":b64(&self.hub.identity.cert)})));
+        self.emit_conf();
+        let Some(arc) = self.arc() else { return Ok(()) };
+        let fp = m.fp;
+        tokio::spawn(async move {
+            if let Err(e) = arc.call_leg(fp, id, false).await { eprintln!("video: could not reach the guest: {e}"); }
+        });
+        Ok(())
+    }
+    pub fn conf_refuse(&self, fp: &Fingerprint) -> Result<()> {
+        let (w, id, key) = self.host_conf(|c| {
+            let w = c.refuse_waiting(fp).ok_or("That person is no longer waiting.")?;
+            Ok((w.clone(), c.id, c.any_invite_key(&w.inv)))
+        })?;
+        if let Some(key) = key {
+            let me = self.me();
+            self.send_raw(fp, conf::knock_msg("vc.knock2", &key, &w.room, &id, &w.inv, &me, fp, now_ms(), &json!({"state":"no","why":"The host did not let you in."})));
+        }
+        self.emit_conf();
+        Ok(())
+    }
+    pub fn conf_remove(&self, fp: &Fingerprint) -> Result<()> {
+        let msg = self.host_conf(|c| { c.remove(fp)?; Ok(c.control("conf.remove", json!({"fp": b64(fp)}))) })?;
+        // Everyone hears it (the one removed too), then the others get the new key.
+        self.to_all_legs(&msg);
+        if let Some(r) = self.leg_with(fp) { self.end(&r, "hangup", false); }
+        self.broadcast_room();
+        self.emit_conf();
+        Ok(())
+    }
+    pub fn conf_lock(&self, on: bool) -> Result<()> {
+        self.host_conf(|c| { c.locked = on; Ok(()) })?;
+        self.broadcast_room();
+        self.emit_conf();
+        Ok(())
+    }
+    pub fn conf_waiting_room(&self, on: bool) -> Result<()> {
+        self.host_conf(|c| { c.waiting_room = on; Ok(()) })?;
+        self.emit_conf();
+        Ok(())
+    }
+    pub fn conf_mute_all(&self) -> Result<()> {
+        let msg = self.host_conf(|c| Ok(c.control("conf.muteall", json!({}))))?;
+        self.to_all_legs(&msg);
+        Ok(())
+    }
+    /// The host ends the call for everyone.
+    pub fn conf_end(&self) -> Result<()> {
+        let msg = self.host_conf(|c| { c.ended = true; c.revoke_all(); Ok(c.control("conf.end", json!({}))) })?;
+        self.to_all_legs(&msg);
+        self.conf_over("hangup");
+        Ok(())
+    }
+    /// Leave the group call. When the host leaves, the others stay together, but nobody can join.
+    pub fn conf_leave(&self) {
+        self.conf_over("hangup");
+        let j = lock(&self.joining).take();
+        if j.is_some() {
+            if let Some(url) = j.and_then(|j| j.restore_signal) { if let Some(me) = self.arc() { me.set_signal(url); } }
+            self.emit(json!({"t":"vconf.join","state":"cancelled","words":"Cancelled"}));
+        }
+    }
+    /// A chat message to everyone in the call (each leg is encrypted end to end). Not stored.
+    pub fn chat(&self, text: &str) -> Result<()> {
+        let text: String = text.chars().take(2000).collect();
+        if text.trim().is_empty() { return Ok(()) }
+        let body = json!({"t":"conf.chat","text":text,"id":b64(&rand::random::<[u8; 8]>())});
+        let mut rooms: Vec<Room> = self.legs().into_iter().map(|(r, _)| r).collect();
+        if rooms.is_empty() {
+            rooms = lock(&self.calls).iter().filter(|(_, c)| c.chan.is_some() && matches!(c.phase, Phase::Connecting | Phase::Active)).map(|(r, _)| *r).collect();
+        }
+        if rooms.is_empty() { return Err(proto("The call is over.")) }
+        for r in rooms { self.send_body(&r, body.clone()); }
+        Ok(())
+    }
+    pub fn conf_hand(&self, up: bool) {
+        self.to_all_legs(&json!({"t":"conf.hand","up":up}));
+    }
+
+    // ---- knocks ----
+    /// Whether a knock is worth keeping a connection open for: our room, a known invite.
+    fn knock_plausible(&self, v: &Value, fp: &Fingerprint) -> bool {
+        let Ok(k) = conf::Knock::parse(v) else { return false };
+        let g = lock(&self.conf);
+        g.as_ref().is_some_and(|c| c.is_host() && k.t == "vc.knock" && k.conf == c.id && k.to == c.me && k.from == *fp && c.any_invite_key(&k.inv).is_some())
+    }
+    /// The host: a guest knocks.
+    fn on_knock(&self, fp: &Fingerprint, v: &Value) {
+        let now = now_ms();
+        let out = {
+            let mut g = lock(&self.conf);
+            let Some(c) = g.as_mut() else { return };
+            let out = c.knock(v, fp, &mut lock(&self.replay), now);
+            (out, c.id)
+        };
+        let Ok(k) = conf::Knock::parse(v) else { return };
+        let me = self.me();
+        let answer = |key: &[u8; 32], body: Value| conf::knock_msg("vc.knock2", key, &k.room, &out.1, &k.inv, &me, fp, now, &body);
+        match out.0 {
+            KnockOutcome::Refuse { why, key: None } => eprintln!("video: ignored a knock: {why}"),
+            KnockOutcome::Refuse { why, key: Some(key) } => { self.send_raw(fp, answer(&key, json!({"state":"no","why":why}))); }
+            KnockOutcome::Wait { key } => {
+                self.send_raw(fp, answer(&key, json!({"state":"wait"})));
+                let name = self.name_of(fp);
+                self.emit(json!({"t":"vconf.knock","fp":b64(fp),"name":name}));
+                self.emit_conf();
+            }
+            KnockOutcome::Admit { key, member } => {
+                self.send_raw(fp, answer(&key, json!({"state":"ok","cert":b64(&self.hub.identity.cert)})));
+                self.emit_conf();
+                if let Some(arc) = self.arc() {
+                    let id = out.1;
+                    tokio::spawn(async move { let _ = arc.call_leg(member.fp, id, false).await; });
+                }
+            }
+        }
+    }
+    /// The guest: the host answered our knock.
+    fn on_knock_answer(&self, fp: &Fingerprint, v: &Value) {
+        let Ok(k) = conf::Knock::parse(v) else { return };
+        let body = {
+            let g = lock(&self.joining);
+            let Some(j) = g.as_ref() else { return };
+            if k.t != "vc.knock2" || j.invite.host != *fp || k.from != *fp || k.to != self.me() || k.room != j.room || k.conf != j.invite.conf { return }
+            match k.open(&j.key) { Ok(b) => b, Err(_) => return }
+        };
+        if !lock(&self.replay).fresh(&k.replay_id(), k.ts, now_ms()) { return }
+        match body["state"].as_str().unwrap_or("") {
+            "wait" => self.emit(json!({"t":"vconf.join","state":"waiting","words":"Waiting for the host to let you in…"})),
+            "ok" => {
+                let Some(cert) = body["cert"].as_str().and_then(conf::unb64_cert).filter(|c| fingerprint(c) == *fp) else { return };
+                if let Some(j) = lock(&self.joining).as_mut() { j.host_cert = Some(cert); }
+                self.emit(json!({"t":"vconf.join","state":"admitted","words":"Joining…"}));
+            }
+            _ => {
+                let words = short_words(&body["why"]);
+                let restore = lock(&self.joining).take().and_then(|j| j.restore_signal);
+                if let (Some(url), Some(me)) = (restore, self.arc()) { me.set_signal(url); }
+                self.emit(json!({"t":"vconf.join","state":"refused","words": if words.is_empty() { "The host did not let you in.".to_string() } else { words }}));
+            }
+        }
+    }
+    /// Joins a group call with its invite link, as a guest: knocks, then waits to be let in.
+    pub async fn conf_join(self: &Arc<Self>, link: &str, name: &str) -> Result<()> {
+        let inv = Invite::parse(link, now_ms()).map_err(|e| proto(e.to_string()))?;
+        if inv.host == self.me() { return Err(proto("This is the link to your own call.")) }
+        if self.busy() || lock(&self.joining).is_some() { return Err(proto("You are already in a call.")) }
+        let key = conf::knock_key(&inv.key, &inv.conf, &inv.inv);
+        let room: [u8; 16] = rand::random();
+        *lock(&self.joining) = Some(Joining { invite: inv.clone(), room, key, host_cert: None, restore_signal: None });
+        self.emit(json!({"t":"vconf.join","state":"knocking","words":"Reaching the host…"}));
+        let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+        let name = if name.trim().is_empty() { self.hub.name.clone() } else { name.trim().to_string() };
+        let knock = conf::knock_msg("vc.knock", &key, &room, &inv.conf, &inv.inv, &self.me(), &inv.host, now_ms(), &json!({"name": name, "cert": b64(&self.hub.identity.cert)}));
+        let reached = self.reach_host(&inv, &knock).await;
+        if reached == Some(false) && !self.send_raw(&inv.host, knock) {
+            return Err(proto("The host could not be reached."));
+        }
+        if reached.is_none() {
+            let restore = lock(&self.joining).take().and_then(|j| j.restore_signal);
+            if let Some(url) = restore { self.set_signal(url); }
+            self.emit(json!({"t":"vconf.join","state":"refused","words":"The host could not be reached."}));
+            return Err(proto("The host could not be reached. Check that the host is still in the call and that the link is complete."));
+        }
+        Ok(())
+    }
+    /// Opens a connection to the host of an invite: at its addresses first, then through the
+    /// link's signaling server (used for this call only, if it is not the one in Settings).
+    /// Some(true): reached directly, the knock already sent first; Some(false): reached, send
+    /// the knock; None: not reached.
+    async fn reach_host(self: &Arc<Self>, inv: &Invite, knock: &Value) -> Option<bool> {
+        if lock(&self.links).contains_key(&inv.host) { return Some(false) }
+        let lan_only = self.lan_only.load(Ordering::Relaxed);
+        let addrs: Vec<String> = inv.addrs.iter().filter(|a| !lan_only || is_local_addr(a)).cloned().collect();
+        if !addrs.is_empty() && !self.signal_only.load(Ordering::Relaxed) {
+            let mut set = JoinSet::new();
+            for a in addrs {
+                let me = self.clone();
+                let fp = inv.host;
+                set.spawn(async move { me.dial(&a, Some(fp)).await });
+            }
+            let wait = if inv.signal.is_empty() { Duration::from_secs(6) } else { Duration::from_secs(3) };
+            let first = timeout(wait, async {
+                while let Some(r) = set.join_next().await {
+                    if let Ok(Ok((s, cert))) = r { if fingerprint(&cert) == inv.host { return Some(s) } }
+                }
+                None
+            }).await.ok().flatten();
+            set.abort_all();
+            if let Some(mut s) = first {
+                // The host only keeps a stranger's connection whose first message is a knock.
+                if frame::write(&mut s, knock).await.is_ok() {
+                    let me = self.clone();
+                    let fp = inv.host;
+                    let (tx, rx) = oneshot::channel();
+                    tokio::spawn(async move { let _ = me.link_with(fp, s, None, Some(tx)).await; });
+                    let _ = rx.await;
+                    return Some(true);
+                }
+            }
+        }
+        if inv.signal.is_empty() || lan_only { return None }
+        let Ok(url) = SignalUrl::parse(&inv.signal) else { return None };
+        let current = lock(&self.signal_url).clone();
+        if current.as_ref() != Some(&url) {
+            if let Some(j) = lock(&self.joining).as_mut() { j.restore_signal = Some(current); }
+            self.set_signal(Some(url));
+        }
+        // Wait for the server connection, then ask whether the host is there.
+        let end = Instant::now() + Duration::from_secs(8);
+        let stx = loop {
+            if let Some(s) = lock(&self.signal).as_ref().map(|s| s.tx.clone()) { break Some(s) }
+            if Instant::now() > end { break None }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let stx = stx?;
+        let (tx, rx) = oneshot::channel();
+        lock(&self.asks).entry(inv.host).or_default().push(tx);
+        if stx.send(json!({"t":"sig.ask","fp":b64(&inv.host)})).await.is_ok() && matches!(timeout(Duration::from_secs(5), rx).await, Ok(Ok(true))) {
+            self.via_server(inv.host, stx);
+            return Some(false);
+        }
+        None
     }
 }
 
