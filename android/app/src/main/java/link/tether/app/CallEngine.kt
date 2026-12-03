@@ -11,6 +11,8 @@ import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
 import org.webrtc.*
+import link.tether.protocol.CallDetails
+import link.tether.protocol.Quality
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -47,6 +49,8 @@ object CallEngine {
         /** The first leg also draws into the two-person call screen's views. */
         var main = false
         @Volatile var up = false
+        /** The other side asked for no camera on this leg (its tile is off screen). */
+        @Volatile var viewOff = false
     }
     private val legs = java.util.concurrent.ConcurrentHashMap<String, Leg>()
     fun leg(room: String) = legs[room]
@@ -140,6 +144,7 @@ object CallEngine {
     private fun setup(c: Context, call: VCall, room: String): Pair<Leg, PeerConnection> {
         legs[room]?.pc?.let { return legs[room]!! to it }
         val f = local(c, call)
+        startPoll()
         val net = NetVideo.cfg
         val cfg = PeerConnection.RTCConfiguration(NetVideo.iceServers(net)).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -179,6 +184,8 @@ object CallEngine {
         vids.getOrNull(0)?.sender?.setTrack(localVideo, false)
         l.camTx = vids.getOrNull(0)
         l.screenTx = vids.getOrNull(1)
+        audioParams(audio)
+        camParams(l.camTx, l.viewOff)
         // Someone who joins while this phone shares gets the share at once.
         screenTrack?.let { t -> l.screenTx?.sender?.setTrack(t, false); shareParams(l.screenTx, Video.SHARE_FPS) }
     }
@@ -198,7 +205,7 @@ object CallEngine {
         val h = SurfaceTextureHelper.create("tl-camera", egl!!.eglBaseContext)
         val src = f.createVideoSource(false)
         cap.initialize(h, c.applicationContext, src.capturerObserver)
-        cap.startCapture(1280, 720, 30)
+        VideoQuality.limits().let { q -> cap.startCapture(q.camW, q.camH, q.camFps) }
         capturer = cap; helper = h; videoSource = src
         localVideo = f.createVideoTrack("tl-v", src).also { it.addSink(localSink) }
         camOn = true
@@ -254,7 +261,7 @@ object CallEngine {
         val cap = capturer ?: return@execute
         camOn = on
         localVideo?.setEnabled(on)
-        if (on) cap.startCapture(1280, 720, 30) else runCatching { cap.stopCapture() }
+        if (on) VideoQuality.limits().let { q -> cap.startCapture(q.camW, q.camH, q.camFps) } else runCatching { cap.stopCapture() }
     }
     fun switchCamera() = worker.execute { capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
         override fun onCameraSwitchDone(isFront: Boolean) { front = isFront }
@@ -326,12 +333,142 @@ object CallEngine {
             done(false)
         }
     }
+    /** A shared screen keeps its resolution and gives up pictures per second first, so text stays readable. */
     private fun shareParams(tx: RtpTransceiver?, fps: Int) {
         val sender = tx?.sender ?: return
+        val q = VideoQuality.limits()
         sender.parameters?.let { p ->
             p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-            p.encodings.forEach { it.active = true; it.maxFramerate = fps; it.maxBitrateBps = 2_500_000 }
+            p.encodings.forEach { it.active = true; it.maxFramerate = minOf(fps, q.shareFps); it.maxBitrateBps = q.shareMaxBps }
             sender.setParameters(p)
+        }
+    }
+    /**
+     * The camera under the Settings' caps; libwebrtc's congestion control picks the rate below
+     * them and may lower size and rate together (BALANCED). Paused when the other side does not
+     * show it, or when the connection is too slow for pictures (sound continues).
+     */
+    private fun camParams(tx: RtpTransceiver?, viewOff: Boolean = false) {
+        val sender = runCatching { tx?.sender }.getOrNull() ?: return
+        val q = VideoQuality.limits()
+        sender.parameters?.let { p ->
+            p.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+            p.encodings.forEach { it.active = !viewOff && !slowPaused; it.maxBitrateBps = q.camMaxBps; it.maxFramerate = q.camFps }
+            sender.setParameters(p)
+        }
+    }
+    /** Sound goes first: the highest priority on the network and for the rate. */
+    private fun audioParams(tx: RtpTransceiver?) {
+        val sender = runCatching { tx?.sender }.getOrNull() ?: return
+        sender.parameters?.let { p ->
+            p.encodings.forEach { it.networkPriority = 3 /* high */; it.bitratePriority = 4.0 }
+            sender.setParameters(p)
+        }
+    }
+    /** New Settings during a call. */
+    fun applyQuality() = worker.execute {
+        val q = VideoQuality.limits()
+        if (camOn) runCatching { capturer?.changeCaptureFormat(q.camW, q.camH, q.camFps) }
+        reapplyCam()
+        if (sharing) { for (l in legs.values) shareParams(l.screenTx, q.shareFps); sfu?.send?.getOrNull(2)?.let { shareParams(it, q.shareFps) } }
+    }
+    private fun reapplyCam() {
+        for (l in legs.values) if (l.pc != null) camParams(l.camTx, l.viewOff)
+        sfu?.let { camParams(it.send.getOrNull(1)) }
+    }
+
+    // ---- statistics: Call details and the sound-only fallback ----
+    private class Prev(val at: Long, val sent: Long, val recv: Long, val lost: Long, val got: Long)
+    private val prev = HashMap<String, Prev>()
+    private val bwe = HashMap<String, Long>()
+    private var fallback = Quality.Fallback()
+    @Volatile private var slowPaused = false
+    @Volatile private var polling = false
+    private fun startPoll() {
+        if (polling) return
+        polling = true
+        fallback = Quality.Fallback()
+        thread(isDaemon = true, name = "tl-video-stats") {
+            while (polling) {
+                try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+                if (polling) worker.execute { pollOnce() }
+            }
+        }
+    }
+    private fun stopPoll() {
+        polling = false; prev.clear(); bwe.clear()
+        if (slowPaused) { slowPaused = false; Video.slow(false) }
+        Video.clearDetails()
+    }
+    private fun pollOnce() {
+        for (l in legs.values) { val p = l.pc ?: continue; runCatching { p.getStats { r -> worker.execute { took(l.room, r, l) } } } }
+        sfu?.let { s -> runCatching { s.pc.getStats { r -> worker.execute { took("sfu", r, null) } } } }
+    }
+    /**
+     * Debug builds only, for testing the sound-only fallback without shaping the network: a file
+     * "test-bwe" in the app's private folder (adb shell run-as) holds the estimate to use, in bits
+     * per second. A release build never reads it.
+     */
+    private fun testBwe(): Long? {
+        val c = app ?: return null
+        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
+        return runCatching { java.io.File(c.filesDir, "test-bwe").takeIf { it.exists() }?.readText()?.trim()?.toLong() }.getOrNull()
+    }
+    private fun took(room: String, r: RTCStatsReport, l: Leg?) {
+        if (!polling || (l != null && legs[room] !== l) || (l == null && sfu == null)) return
+        val s = r.statsMap
+        fun num(st: RTCStats?, k: String) = (st?.members?.get(k) as? Number)?.toDouble()
+        fun str(st: RTCStats?, k: String) = st?.members?.get(k)?.toString()
+        val pair = s.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")?.let { s[it.toString()] }
+            ?: s.values.firstOrNull { it.type == "candidate-pair" && it.members["nominated"] == true && it.members["state"] == "succeeded" }
+        val local = str(pair, "localCandidateId")?.let { s[it] }
+        val relay = local?.takeIf { str(it, "candidateType") == "relay" }?.let { CallDetails.redact(str(it, "address") ?: str(it, "ip") ?: "", num(it, "port")?.toInt()) }
+        val camMid = runCatching { if (l != null) l.camTx?.mid else sfu?.send?.getOrNull(1)?.mid }.getOrNull()
+        val shareMid = runCatching { if (l != null) l.screenTx?.mid ?: l.offerScreenMid else sfu?.send?.getOrNull(2)?.mid }.getOrNull()
+        val outs = s.values.filter { it.type == "outbound-rtp" }
+        val ins = s.values.filter { it.type == "inbound-rtp" }
+        fun pic(st: RTCStats?) = num(st, "frameWidth")?.let { w -> CallDetails.Pic(w.toInt(), num(st, "frameHeight")?.toInt() ?: 0, num(st, "framesPerSecond") ?: 0.0) }
+        val outCam = outs.firstOrNull { str(it, "kind") == "video" && str(it, "mid") == camMid }
+        val outShare = outs.firstOrNull { str(it, "kind") == "video" && str(it, "mid") == shareMid }
+        // Through the server, everyone's pictures arrive on seats: Call details shows the totals.
+        val inCam = if (l == null) null else ins.firstOrNull { str(it, "kind") == "video" && str(it, "mid") == camMid }
+        val inShare = if (l == null) null else ins.firstOrNull { str(it, "kind") == "video" && str(it, "mid") == shareMid }
+        val impl = str(outCam, "encoderImplementation")?.lowercase()
+        val encoder = when {
+            impl == null || impl == "unknown" -> null
+            "libvpx" in impl || "software" in impl -> "software"
+            else -> "hardware"
+        }
+        val now = System.currentTimeMillis()
+        val sent = outs.sumOf { num(it, "bytesSent")?.toLong() ?: 0L }
+        val recv = ins.sumOf { num(it, "bytesReceived")?.toLong() ?: 0L }
+        val lost = ins.sumOf { num(it, "packetsLost")?.toLong() ?: 0L }
+        val got = ins.sumOf { num(it, "packetsReceived")?.toLong() ?: 0L }
+        val p0 = prev[room]
+        prev[room] = Prev(now, sent, recv, lost, got)
+        val secs = p0?.let { (now - it.at) / 1000.0 }?.takeIf { it > 0.5 }
+        val lossIn = p0?.let { val dl = lost - it.lost; val dg = got - it.got; if (dl + dg > 0) dl.coerceAtLeast(0).toDouble() / (dl + dg) else 0.0 }
+        val lossOut = s.values.filter { it.type == "remote-inbound-rtp" }.mapNotNull { num(it, "fractionLost") }.maxOrNull()
+        val jitter = ins.filter { str(it, "kind") == "audio" }.mapNotNull { num(it, "jitter") }.maxOrNull()?.let { it * 1000 }
+        val allow = num(pair, "availableOutgoingBitrate")
+        val snap = CallDetails.Snapshot(
+            path = if (l == null) "server" else NetVideo.pathOf(r), relay = relay,
+            rttMs = num(pair, "currentRoundTripTime")?.let { Math.round(it * 1000).toInt() },
+            lossIn = lossIn, lossOut = lossOut, jitterMs = jitter,
+            sendKbps = secs?.let { (sent - p0.sent) * 8 / it / 1000 }, recvKbps = secs?.let { (recv - p0.recv) * 8 / it / 1000 },
+            allowKbps = allow?.let { it / 1000 }, myCam = pic(outCam), myShare = pic(outShare)?.takeIf { sharing },
+            theirCam = pic(inCam), theirShare = pic(inShare), camPaused = slowPaused && camOn, encoder = encoder, frameE2ee = l == null,
+        )
+        Video.details(room, snap)
+        // Too slow for pictures: the camera pauses (sound continues), by the slowest connection.
+        if (allow != null) bwe[room] = testBwe() ?: allow.toLong()
+        val least = bwe.values.minOrNull() ?: return
+        val send = if (VideoQuality.audioFallback) fallback.step(least, now) else true
+        if (send == slowPaused) {
+            slowPaused = !send
+            Log.i(TAG, "video: pictures ${if (slowPaused) "paused, the connection is too slow" else "resumed"}")
+            reapplyCam()
+            Video.slow(slowPaused)
         }
     }
     /** Stops capture and releases the projection and its virtual display at once. */
@@ -352,6 +489,7 @@ object CallEngine {
     /** Ends one leg of a group call; the camera and sound go on for the others. */
     fun stopLeg(room: String) = worker.execute { legs.remove(room)?.let { dropLeg(it) } }
     private fun dropLeg(l: Leg) {
+        bwe.remove(l.room); prev.remove(l.room); Video.dropDetails(l.room)
         l.remoteVideo?.let { it.removeSink(l.cam); it.removeSink(remoteSink) }
         l.remoteScreen?.let { it.removeSink(l.screen); it.removeSink(screenSink) }
         l.remoteVideo = null; l.remoteScreen = null; l.screenTx = null; l.camTx = null
@@ -362,8 +500,9 @@ object CallEngine {
     fun viewCam(room: String, on: Boolean) = worker.execute { legs[room]?.remoteVideo?.setEnabled(on) }
     /** The other side asked us to pause (or resume) our camera on its leg. */
     fun sendCam(room: String, on: Boolean) = worker.execute {
-        val sender = legs[room]?.camTx?.sender ?: return@execute
-        sender.parameters?.let { p -> p.encodings.forEach { it.active = on }; sender.setParameters(p) }
+        val l = legs[room] ?: return@execute
+        l.viewOff = !on
+        camParams(l.camTx, l.viewOff)
     }
     fun legCount() = legs.size
 
@@ -371,6 +510,7 @@ object CallEngine {
         if (!localUp && legs.isEmpty()) return@execute
         app?.let { releaseShare(it) }
         localUp = false
+        stopPoll()
         runCatching { capturer?.stopCapture() }
         capturer?.dispose(); capturer = null
         localVideo?.removeSink(localSink)
@@ -480,6 +620,9 @@ object CallEngine {
             s.recv.forEachIndexed { i, t -> s.cryptors += FrameCryptorFactory.createFrameCryptorForRtpReceiver(f, t.receiver, "seat-$i", FrameCryptorAlgorithm.AES_GCM, keys) }
             sfu = s
             setKey(s, key)
+            audioParams(s.send[0])
+            camParams(s.send[1])
+            startPoll()
             s.cryptors.forEach { fc -> watchCryptor(fc); fc.setEnabled(true) }
             screenTrack?.let { sfuShare(it, Video.SHARE_FPS) }
             pc.createOffer(sdp("sfu") { o -> pc.setLocalDescription(done("sfu") {
@@ -523,6 +666,7 @@ object CallEngine {
         val s = sfu ?: return
         Log.i(TAG, "video: group-call server: connection closed")
         sfu = null
+        bwe.remove("sfu"); prev.remove("sfu"); Video.dropDetails("sfu")
         for (fp in s.seats.keys) legs.remove("s:$fp")?.let { dropLeg(it) }
         s.cryptors.forEach { runCatching { it.dispose() } }
         runCatching { s.pc.dispose() }

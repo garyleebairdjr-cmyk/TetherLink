@@ -137,12 +137,14 @@ fun GroupCallScreen(c: VCall, renderer: @Composable (CallEngine.Sink, Boolean, M
                 GCtl(if (up) "Lower hand" else "Raise hand", up) { Video.raiseHand(!up) }
                 GCtl("People" + if (Video.isHost() && Video.waiting().isNotEmpty()) " (${Video.waiting().size})" else "", sheet == "people") { sheet = "people" }
                 GCtl("Chat" + if (Video.unread.value > 0) " (${Video.unread.value})" else "", sheet == "chat") { sheet = "chat"; Video.unread.value = 0 }
+                GCtl("Details", sheet == "details") { sheet = "details" }
                 Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Leave") }
             }
         }
     }
     if (sheet == "people") People { sheet = "" }
     if (sheet == "chat") Chat { sheet = ""; Video.unread.value = 0 }
+    if (sheet == "details") CallDetailsSheet({ room -> Video.legs[room]?.fp?.let { Video.nameOf(it) } ?: "Someone" }) { sheet = "" }
 }
 
 @Composable
@@ -176,6 +178,8 @@ private fun Tile(l: GLeg, share: Boolean, big: Boolean, pinned: Boolean, rendere
             leg == null || !l.connected -> Text("$name\nConnecting…", color = Color.White)
             share -> renderer(leg.screen, false, Modifier.fillMaxSize().semantics { contentDescription = "$name’s screen" }, !big)
             l.cam -> renderer(leg.cam, false, Modifier.fillMaxSize().semantics { contentDescription = "$name’s camera" }, !big)
+            l.slow -> Text("$name\nPictures paused: the connection is too slow. Sound continues.", color = Color.White, fontSize = if (big) 18.sp else 12.sp,
+                modifier = Modifier.padding(8.dp))
             else -> Text(name, color = Color.White, fontSize = if (big) 24.sp else 14.sp)
         }
         Label(label, Modifier.align(Alignment.BottomStart))

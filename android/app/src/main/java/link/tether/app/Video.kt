@@ -70,6 +70,8 @@ data class VCall(
     val room: String, val fp: String, val name: String, val kind: String, val outgoing: Boolean,
     val phase: String, val words: String, val since: Long = 0, val path: String = "",
     val remoteCam: Boolean = true, val remoteMic: Boolean = true, val hold: Boolean = false,
+    /** The other side's connection is too slow for pictures: their camera paused, sound continues. */
+    val remoteSlow: Boolean = false,
     /** This phone's share: "off", "asking" (the system's consent sheet is open) or "on". */
     val share: String = "off",
     /** The other side's share: "none", "asking", "on", "cancelled", "off" or "paused". */
@@ -83,7 +85,7 @@ data class VCall(
 )
 /** One other person in a group call, as the tiles show them. */
 data class GLeg(val room: String, val fp: String, val connected: Boolean = false, val cam: Boolean = true, val mic: Boolean = true,
-                val share: String = "none", val shareNote: String = "", val noteAt: Long = 0)
+                val share: String = "none", val shareNote: String = "", val noteAt: Long = 0, val slow: Boolean = false)
 data class ChatLine(val from: String, val name: String, val text: String, val ts: Long, val mine: Boolean)
 
 /** What the viewer says about the other side's share (the desktop says the same, desktop/src/share.js). */
@@ -143,6 +145,7 @@ object Video {
         p.sfuCapable = true
         peers = p
         NetVideo.load(app)
+        VideoQuality.load(app)
         NetVideo.apply()
         refreshAddrs()
         thread(name = "tl-peer-start") {
@@ -296,7 +299,8 @@ object Video {
                 val st = e.str("state")
                 call.value = c!!.copy(remoteShare = st, shareNote = shareWords(st, c.name), noteAt = System.currentTimeMillis())
             }
-            "vcall.state" -> if (mine) call.value = c!!.copy(remoteCam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, remoteMic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false)
+            "vcall.state" -> if (mine) call.value = c!!.copy(remoteCam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, remoteMic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false,
+                remoteSlow = (e["slow"] as? JsonPrimitive)?.booleanOrNull == true)
             "vcall.ended" -> {
                 if (incoming.value?.room == e.str("room")) { stopRinging(); incoming.value = null; missed(e) }
                 if (mine) { consent = null; watchPhone(false); CallEngine.stop(); call.value = null; say(e.str("words")) }
@@ -411,7 +415,28 @@ object Video {
     private fun refreshService() {
         if (call.value != null) runCatching { app.startForegroundService(Intent(app, VideoCallService::class.java)) }
     }
-    fun sendState(cam: Boolean, mic: Boolean) = sendAll(buildJsonObject { put("t", "video.state"); put("camera", cam); put("mic", mic) })
+    private var lastCam = true
+    private var lastMic = true
+    @Volatile private var slowNow = false
+    /** Camera and microphone as set here; the camera counts as off while the connection is too slow. */
+    fun sendState(cam: Boolean, mic: Boolean) {
+        lastCam = cam; lastMic = mic
+        sendAll(buildJsonObject { put("t", "video.state"); put("camera", cam && !slowNow); put("mic", mic); put("slow", slowNow) })
+    }
+    /** The connection became too slow for pictures (or has room again): say so here and there. */
+    fun slow(on: Boolean) = main {
+        if (slowNow == on) return@main
+        slowNow = on
+        if (call.value == null) return@main
+        if (CallEngine.camOn) say(if (on) "Your camera is paused: the connection is too slow for pictures. Sound continues." else "Your camera is back on.")
+        thread { runCatching { sendState(lastCam, lastMic) } }
+    }
+
+    // ---- Call details (shown only when asked for; nothing is stored) ----
+    val details = androidx.compose.runtime.mutableStateMapOf<String, link.tether.protocol.CallDetails.Snapshot>()
+    fun details(room: String, s: link.tether.protocol.CallDetails.Snapshot) = main { if (call.value != null) details[room] = s }
+    fun dropDetails(room: String) = main { details.remove(room) }
+    fun clearDetails() = main { details.clear(); slowNow = false; lastCam = true; lastMic = true }
 
     // ---- group calls ----
     private fun main(f: () -> Unit) = android.os.Handler(android.os.Looper.getMainLooper()).post(f)
@@ -504,7 +529,8 @@ object Video {
             "vcall.accepted" -> CallEngine.offer(app, c, room)
             "vcall.offer" -> CallEngine.answer(app, c, e.str("sdp"), room)
             "vcall.answer" -> CallEngine.remoteAnswer(e.str("sdp"), room)
-            "vcall.state" -> main { legs[room]?.let { legs[room] = it.copy(cam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, mic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false) } }
+            "vcall.state" -> main { legs[room]?.let { legs[room] = it.copy(cam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, mic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false,
+                slow = (e["slow"] as? JsonPrimitive)?.booleanOrNull == true) } }
             "vcall.share" -> main { legs[room]?.let { val st = e.str("state"); legs[room] = it.copy(share = st, shareNote = shareWords(st, nameOf(it.fp)), noteAt = System.currentTimeMillis()) } }
             "vcall.view" -> CallEngine.sendCam(room, (e["cam"] as? JsonPrimitive)?.booleanOrNull != false)
             "vcall.ended" -> { CallEngine.stopLeg(room); main { legs.remove(room) } }

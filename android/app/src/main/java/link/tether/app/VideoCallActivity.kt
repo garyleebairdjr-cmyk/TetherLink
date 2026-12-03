@@ -79,6 +79,12 @@ private fun Screen(a: VideoCallActivity) {
             incoming != null -> Ringing(incoming!!, ::answer)
             else -> Text("Call ended", Modifier.align(Alignment.Center), color = Color.White)
         }
+        // Notes during a call (the camera paused for a slow connection, the host muted everyone…):
+        // shown here, over the call, below its top line.
+        val msg by Video.message
+        val snack = remember { SnackbarHostState() }
+        LaunchedEffect(msg) { if (msg.isNotEmpty()) { snack.showSnackbar(msg); Video.message.value = "" } }
+        SnackbarHost(snack, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 96.dp, start = 12.dp, end = 12.dp))
     }
 }
 
@@ -112,7 +118,11 @@ private fun Big(label: String, color: Color, go: () -> Unit) =
  *  need to be told, or the one below can hide it). [size] hears the picture's size. */
 @Composable
 private fun Renderer(sink: CallEngine.Sink, mirror: Boolean, modifier: Modifier, onTop: Boolean = false, size: ((Int, Int) -> Unit)? = null) {
-    val egl = CallEngine.egl ?: return Box(modifier)
+    // The engine (and its EGL context) may start after this is first drawn, on an outgoing call:
+    // wait for it, or the view would stay empty for the whole call.
+    var ready by remember { mutableStateOf(CallEngine.egl) }
+    LaunchedEffect(Unit) { while (ready == null) { delay(100); ready = CallEngine.egl } }
+    val egl = ready ?: return Box(modifier)
     AndroidView(
         factory = { c -> SurfaceViewRenderer(c).apply {
             val events = size?.let { f -> object : RendererCommon.RendererEvents {
@@ -138,6 +148,7 @@ private fun InCall(c: VCall) {
     var front by remember { mutableStateOf(true) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var offset by remember { mutableStateOf(IntOffset(0, 0)) }
+    var details by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val video = c.kind == "video"
     val ctx = LocalContext.current
@@ -159,7 +170,8 @@ private fun InCall(c: VCall) {
         else if (video && c.remoteCam && c.phase == "connected") Renderer(CallEngine.remoteSink, false, Modifier.fillMaxSize().semantics { contentDescription = "${c.name}'s camera" })
         else Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(c.name, color = Color.White, fontSize = 30.sp)
-            Text(if (c.phase != "connected") c.words else if (!c.remoteCam && video) "${c.name}'s camera is off" else "", color = Color.White.copy(alpha = .8f))
+            Text(if (c.phase != "connected") c.words else if (c.remoteSlow && video) "${c.name}'s pictures are paused: the connection is too slow. Sound continues."
+                else if (!c.remoteCam && video) "${c.name}'s camera is off" else "", color = Color.White.copy(alpha = .8f))
         }
         // While their screen fills this one, their camera is a small tile with their name.
         if (showShare && video && c.remoteCam) Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(top = 72.dp, start = 16.dp).size(120.dp, 90.dp).clip(RoundedCornerShape(10.dp))) {
@@ -205,10 +217,12 @@ private fun InCall(c: VCall) {
             Ctl(if (speaker) "Speaker" else "Earpiece", false) { speaker = !speaker; CallEngine.speaker(speaker) }
             Ctl(when (c.share) { "on" -> "Stop sharing"; "asking" -> "Choosing…"; else -> "Share" }, c.share == "on", enabled = c.phase == "connected" && c.share != "asking") { share() }
             Ctl("Add people", false, enabled = c.phase == "connected") { Video.startGroup(c.room) }
+            Ctl("Details", details) { details = true }
             Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Hang up") }
         }
         }
     }
+    if (details) CallDetailsSheet({ c.name }) { details = false }
 }
 
 @Composable

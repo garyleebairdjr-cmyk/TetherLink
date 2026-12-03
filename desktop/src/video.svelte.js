@@ -931,12 +931,13 @@ export async function selftest() {
     await until(() => vc.call?.path, 5000)
     const path = vc.call?.path
     let toneDelay = null
-    const toner = setInterval(() => { if (vc.call?.stats?.toneDelayMs != null) toneDelay = vc.call.stats.toneDelayMs }, 500)
+    let slowSeen = false
+    const toner = setInterval(() => { if (vc.call?.stats?.toneDelayMs != null) toneDelay = vc.call.stats.toneDelayMs; if (vc.call?.remote?.slow) slowSeen = true }, 500)
     // callee-share: also shares the fictional screen for 20 seconds, for a phone to view.
     if (mode === 'callee-share') { await wait(5000); await toggleShare(); await wait(20_000); endShare() }
     await until(() => !vc.call, 600_000)
     clearInterval(shooter); clearInterval(toner)
-    report({ role: 'callee', path, sent: counts.sent, shown: counts.shown, delays: summary(counts.delays), toneDelayMs: toneDelay, shareShot: shot,
+    report({ role: 'callee', path, slowSeen, sent: counts.sent, shown: counts.shown, delays: summary(counts.delays), toneDelayMs: toneDelay, shareShot: shot,
       share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
   }

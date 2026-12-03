@@ -56,11 +56,14 @@ fun callPermissions(kind: String) = if (kind == "audio") arrayOf(Manifest.permis
 private fun Contacts(a: VideoActivity) {
     var adding by remember { mutableStateOf(false) }
     var internet by remember { mutableStateOf(false) }
+    var quality by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<JsonObject, String>?>(null) }
     val msg by Video.message
     val snack = remember { SnackbarHostState() }
-    LaunchedEffect(msg) { if (msg.isNotEmpty()) { snack.showSnackbar(msg); Video.message.value = "" } }
+    val inCall by Video.call
+    // During a call the call screen shows the notes; this screen takes them once it is over.
+    LaunchedEffect(msg, inCall) { if (msg.isNotEmpty() && inCall == null) { snack.showSnackbar(msg); Video.message.value = "" } }
     fun place(c: JsonObject, kind: String) {
         Video.startCall(c.str("fp"), c.str("name"), kind) { err -> a.runOnUiThread { if (err != null) Video.say(err) } }
         a.startActivity(Intent(a, VideoCallActivity::class.java))
@@ -98,10 +101,12 @@ private fun Contacts(a: VideoActivity) {
             Text("Calls go directly between devices and are encrypted end to end. On the same network they need nothing more; across the internet, add your own servers under Video calls and the internet.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton({ internet = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Video calls and the internet") }
+            OutlinedButton({ quality = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Picture quality") }
         }
     }
     if (adding) AddContact(a) { adding = false }
     if (internet) Internet(a) { internet = false }
+    if (quality) PictureQuality { quality = false }
     open?.let { fp -> Video.contacts.firstOrNull { it.str("fp") == fp }?.let { Details(it) { open = null } } }
     Video.pairCode.value?.let { (n, code) ->
         AlertDialog(
