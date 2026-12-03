@@ -178,7 +178,7 @@ impl Media {
         self.clients.retain(|c| !(c.room == token.room && c.fp == fp));
         let taken: Vec<usize> = self.clients.iter().filter(|c| c.room == token.room).map(|c| c.seat).collect();
         let Some(seat) = (0..SEATS).find(|s| !taken.contains(s)) else { return err("The group call is full on this server.") };
-        let mut rtc = RtcConfig::new().set_ice_lite(true).clear_codecs().enable_opus(true, false).enable_vp8(true)
+        let mut rtc = RtcConfig::new().set_ice_lite(true).set_reordering_size_audio(0).clear_codecs().enable_opus(true, false).enable_vp8(true)
             .clear_extension_map()
             .set_extension(1, Extension::AudioLevel).set_extension(2, Extension::AbsoluteSendTime)
             .set_extension(3, Extension::TransportSequenceNumber).set_extension(4, Extension::RtpMid)

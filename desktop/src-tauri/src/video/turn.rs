@@ -57,6 +57,8 @@ pub struct NetCfg {
     /// Only through the TURN relay (the forced-relay test, or a user who does not want to show
     /// their address to the other side).
     pub relay_only: bool,
+    /// Tests only: drop, delay or cap what this call sends (see shape.rs).
+    pub shape: Option<super::shape::Shape>,
 }
 
 // ---- messages ----

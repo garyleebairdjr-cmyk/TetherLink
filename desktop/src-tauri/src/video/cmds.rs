@@ -52,7 +52,7 @@ pub fn vc_info(v: V, s: State<crate::Settings>) -> Value {
     let c = s.cfg.borrow().clone();
     json!({"engine": engine_kind(), "short": peer::short_fp(&me), "port": *lock(&v.port), "error": *lock(&v.listen_error),
            "addrs": *lock(&v.peers.addrs), "pairing": v.peers.pairing_open(), "e2ee": c.video_e2ee, "startCamera": c.video_start_camera,
-           "camera": c.video_camera, "maxRes": c.video_max_res, "fakeMedia": fake_media(), "selftest": selftest(),
+           "camera": c.video_camera, "maxRes": c.video_max_res, "maxFps": c.video_max_fps, "dataSaver": c.video_data_saver, "audioFallback": c.video_audio_fallback, "fakeMedia": fake_media(), "selftest": selftest(),
            "share": {"fps": c.share_fps, "maxRes": c.share_max_res, "cursor": c.share_cursor}, "session": session_type()})
 }
 // ---- video calls and the internet ----

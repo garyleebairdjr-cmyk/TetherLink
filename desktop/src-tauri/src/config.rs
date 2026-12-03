@@ -60,6 +60,13 @@ pub struct Config {
     pub video_start_camera: bool,
     /// Largest picture this computer sends: 360, 540, 720 or 1080 lines.
     pub video_max_res: u32,
+    /// Most camera pictures per second sent: 15, 24 or 30.
+    pub video_max_fps: u32,
+    /// Data saver: the camera at most 360p and 15 pictures a second and a few hundred kbit/s, a
+    /// shared screen at 5 pictures a second. For metered or slow connections.
+    pub video_data_saver: bool,
+    /// Stop sending pictures (sound continues) while the connection is too slow for them.
+    pub video_audio_fallback: bool,
     /// Encrypt each audio and video frame end to end as well as the call's own encryption.
     pub video_e2ee: bool,
     /// Note "unknown caller, ignored" in the system log when a stranger tries to call.
@@ -110,7 +117,7 @@ impl Default for Config {
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
             echo_reduce: "normal".into(), answer_with: "ask".into(), noise_level: "low".into(), mic_ducking: true, auto_gain: true, call_delay_ms: 40, auto_dismiss: vec![], learn_patterns: true,
             peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),
-            video_start_camera: true, video_max_res: 720, video_e2ee: true, log_unknown_callers: true,
+            video_start_camera: true, video_max_res: 720, video_max_fps: 30, video_data_saver: false, video_audio_fallback: true, video_e2ee: true, log_unknown_callers: true,
             share_fps: 15, share_max_res: 1080, share_cursor: true,
             stun_servers: vec![], turn_server: String::new(), signal_server: String::new(), sfu_server: String::new(), lan_only: false, relay_only: false,
         }
@@ -165,6 +172,9 @@ impl Config {
         }
         if ![360, 540, 720, 1080].contains(&self.video_max_res) || ![720, 1080, 1440].contains(&self.share_max_res) {
             return Err("Unknown picture size".into());
+        }
+        if ![15, 24, 30].contains(&self.video_max_fps) {
+            return Err("Choose 15, 24 or 30 camera pictures per second".into());
         }
         if !(5..=30).contains(&self.share_fps) {
             return Err("Choose 5 to 30 pictures per second for screen sharing".into());

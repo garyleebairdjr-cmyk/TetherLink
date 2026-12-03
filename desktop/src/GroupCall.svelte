@@ -6,6 +6,7 @@
     setWaitingRoom, muteEveryone, endForAll, sendChat, saveChat, raiseHand, setVolume, setGroupSounds, nameOf } from './video.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
+  import CallDetails from './CallDetails.svelte'
   let selfCanvas = $state(), stageEl = $state()
   let cams = $state({}), shares = $state({})
   let panel = $state(''), layout = $state('grid'), pinned = $state(''), full = $state(false)
@@ -84,7 +85,7 @@
       {#if !c.cam || c.audioOnly}<div class="still"><Avatar name="You" size={big ? 96 : 56} /></div>{/if}
     {:else}
       <canvas bind:this={cams[t.fp]} class:hide={!l?.connected || !l?.remote.cam || c.audioOnly}></canvas>
-      {#if !l?.connected || !l?.remote.cam || c.audioOnly}<div class="still"><Avatar name={label(t.fp)} size={big ? 96 : 56} />{#if !l?.connected}<p>Connecting…</p>{/if}</div>{/if}
+      {#if !l?.connected || !l?.remote.cam || c.audioOnly}<div class="still"><Avatar name={label(t.fp)} size={big ? 96 : 56} />{#if !l?.connected}<p>Connecting…</p>{:else if l?.remote.slow}<p>Paused: slow connection</p>{/if}</div>{/if}
     {/if}
     <span class="name">
       {#if vc.hands[t.fp] && !t.share}<span class="hand" title="Hand raised"><Icon name="hand" size={14} /></span>{/if}
@@ -198,6 +199,7 @@
         </aside>
       {/if}
     </div>
+    {#if panel === 'details'}<CallDetails close={() => (panel = '')} />{/if}
     <div class="bar" role="toolbar" aria-label="Call controls">
       <button class="ctl" class:offc={!c.mic} aria-pressed={!c.mic} onclick={() => setMic(!c.mic)} title="Mute (M)"><Icon name={c.mic ? 'mic' : 'micoff'} size={24} /><span>{c.mic ? 'Mute' : 'Unmute'}</span></button>
       {#if !c.audioOnly}<button class="ctl" class:offc={!c.cam} aria-pressed={!c.cam} onclick={() => setCam(!c.cam)} title="Camera (V)"><Icon name={c.cam ? 'video' : 'videooff'} size={24} /><span>{c.cam ? 'Camera off' : 'Camera on'}</span></button>{/if}
@@ -206,6 +208,7 @@
       <button class="ctl" aria-pressed={layout === 'speaker'} onclick={() => (layout = layout === 'grid' ? 'speaker' : 'grid')} title="Grid, or the person talking large"><Icon name="grid" size={24} /><span>{layout === 'grid' ? 'Speaker view' : 'Grid view'}</span></button>
       <button class="ctl" aria-pressed={panel === 'people'} onclick={() => (panel = panel === 'people' ? '' : 'people')}><Icon name="people" size={24} /><span>People{#if conf?.isHost && conf.waiting.length} ({conf.waiting.length}){/if}</span></button>
       <button class="ctl" aria-pressed={panel === 'chat'} onclick={() => (panel = panel === 'chat' ? '' : 'chat')}><Icon name="chat" size={24} /><span>Chat{#if vc.unread} ({vc.unread}){/if}</span></button>
+      <button class="ctl" aria-pressed={panel === 'details'} onclick={() => (panel = panel === 'details' ? '' : 'details')} title="Connection numbers for each person"><Icon name="gear" size={24} /><span>Details</span></button>
       <button class="ctl hang" onclick={hangUp} title="Leave the call (Ctrl+Shift+H)"><Icon name="phone" size={24} /><span>Leave</span></button>
     </div>
   </div>

@@ -3,10 +3,11 @@
   import { app, saveConfig, call } from './state.svelte.js'
   import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration, toggleShare, endShare, startGroup } from './video.svelte.js'
   import GroupCall from './GroupCall.svelte'
+  import CallDetails from './CallDetails.svelte'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   let remote = $state(), self = $state(), remoteVideo = $state(), selfVideo = $state(), stage = $state(), shareCanvas = $state(), shareVideo = $state()
-  let full = $state(false), devices = $state(null), menu = $state(false)
+  let full = $state(false), devices = $state(null), menu = $state(false), info = $state(false)
   let pos = $state({ right: 16, bottom: 96 }), drag = null
   const c = $derived(vc.call)
   const i = $derived(vc.incoming)
@@ -95,7 +96,7 @@
     <div class="remote" class:tile={showShare}>
       {#if browser}<video bind:this={remoteVideo} autoplay playsinline class:hide={!c.remote.cam || c.audioOnly}></video>
       {:else}<canvas bind:this={remote} class:hide={!c.remote.cam || c.audioOnly || c.phase !== 'connected'} aria-label={`${c.name}'s camera`}></canvas>{/if}
-      {#if !c.remote.cam || c.audioOnly || c.phase !== 'connected'}<div class="still"><Avatar name={c.name} size={showShare ? 48 : 120} />{#if !showShare}<p>{c.phase !== 'connected' ? c.words : c.remote.cam ? '' : `${c.name}’s camera is off`}</p>{/if}</div>{/if}
+      {#if !c.remote.cam || c.audioOnly || c.phase !== 'connected'}<div class="still"><Avatar name={c.name} size={showShare ? 48 : 120} />{#if !showShare}<p>{c.phase !== 'connected' ? c.words : c.remote.cam ? '' : c.remote.slow ? `${c.name}’s pictures are paused: their connection is too slow. Sound continues.` : `${c.name}’s camera is off`}</p>{/if}</div>{/if}
       {#if showShare}<span class="label">{c.name}</span>{/if}
       {#if !c.remote.mic && c.phase === 'connected'}<span class="badge"><Icon name="micoff" size={16} /> {c.name} is muted</span>{/if}
     </div>
@@ -123,12 +124,15 @@
           <label>Speaker<select value={app.settings?.config.call_speaker ?? ''} onchange={(e) => useSpeaker(e.target.value)}><option value="">System default</option>{#each devices.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select></label>
         {/if}
         {#if c.stats}<p class="dim">Round trip {c.stats.rttMs ?? '–'} ms{#if c.stats.jitterMs != null} · sound buffer {c.stats.jitterMs} ms{/if}{#if c.stats.bweKbps} · {c.stats.bweKbps} kbit/s{/if}</p>{/if}
+        {#if !browser}<button class="link" aria-expanded={info} onclick={() => { info = !info; menu = false }}>Call details…</button>{/if}
       </div>
     {/if}
+    {#if info}<CallDetails close={() => (info = false)} />{/if}
   </div>
 {/if}
 <GroupCall />
 <style>
+  .link { background: none; border: 0; color: #a9c4ff; text-decoration: underline; padding: 6px 0; min-height: 36px; font-size: 14px; text-align: left; }
   .ring { position: fixed; inset: 0; z-index: 20; background: var(--ink-panel); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
   .ring h1 { margin: 8px 0 0; font-size: 32px; } .ring p { margin: 0; opacity: .85; }
   .flash { animation: flash 1.2s ease-in-out infinite alternate; }

@@ -25,6 +25,12 @@ use std::sync::{Arc, RwLock};
 use tetherlink_core::sframe::{FrameCrypt, Kind, SFU_SEATS};
 pub use super::turn::{NetCfg, TurnCfg};
 
+/// Where the bandwidth estimate starts; probing finds more within a few seconds.
+const START_KBPS: u64 = 800;
+/// What a call would like to send at most (camera and a shared screen at their best, and sound):
+/// the estimator probes up toward it, so pictures come back after the connection recovers.
+const DESIRED_KBPS: u64 = 4500;
+
 pub enum Cmd {
     /// Caller: make the offer.
     Offer(Sender<Result<String, String>>),
@@ -91,7 +97,11 @@ pub fn start(cfg: &NetCfg, events: Sender<Ev>) -> Result<Session, String> {
         .clear_codecs()
         .enable_opus(true, false)
         .enable_vp8(true)
-        .enable_bwe(Some(Bitrate::kbps(1500)))
+        .enable_bwe(Some(Bitrate::kbps(START_KBPS)))
+        // Sound goes out of str0m as it arrives: the jitter buffer (audio.rs) puts it in order.
+        // str0m's own hold for a missing packet (15 packets, 300 ms) added that much delay at
+        // every loss.
+        .set_reordering_size_audio(0)
         // Without the orientation extension, a phone turns its own pictures upright before sending.
         .clear_extension_map()
         .set_extension(1, Extension::AudioLevel)
@@ -119,6 +129,7 @@ pub fn start(cfg: &NetCfg, events: Sender<Ev>) -> Result<Session, String> {
         }
     }
     let relay = g.relay;
+    let shaper = cfg.shape.clone().or_else(super::shape::Shape::from_env).map(|sh| super::shape::Shaper::new(sh, port as u64));
     if let Some(r) = &relay {
         if let Ok(c) = Candidate::relayed(r.addr, r.local, "udp") {
             if rtc.add_local_candidate(c).is_some() { n += 1; }
@@ -128,7 +139,7 @@ pub fn start(cfg: &NetCfg, events: Sender<Ev>) -> Result<Session, String> {
         return Err(if cfg.relay_only { "no relay: the TURN server could not be used".into() } else { "this computer has no network address".into() });
     }
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("tl-video-net".into()).spawn(move || run(rtc, sock, relay, rx, events)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new().name("tl-video-net".into()).spawn(move || run(rtc, sock, relay, shaper, rx, events)).map_err(|e| e.to_string())?;
     Ok(Session { tx, port })
 }
 
@@ -202,12 +213,19 @@ impl Mids {
         if screen { self.screen } else { self.video }
     }
     /// Which seat, and which of its lines (0 sound, 1 camera, 2 screen), a mid is.
+    /// What a media line carries, for the statistics: ("audio" | "camera" | "screen", seat).
+    fn label(&self, mid: Mid) -> (&'static str, Option<u32>) {
+        let k = |i: usize| ["audio", "camera", "screen"][i.min(2)];
+        if let Some((seat, i)) = self.seat_of(mid) { return (k(i), Some(seat)); }
+        if Some(mid) == self.audio { ("audio", None) } else if Some(mid) == self.screen { ("screen", None) } else { ("camera", None) }
+    }
     fn seat_of(&self, mid: Mid) -> Option<(u32, usize)> {
         self.seats.iter().enumerate().find_map(|(s, g)| g.iter().position(|m| *m == mid).map(|k| (s as u32, k)))
     }
 }
 
-fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd>, ev: Sender<Ev>) {
+fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, mut shaper: Option<super::shape::Shaper>, rx: Receiver<Cmd>, ev: Sender<Ev>) {
+    let mut streams = Streams::default();
     let local = sock.local_addr().ok();
     let mut remote_relays: Vec<SocketAddr> = vec![];
     let mut buf = vec![0u8; 2000];
@@ -308,7 +326,10 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
             Ok(Output::Transmit(t)) => {
                 match relay.as_mut() {
                     Some(r) if t.source == r.addr => r.send(&sock, t.destination, &t.contents),
-                    _ => { let _ = sock.send_to(&t.contents, t.destination); }
+                    _ => match shaper.as_mut() {
+                        Some(sh) => sh.push(Instant::now(), t.destination, &t.contents),
+                        None => { let _ = sock.send_to(&t.contents, t.destination); }
+                    },
                 }
                 continue;
             }
@@ -322,6 +343,7 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
                     }
                     Event::Connected => {
                         connected = true;
+                        rtc.bwe().set_bitrate(Bitrate::kbps(0), Bitrate::kbps(DESIRED_KBPS));
                         let _ = ev.send(Ev::Connected("".into()));
                     }
                     Event::MediaAdded(m) => match m.kind {
@@ -353,13 +375,26 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
                     Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) | Event::EgressBitrateEstimate(BweKind::Remb { estimate, .. }) => {
                         let _ = ev.send(Ev::Bitrate(estimate.as_u64()));
                     }
+                    Event::MediaIngressStats(m) => {
+                        let (kind, seat) = mids.label(m.mid);
+                        let clock = if kind == "audio" { 48.0 } else { 90.0 };
+                        streams.saw(true, kind, seat, m.bytes, m.timestamp, m.loss, Some(m.jitter as f64 / clock), m.nacks);
+                    }
+                    Event::MediaEgressStats(m) => {
+                        let (kind, seat) = mids.label(m.mid);
+                        streams.saw(false, kind, seat, m.bytes, m.timestamp, m.loss, None, m.nacks);
+                    }
                     Event::PeerStats(s) => {
                         let path = s.selected_candidate_pair.as_ref().map(|p| path_of(p.local.addr, p.remote.addr, relay.as_ref().map(|r| r.addr), &remote_relays));
                         if let Some(p) = path { let _ = ev.send(Ev::Connected(p.into())); }
                         let _ = ev.send(Ev::Stats(json!({
                             "rttMs": s.rtt.map(|d| d.as_millis() as u64), "lossIn": s.ingress_loss_fraction, "lossOut": s.egress_loss_fraction,
                             "bytesIn": s.peer_bytes_rx, "bytesOut": s.peer_bytes_tx, "bweKbps": s.bwe_tx.map(|b| b.as_u64() / 1000),
-                            "secs": start.elapsed().as_secs(),
+                            "secs": start.elapsed().as_secs(), "streams": streams.json(),
+                            // Which relay, never in full: the first part of its address only.
+                            "relay": relay.as_ref().map(|r| redact(r.server)),
+                            "frameE2ee": crypt.is_some(),
+                            "shaped": shaper.as_ref().map(|sh| sh.dropped),
                         })));
                     }
                     _ => {}
@@ -369,6 +404,11 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
             Err(e) => { reason = format!("network error: {e}"); break; }
         };
         if let Some(r) = relay.as_mut() { r.tick(&sock); }
+        let mut timeout = timeout;
+        if let Some(sh) = shaper.as_mut() {
+            for (to, d) in sh.due(Instant::now()) { let _ = sock.send_to(&d, to); }
+            if let Some(n) = sh.next() { timeout = timeout.min(n); }
+        }
         let wait = timeout.saturating_duration_since(Instant::now());
         if wait.is_zero() {
             if rtc.handle_input(Input::Timeout(Instant::now())).is_err() { reason = "network error".into(); break; }
@@ -403,6 +443,38 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
     }
     if let Some(r) = relay.as_mut() { r.close(&sock); }
     let _ = ev.send(Ev::Closed(reason));
+}
+
+/// Bytes, rate, loss and jitter of each stream, for Call details.
+#[derive(Default)]
+struct Streams(Vec<Stream>);
+struct Stream { inbound: bool, kind: &'static str, seat: Option<u32>, bytes: u64, at: Instant, kbps: u64, loss: Option<f32>, jitter_ms: Option<f64>, nacks: u64 }
+impl Streams {
+    #[allow(clippy::too_many_arguments)]
+    fn saw(&mut self, inbound: bool, kind: &'static str, seat: Option<u32>, bytes: u64, at: Instant, loss: Option<f32>, jitter_ms: Option<f64>, nacks: u64) {
+        match self.0.iter_mut().find(|s| s.inbound == inbound && s.kind == kind && s.seat == seat) {
+            Some(s) => {
+                let secs = at.saturating_duration_since(s.at).as_secs_f64();
+                if secs > 0.2 { s.kbps = (bytes.saturating_sub(s.bytes) as f64 * 8.0 / secs / 1000.0) as u64; s.bytes = bytes; s.at = at; }
+                s.loss = loss.or(s.loss); s.jitter_ms = jitter_ms; s.nacks = nacks;
+            }
+            None => self.0.push(Stream { inbound, kind, seat, bytes, at, kbps: 0, loss, jitter_ms, nacks }),
+        }
+    }
+    fn json(&self) -> Value {
+        Value::Array(self.0.iter().filter(|s| s.bytes > 0).map(|s| json!({
+            "dir": if s.inbound { "in" } else { "out" }, "kind": s.kind, "seat": s.seat, "kbps": s.kbps,
+            "loss": s.loss, "jitterMs": s.jitter_ms.map(|j| (j * 10.0).round() / 10.0), "nacks": s.nacks,
+        })).collect())
+    }
+}
+
+/// An address shown without most of it: "203.0.x.x:3478", "2001:db8:…:3478".
+pub fn redact(a: SocketAddr) -> String {
+    match a.ip() {
+        IpAddr::V4(v) => { let o = v.octets(); format!("{}.{}.x.x:{}", o[0], o[1], a.port()) }
+        IpAddr::V6(v) => { let s = v.segments(); format!("{:x}:{:x}:…:{}", s[0], s[1], a.port()) }
+    }
 }
 
 /// The socket is bound to 0.0.0.0, but str0m matches packets to a local candidate by destination.
@@ -484,7 +556,7 @@ mod tests {
         let turn = test_turn_server(47311);
         let (ea_tx, ea) = mpsc::channel();
         let (eb_tx, eb) = mpsc::channel();
-        let a = start(&NetCfg { ports: (47280, 47289), stun: vec![turn.server.clone()], turn: Some(turn.clone()), relay_only: true }, ea_tx).unwrap();
+        let a = start(&NetCfg { ports: (47280, 47289), stun: vec![turn.server.clone()], turn: Some(turn.clone()), relay_only: true, shape: None }, ea_tx).unwrap();
         let b = start(&NetCfg { ports: (47280, 47289), ..Default::default() }, eb_tx).unwrap();
         let (pa, pb) = connect_pair(&a, &b, &ea, &eb);
         assert_eq!((pa.as_str(), pb.as_str()), ("relay", "relay"), "both sides see the relay");
@@ -504,7 +576,7 @@ mod tests {
 
         let (e_tx, e) = mpsc::channel();
         let bad = TurnCfg { pass: "wrong".into(), ..turn };
-        let r = start(&NetCfg { ports: (47280, 47289), stun: vec![], turn: Some(bad), relay_only: true }, e_tx);
+        let r = start(&NetCfg { ports: (47280, 47289), stun: vec![], turn: Some(bad), relay_only: true, shape: None }, e_tx);
         assert!(r.is_err(), "no relay, no call");
         let note = e.try_iter().find_map(|e| if let Ev::Note(w) = e { Some(w) } else { None }).unwrap();
         assert!(note.contains("password was not accepted"), "{note}");

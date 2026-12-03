@@ -220,6 +220,7 @@ impl Engine {
                         s["jitterMs"] = json!(a.jitter_ms.load(Ordering::Relaxed));
                         s["audioLost"] = json!(a.lost.load(Ordering::Relaxed));
                     }
+                    if let Some(t) = &lock(&self.snd).tone { s["toneDelayMs"] = json!(t.delay_ms()); }
                     if let Some(live) = lock(&self.live).get(&room) {
                         s["firstMediaMs"] = json!(live.first_media.map(|d| d.as_millis() as u64));
                     }

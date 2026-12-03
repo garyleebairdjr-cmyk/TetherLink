@@ -6,6 +6,7 @@ import { invoke, demo } from './backend.js'
 import { say, confirm, call } from './state.svelte.js'
 import { startShare, stopShare, fitShare, shareWords, drawFakeScreen } from './share.js'
 import { iceServers, pathOf, PATH_WORDS } from './netvideo.js'
+import { budget as shareOut, fallback } from './adapt.js'
 
 export const vc = $state({
   info: null, contacts: [], log: [], loaded: false,
@@ -272,7 +273,7 @@ function groupEvent(e) {
       // Tell the newcomer whether our camera and microphone are on.
       if (vc.call) invoke('vc_extra', { room: e.room, body: { t: 'video.state', camera: vc.call.cam, mic: vc.call.mic } }).catch(() => {})
       break
-    case 'vcall.state': if (l) l.remote = { cam: e.camera !== false, mic: e.mic !== false }; break
+    case 'vcall.state': if (l) l.remote = { cam: e.camera !== false, mic: e.mic !== false, slow: !!e.slow }; break
     case 'vcall.share':
       if (!l) break
       if (e.state === 'on') { l.share = 'on'; l.viewing = true; l.note = '' }
@@ -342,7 +343,15 @@ export function setCam(on) {
 }
 function sendState() {
   const c = vc.call
-  if (c) sendAll({ t: 'video.state', camera: c.cam, mic: c.mic })
+  if (c) sendAll({ t: 'video.state', camera: c.cam && !c.slow, mic: c.mic, slow: !!c.slow })
+}
+/** The connection became too slow for pictures (or has room again): say so here and there. */
+function slowNote(on) {
+  const c = vc.call
+  if (!c || c.slow === on) return
+  c.slow = on
+  if (c.cam) say(on ? 'Your camera is paused: the connection is too slow for pictures. Sound continues.' : 'Your camera is back on.')
+  sendState()
 }
 export async function pickCamera(id) {
   vc.devices.cam = id
@@ -405,7 +414,7 @@ export function videoEvent(e) {
       }
       break
     case 'vcall.bitrate': media.bitrate(e.bps, e.leg); break
-    case 'vcall.state': if (mine(e)) vc.call.remote = { cam: e.camera !== false, mic: e.mic !== false }; break
+    case 'vcall.state': if (mine(e)) vc.call.remote = { cam: e.camera !== false, mic: e.mic !== false, slow: !!e.slow }; break
     case 'vcall.hold': if (vc.call) { vc.call.hold = e.on; media.mic(vc.call.mic && !e.on); vc.call.words = e.on ? 'On hold during a phone call' : 'Connected' } break
     case 'vcall.problem': say(e.words); break
     case 'vcall.offer': case 'vcall.answer': case 'vcall.ice': media.signal(e); break
@@ -465,7 +474,7 @@ let cancelNextPick = false
 
 /** A decoder for one incoming track that draws into the canvas `target()` gives. */
 function drawer(screen, target, measure, leg) {
-  let dec = null, haveKey = false, asked = 0
+  let dec = null, haveKey = false, asked = 0, w = 0, h = 0, n = 0, at = performance.now(), fps = 0
   function fresh() {
     try { dec?.close() } catch { /* closed */ }
     haveKey = false
@@ -479,6 +488,7 @@ function drawer(screen, target, measure, leg) {
           if (vc.info?.selftest && frame.displayWidth >= 32 * BLOCK) measure(Date.now() % 2 ** 32 - readTime(rc))
         }
         if (screen) counts.shareShown++; else counts.shown++
+        w = frame.displayWidth; h = frame.displayHeight; n++
         frame.close()
       },
       error: () => { invoke('vc_keyframe', { screen, leg }).catch(() => {}); setTimeout(fresh) },
@@ -497,6 +507,12 @@ function drawer(screen, target, measure, leg) {
       haveKey = true
       try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })) } catch { invoke('vc_keyframe', { screen, leg }).catch(() => {}); fresh() }
     },
+    /** Size and pictures per second shown, for the call details panel. */
+    info() {
+      const now = performance.now(), secs = (now - at) / 1000
+      if (secs >= 1) { fps = Math.round(n / secs * 10) / 10; n = 0; at = now }
+      return n || fps ? { w, h, fps } : null
+    },
     /** The other side stopped: forget the last picture so it can never stay on screen. */
     clear() { const r = target(); if (r) { r.width = 2; r.height = 2 } haveKey = false },
     close() { try { dec?.close() } catch { /* closed */ } dec = null },
@@ -505,7 +521,10 @@ function drawer(screen, target, measure, leg) {
 
 /** One VP8 encoder (WebCodecs) whose frames go to the app on the camera or the screen track. */
 function encoder(screen) {
-  let enc = null, conf = null, wantKey = true, lastConf = 0
+  // `owed`: bits put out beyond what the rate allows so far (a leaky bucket). VP8 encoders
+  // overshoot their target, keyframes most of all; past half a second's worth, pictures are
+  // skipped until it drains, so a slow link gets fewer pictures instead of a growing queue.
+  let enc = null, conf = null, wantKey = true, lastConf = 0, owed = 0, drained = performance.now()
   return {
     get ready() { return !!enc && enc.encodeQueueSize <= 2 },
     configure(c) {
@@ -514,6 +533,7 @@ function encoder(screen) {
         enc = new VideoEncoder({
           output: (chunk) => {
             const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b)
+            owed += b.length * 8
             invoke('vc_frame', b, { headers: { 'x-ts': String(Math.max(0, Math.round(chunk.timestamp))), 'x-screen': screen ? '1' : '0' } }).catch(() => {})
           },
           error: (e) => { console.warn('encoder', e); enc = null },
@@ -523,13 +543,21 @@ function encoder(screen) {
       lastConf = performance.now(); wantKey = true
     },
     /** Follow the bandwidth estimate, but reconfigure (which costs a keyframe) at most every 5 s. */
-    rate(bps) {
+    rate(bps, fps) {
       if (!enc || !conf) return
-      if (Math.abs(bps - conf.bitrate) / conf.bitrate > 0.2 && performance.now() - lastConf > 5000) this.configure({ ...conf, bitrate: Math.round(bps) })
+      const fpsChanged = fps && fps !== conf.framerate
+      // Down within a second (the link is full now); up at most every 5 s.
+      const down = bps < conf.bitrate * 0.8, up = bps > conf.bitrate * 1.2
+      const wait = down ? 1000 : 5000
+      if ((fpsChanged || down || up) && performance.now() - lastConf > wait) this.configure({ ...conf, bitrate: Math.round(bps), ...(fps ? { framerate: fps } : {}) })
     },
+    get conf() { return conf },
     key() { wantKey = true },
     encode(source, ts) {
       if (!this.ready) return false
+      const now = performance.now()
+      owed = Math.max(0, owed - (conf?.bitrate ?? 0) * (now - drained) / 1000); drained = now
+      if (conf && owed > conf.bitrate * 0.5) return false
       const f = new VideoFrame(source, { timestamp: ts })
       enc.encode(f, { keyFrame: wantKey }); wantKey = false
       f.close()
@@ -565,14 +593,19 @@ function nativeMedia() {
   const bweByLeg = new Map()
   // The share being sent: { track, video, canvas, cx, enc, loop, size, n, cfg, stream }
   let sh = null
-  const budget = () => {
-    // The share gets most of the connection while it runs; the camera keeps enough for a face.
-    const camMax = size[1] >= 720 ? 2_500_000 : 1_200_000
-    if (!sh) return { cam: Math.max(150_000, Math.min(bwe * 0.85, camMax)), share: 0 }
-    const shareMax = sh.cfg.maxRes >= 1440 ? 4_000_000 : sh.cfg.maxRes >= 1080 ? 2_500_000 : 1_500_000
-    return { cam: Math.max(150_000, Math.min(bwe * 0.25, 600_000)), share: Math.max(300_000, Math.min(bwe * 0.65, shareMax)) }
+  // Sound first; the share keeps its sharpness and gives up pictures per second (adapt.js).
+  const budget = () => shareOut(bwe, { camLines: size[1], maxFps: vc.info?.maxFps ?? 30, dataSaver: !!vc.info?.dataSaver,
+    share: sh ? { lines: sh.size[1] || sh.cfg.maxRes, fps: sh.cfg.fps } : null })
+  let fb = fallback({ enabled: vc.info?.audioFallback ?? true }), lastCam = 0, lastShare = 0
+  function configureCam() { const b = budget(); cam.configure({ width: size[0], height: size[1], bitrate: b.cam, framerate: b.camFps }) }
+  /** What the call details panel shows of what we send. */
+  const sending = { cam: { w: 0, h: 0, fps: 0, n: 0 }, screen: { w: 0, h: 0, fps: 0, n: 0 }, paused: false, at: performance.now() }
+  function tally() {
+    const now = performance.now(), secs = (now - sending.at) / 1000
+    if (secs < 1) return
+    for (const k of ['cam', 'screen']) { sending[k].fps = Math.round(sending[k].n / secs * 10) / 10; sending[k].n = 0 }
+    sending.at = now
   }
-  function configureCam() { cam.configure({ width: size[0], height: size[1], bitrate: budget().cam, framerate: 30 }) }
   function draw(now) {
     const fake = vc.info?.fakeMedia
     if (fake) {
@@ -593,10 +626,18 @@ function nativeMedia() {
       sc.drawImage(canvas, 0, 0)
     }
     if (!stream && !fake) return
-    if (cam.encode(canvas, Math.round((now - t0) * 1000))) counts.sent++
+    if (sending.paused || !cam.conf) return
+    // At the rate the budget allows (the loop runs at 30).
+    if (now - lastCam < 1000 / (cam.conf.framerate ?? 30) - 4) return
+    lastCam = now
+    if (cam.encode(canvas, Math.round((now - t0) * 1000))) { counts.sent++; sending.cam.n++; sending.cam.w = size[0]; sending.cam.h = size[1] }
+    tally()
   }
   function drawShare(now) {
     if (!sh) return
+    const sfps = sh.enc.conf?.framerate ?? sh.cfg.fps
+    if (sh.size[0] && now - lastShare < 1000 / sfps - 4) return
+    lastShare = now
     const fake = vc.info?.fakeMedia
     const [sw, shh] = fake ? [1920, 1080] : [sh.video?.videoWidth ?? 0, sh.video?.videoHeight ?? 0]
     if (!sw || !shh) return
@@ -604,7 +645,8 @@ function nativeMedia() {
     if (want[0] !== sh.size[0] || want[1] !== sh.size[1]) {
       // A new size (another window, or a turned screen): new canvas size, new keyframe.
       sh.size = want; sh.canvas.width = want[0]; sh.canvas.height = want[1]
-      sh.enc.configure({ width: want[0], height: want[1], bitrate: budget().share, framerate: sh.cfg.fps, contentHint: 'detail' })
+      const b = budget()
+      sh.enc.configure({ width: want[0], height: want[1], bitrate: b.share, framerate: b.shareFps, contentHint: 'detail' })
     }
     sh.n++
     if (fake) {
@@ -613,7 +655,8 @@ function nativeMedia() {
     } else {
       sh.cx.drawImage(sh.video, 0, 0, want[0], want[1])
     }
-    if (sh.enc.encode(sh.canvas, Math.round((now - t0) * 1000))) counts.shareSent++
+    if (sh.enc.encode(sh.canvas, Math.round((now - t0) * 1000))) { counts.shareSent++; sending.screen.n++; sending.screen.w = want[0]; sending.screen.h = want[1] }
+    tally()
   }
   async function subscribe() {
     const { Channel } = await import('@tauri-apps/api/core')
@@ -637,8 +680,10 @@ function nativeMedia() {
   }
   return {
     async prepare(c) {
-      size = SIZES[vc.info?.maxRes] ?? SIZES[720]
-      if (!vc.info?.fakeMedia) size = SIZES[Math.min(vc.info?.maxRes ?? 720, 720)] // cameras rarely give more without a stall
+      const lines = vc.info?.dataSaver ? 360 : (vc.info?.maxRes ?? 720)
+      size = SIZES[lines] ?? SIZES[720]
+      if (!vc.info?.fakeMedia) size = SIZES[Math.min(lines, 720)] // cameras rarely give more without a stall
+      fb = fallback({ enabled: vc.info?.audioFallback ?? true }); sending.paused = false
       canvas.width = size[0]; canvas.height = size[1]
       t0 = performance.now()
       await subscribe()
@@ -662,12 +707,21 @@ function nativeMedia() {
     },
     mic(on) { invoke('vc_mute', { on: !on }).catch(() => {}) },
     connected() { cam.key() },
+    receiving() { const out = {}; for (const [leg, d] of inByLeg) out[leg] = { cam: d.cam.info(), screen: d.share.info() }; return out },
     keyframe(screen) { if (screen) sh?.enc.key(); else cam.key() },
     bitrate(b, leg) {
       bweByLeg.set(leg ?? 0, b)
       bwe = Math.min(...bweByLeg.values())
-      const x = budget(); cam.rate(x.cam); if (sh) sh.enc.rate(x.share)
+      const x = budget(); cam.rate(x.cam, x.camFps); if (sh) sh.enc.rate(x.share, x.shareFps)
+      // Too slow for pictures: the camera pauses and sound carries on; tried again later.
+      const was = sending.paused
+      sending.paused = fb.step(bwe, performance.now()) === 'pause'
+      if (sending.paused !== was) {
+        if (!sending.paused) cam.key()
+        slowNote(sending.paused)
+      }
     },
+    sending() { tally(); return { ...sending, camTarget: cam.conf?.bitrate ?? null, camFpsTarget: cam.conf?.framerate ?? null, bwe } },
     legGone(leg) { const d = inByLeg.get(leg); if (d) { d.cam.close(); d.share.close(); inByLeg.delete(leg) } bweByLeg.delete(leg) },
     signal() {},
     async shareStart(cfg, send) {
@@ -818,6 +872,8 @@ const media = {
   connected: () => media.e.connected(),
   keyframe: (screen) => media.e.keyframe(screen),
   bitrate: (b, leg) => media.e.bitrate(b, leg),
+  sending: () => media.e.sending?.() ?? null,
+  receiving: () => media.e.receiving?.() ?? {},
   legGone: (leg) => media.e.legGone?.(leg),
   signal: (e) => media.e.signal(e),
   stop: () => { for (const k in engines) engines[k].stop() },
@@ -834,13 +890,24 @@ export async function selftest() {
     await pairOpen()
     // Says yes to the code and answers the first call, as a person would.
     setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true); if (vc.incoming) acceptCall(false) }, 200)
+    // Three seconds into the second share, keep one received picture of the fictional screen, so
+    // the script can check its text is readable (OCR). Synthetic content only.
+    let shot = null, secondAt = 0
+    const shooter = setInterval(() => {
+      if (shot || vc.call?.share?.remote !== 'on' || counts.shareSessions.length !== 1) return
+      secondAt ||= performance.now()
+      if (performance.now() - secondAt > 3000 && surfaces.share?.width > 2) shot = surfaces.share.toDataURL('image/png')
+    }, 200)
     await until(() => vc.call?.phase === 'connected', 300_000)
     await until(() => vc.call?.path, 5000)
     const path = vc.call?.path
+    let toneDelay = null
+    const toner = setInterval(() => { if (vc.call?.stats?.toneDelayMs != null) toneDelay = vc.call.stats.toneDelayMs }, 500)
     // callee-share: also shares the fictional screen for 20 seconds, for a phone to view.
     if (mode === 'callee-share') { await wait(5000); await toggleShare(); await wait(20_000); endShare() }
     await until(() => !vc.call, 600_000)
-    report({ role: 'callee', path, sent: counts.sent, shown: counts.shown, delays: summary(counts.delays),
+    clearInterval(shooter); clearInterval(toner)
+    report({ role: 'callee', path, sent: counts.sent, shown: counts.shown, delays: summary(counts.delays), toneDelayMs: toneDelay, shareShot: shot,
       share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
   }
@@ -876,6 +943,7 @@ export async function selftest() {
   await wait(10_000)
   const fps = (counts.shown - s0) / 10, sentFps = (counts.sent - e0) / 10
   const st = vc.call?.stats, path = vc.call?.path
+  const out = media.sending()
   // Screen sharing: a cancelled system picker first, then two shares with a stop between. The
   // callee measures what arrives.
   const before = counts.shareSent
@@ -895,7 +963,7 @@ export async function selftest() {
   endShare()
   await wait(1500)
   hangUp()
-  report({ role: 'caller', found, path, how, connected: up, picture: pic, setupMs: setup, firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0),
+  report({ role: 'caller', found, path, how, connected: up, picture: pic, setupMs: setup, toneDelayMs: st?.toneDelayMs, lossIn: st?.lossIn, bweKbps: st?.bweKbps, camSent: out, camKbps: (st?.streams ?? []).filter((x) => x.dir === 'out').map((x) => `${x.kind} ${x.kbps}`).join(', '), firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0),
     share: { cancelled, sentFps: shareSentFps, secondShare: again } })
 }
 function summary(d) {
@@ -903,3 +971,6 @@ function summary(d) {
   const s = [...d].sort((a, b) => a - b), q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]
   return { n: s.length, median: q(0.5), p90: q(0.9), max: s[s.length - 1] }
 }
+
+/** For Call details: what we send, and what we receive on each leg (by leg number). */
+export function mediaInfo() { return { out: media.sending(), inn: media.receiving() } }

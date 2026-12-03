@@ -45,17 +45,19 @@ if [ $show = 0 ]; then
   export DISPLAY=":$n" GDK_BACKEND=x11 WAYLAND_DISPLAY=
 fi
 export TETHERLINK_FAKE_MEDIA=1
-TETHERLINK_DATA_DIR="$out/b" TETHERLINK_INSTANCE=loopb TETHERLINK_PEER_PORT=47132 TETHERLINK_SELFTEST=callee timeout 90 ./target/debug/tetherlink >"$out/b.log" 2>&1 &
+# CPU time of each copy over its whole run (/usr/bin/time), when available.
+timer=(); [ -x /usr/bin/time ] && timer=(/usr/bin/time -f "CPU %U %S %e")
+TETHERLINK_DATA_DIR="$out/b" TETHERLINK_INSTANCE=loopb TETHERLINK_PEER_PORT=47132 TETHERLINK_SELFTEST=callee timeout 90 "${timer[@]}" ./target/debug/tetherlink >"$out/b.log" 2>&1 &
 b=$!
 sleep 4
 only=""; [ $internet = 1 ] && only=1
-TETHERLINK_SIGNAL_ONLY=$only TETHERLINK_DATA_DIR="$out/a" TETHERLINK_INSTANCE=loopa TETHERLINK_PEER_PORT=47131 TETHERLINK_SELFTEST=caller:nearby timeout 85 ./target/debug/tetherlink >"$out/a.log" 2>&1 &
+TETHERLINK_SIGNAL_ONLY=$only TETHERLINK_DATA_DIR="$out/a" TETHERLINK_INSTANCE=loopa TETHERLINK_PEER_PORT=47131 TETHERLINK_SELFTEST=caller:nearby timeout 85 "${timer[@]}" ./target/debug/tetherlink >"$out/a.log" 2>&1 &
 a=$!
 wait $a || true
 wait $b || true
 if [ $internet = 1 ]; then kill -TERM $sig; wait $sig || true; fi
-python3 - "$out/a.log" "$out/b.log" "$internet" "$out/signal.log" <<'PY'
-import json, sys
+python3 - "$out/a.log" "$out/b.log" "$internet" "$out/signal.log" "$out" <<'PY'
+import json, sys, re, base64, subprocess, shutil
 def report(p):
     for l in open(p, errors="replace"):
         if l.startswith("SELFTEST "):
@@ -63,21 +65,42 @@ def report(p):
     sys.exit(f"no report from {p.split('/')[-1]}: the copy did not finish")
 a, b = report(sys.argv[1]), report(sys.argv[2])
 internet = sys.argv[3] == "1"
+import os
+shaped = bool(os.environ.get("TETHERLINK_TEST_NET"))
 if a.get("error"): sys.exit(f"FAIL {a['error']}")
 sa, sb = a.get("share") or {}, b.get("share") or {}
 d, sd = a.get("delays") or {}, sb.get("delays") or {}
 print(f"call: set up in {a.get('setupMs')} ms, first picture {a.get('firstPictureMs')} ms, camera {a.get('receivedFps')} fps, picture delay median {d.get('median')} ms, 90% {d.get('p90')} ms")
 print(f"share: sent {sa.get('sentFps')} fps; received " + ", ".join(f"{s['fps']} fps" for s in sb.get("sessions", [])) + f"; delay median {sd.get('median')} ms, 90% {sd.get('p90')} ms")
 print(f"share states seen by the viewer: {' → '.join(sb.get('states', []))}")
+print(f"caller's estimate at the end: {a.get('bweKbps')} kbit/s; sending {a.get('camKbps')} kbit/s; camera encoder set to {(a.get('camSent') or {}).get('camTarget')} bit/s at {(a.get('camSent') or {}).get('camFpsTarget')} fps; loss coming in {a.get('lossIn')}")
+print(f"sound: mouth-to-ear (test tone, to the playback buffer) caller hears {a.get('toneDelayMs')} ms, callee hears {b.get('toneDelayMs')} ms")
+def cpu(p):
+    m = re.findall(r"^CPU ([\d.]+) ([\d.]+) ([\d.]+)$", open(p, errors="replace").read(), re.M)
+    return f"{(float(m[-1][0]) + float(m[-1][1])) / float(m[-1][2]) * 100:.0f}% of one core over {float(m[-1][2]):.0f} s" if m else "?"
+print(f"CPU: caller {cpu(sys.argv[1])}, callee {cpu(sys.argv[2])} (debug build, whole run)")
+readable = None
+if b.get("shareShot") and shutil.which("tesseract"):
+    png = sys.argv[5] + "/share-received.png"  # synthetic screen; removed with the folder
+    open(png, "wb").write(base64.b64decode(b["shareShot"].split(",", 1)[1]))
+    text = subprocess.run(["tesseract", png, "-", "--psm", "3"], capture_output=True, text=True).stdout
+    # The words of the fictional screen's 26 px text (share.js drawFakeScreen), as OCR reads them.
+    want = "shared screen test pattern nothing here is real the quick brown fox jumps over lazy dog text should stay sharp".split()
+    got = set(re.findall(r"[a-z]+", text.lower()))
+    score = sum(w in got for w in want) / len(want)
+    readable = score >= 0.9
+    print(f"share text read back by OCR: {score:.0%} of the words" + ("" if readable else f" ({' '.join(text.split())[:300]!r})"))
 print(f"found by: {a.get('found')}; path: caller \"{a.get('path')}\", callee \"{b.get('path')}\"")
 checks = {
     "the copies found each other nearby (mDNS)": a.get("found") == "nearby",
     "the call connected with pictures": a.get("connected") and a.get("picture"),
     "a cancelled picker sent nothing": (sa.get("cancelled") or {}).get("framesSent") == 0 and (sa.get("cancelled") or {}).get("stateAfter") == "off",
     "the viewer was told it was cancelled": sb.get("states", [])[:2] == ["asking", "cancelled"],
-    "two shares arrived": len(sb.get("sessions", [])) == 2 and all(s["frames"] > 20 for s in sb["sessions"]),
+    # On a shaped network (scripts/video-measure.sh) a share sends fewer pictures on purpose.
+    "two shares arrived": len(sb.get("sessions", [])) == 2 and all(s["frames"] > (20 if not shaped else 5) for s in sb["sessions"]),
     "a second share started after the stop": sa.get("secondShare") == "on",
     "the last picture was cleared after each stop": sb.get("clearedAfterStop") == 2,
+    "the shared text arrived readable (OCR)": readable is not False,
 }
 if internet:
     import re

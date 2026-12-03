@@ -48,6 +48,10 @@ pub struct Jitter {
     target: usize,
     max: usize,
     pub lost: u32,
+    /// Slots concealed in a row with nothing waiting (a lost packet, not a pause).
+    missed: u32,
+    /// Slots played since the queue was last trimmed back toward the target.
+    since_trim: u32,
 }
 pub enum Slot {
     Packet(Vec<u8>),
@@ -56,7 +60,7 @@ pub enum Slot {
 }
 impl Jitter {
     pub fn new(target: usize, max: usize) -> Self {
-        Self { q: BTreeMap::new(), next: None, playing: false, target, max, lost: 0 }
+        Self { q: BTreeMap::new(), next: None, playing: false, target, max, lost: 0, missed: 0, since_trim: 0 }
     }
     pub fn push(&mut self, ts: u64, data: Vec<u8>) {
         if self.next.is_some_and(|n| ts < n) {
@@ -77,15 +81,32 @@ impl Jitter {
             self.playing = true;
             self.next = self.q.keys().next().copied();
         }
-        let Some(n) = self.next else { return Slot::Silence };
+        let Some(mut n) = self.next else { return Slot::Silence };
+        // More waiting than the target (it grew after a burst): skip one slot every half second,
+        // or every 100 ms when far above it, so the delay comes back down instead of staying high.
+        self.since_trim += 1;
+        let every = if self.q.len() > self.target + 4 { 5 } else { 25 };
+        if self.q.len() > self.target + 1 && self.since_trim >= every {
+            if let Some(first) = self.q.keys().next().copied() { self.q.remove(&first); n = first + TICKS; }
+            self.since_trim = 0;
+        }
         if let Some(p) = self.q.remove(&n) {
             self.next = Some(n + TICKS);
+            self.missed = 0;
             return Slot::Packet(p);
         }
         if self.q.is_empty() {
-            // Ran dry: wait to refill instead of concealing silence forever.
+            // Nothing waiting: a lost packet (conceal it and keep time), or, after 3 slots, a
+            // pause (wait to refill instead of concealing silence forever).
+            self.missed += 1;
+            if self.missed <= 3 {
+                self.lost += 1;
+                self.next = Some(n + TICKS);
+                return Slot::Lost;
+            }
             self.playing = false;
             self.next = None;
+            self.missed = 0;
             return Slot::Silence;
         }
         // A gap with later packets waiting: conceal it, or jump when the gap is long.
@@ -319,7 +340,57 @@ pub struct Tone {
     pub heard: Arc<AtomicU32>,
     /// What arrived from each leg, for tests of group calls.
     pub heard_from: Arc<Mutex<HashMap<u32, u32>>>,
+    /// Mouth-to-ear delays measured on the beeps, milliseconds (the last 50).
+    pub delays: Arc<Mutex<Vec<u32>>>,
     dec: std::sync::Mutex<HashMap<u32, opus::Decoder>>,
+    play: Sender<Play>,
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+/// The beep: the first 100 ms of every second of the clock, so a copy on the same computer can
+/// tell how late it comes out.
+fn beeping(ms: u64) -> bool { ms % 1000 < 100 }
+
+/// Plays what arrives as the speaker would (each person through a jitter buffer and decoder, a
+/// 20 ms slot at a time) but into nothing, and times when each beep comes out: from the moment the
+/// sound was "captured" to the moment it would reach the speaker, plus the 10 ms playback buffer
+/// the real speaker uses. Not included: the microphone's 10 ms capture buffer, the echo canceller
+/// and the sound card's own delay.
+fn tone_playout(rx: Receiver<Play>, stop: Arc<AtomicBool>, delays: Arc<Mutex<Vec<u32>>>) {
+    let mut mixer = Mixer::default();
+    let mut lv = HashMap::new();
+    let mut quiet_since: u64 = 0;
+    let mut loud = false;
+    let begin = std::time::Instant::now();
+    let mut k = 0u64;
+    while !stop.load(Ordering::Relaxed) {
+        while let Ok(p) = rx.try_recv() {
+            match p { Play::Packet(l, ts, d) => mixer.push(l, ts, d), Play::Forget(l) => mixer.forget(l) }
+        }
+        if let Some(pcm) = mixer.next(&HashMap::new(), &mut lv) {
+            let out_at = wall_ms() + 10;
+            for (i, x) in pcm.iter().enumerate() {
+                let at = out_at + (i as u64 * 1000 / RATE as u64);
+                if x.abs() > 0.05 {
+                    if !loud && at.saturating_sub(quiet_since) > 300 {
+                        // The beep began at the last whole second of the clock.
+                        let d = (at % 1000) as u32;
+                        let mut v = delays.lock().unwrap_or_else(|e| e.into_inner());
+                        v.push(d);
+                        if v.len() > 50 { v.remove(0); }
+                    }
+                    loud = true;
+                } else if loud {
+                    loud = false; quiet_since = at;
+                }
+            }
+        }
+        k += 1;
+        let due = begin + Duration::from_millis(k * 20);
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+    }
 }
 impl Tone {
     pub fn start(net: Fan) -> Self {
@@ -333,9 +404,12 @@ impl Tone {
             let mut k = 0u64;
             while !s.load(Ordering::Relaxed) {
                 let quiet = m.load(Ordering::Relaxed);
+                // These 20 ms were "heard by the microphone" just now: from 20 ms ago to now.
+                let from = wall_ms().saturating_sub(20);
                 let pcm: Vec<f32> = (0..PACKET).map(|i| {
                     let t = (k as usize * PACKET + i) as f32 / RATE as f32;
-                    if quiet { 0.0 } else { 0.2 * (t * 440.0 * std::f32::consts::TAU).sin() }
+                    let ms = from + (i as u64 * 1000 / RATE as u64);
+                    if quiet || !beeping(ms) { 0.0 } else { 0.2 * (t * 440.0 * std::f32::consts::TAU).sin() }
                 }).collect();
                 if let Ok(n) = enc.encode_float(&pcm, &mut out) {
                     send_all(&net, &out[..n], k * TICKS);
@@ -345,9 +419,20 @@ impl Tone {
                 std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
             }
         });
-        Self { stop, muted, heard: Default::default(), heard_from: Default::default(), dec: Default::default() }
+        let (play, rx) = mpsc::channel();
+        let delays: Arc<Mutex<Vec<u32>>> = Default::default();
+        let (s2, d2) = (stop.clone(), delays.clone());
+        let _ = std::thread::Builder::new().name("tl-video-tone-out".into()).spawn(move || tone_playout(rx, s2, d2));
+        Self { stop, muted, heard: Default::default(), heard_from: Default::default(), delays, dec: Default::default(), play }
     }
-    pub fn received(&self, leg: u32, _ts48: u64, data: Vec<u8>) {
+    /// The middle of the measured mouth-to-ear delays, if any.
+    pub fn delay_ms(&self) -> Option<u32> {
+        let mut v = self.delays.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        v.sort_unstable();
+        v.get(v.len() / 2).copied()
+    }
+    pub fn received(&self, leg: u32, ts48: u64, data: Vec<u8>) {
+        let _ = self.play.send(Play::Packet(leg, ts48, data.clone()));
         let mut pcm = vec![0f32; PACKET * 3];
         let mut decs = self.dec.lock().unwrap_or_else(|e| e.into_inner());
         let d = match decs.entry(leg) {
@@ -387,13 +472,29 @@ mod tests {
         j.push(4 * TICKS, vec![4]);
         assert_eq!((n(j.pop()), n(j.pop())), (-1, 4), "3 lost: concealed");
         j.push(3 * TICKS, vec![3]);
-        assert_eq!(n(j.pop()), -2, "a late packet is dropped, and the buffer refills");
+        assert_eq!(n(j.pop()), -1, "a late packet is dropped; nothing waiting is a lost packet: concealed, time kept");
+        assert_eq!((n(j.pop()), n(j.pop()), n(j.pop())), (-1, -1, -2), "after 3 slots it is a pause: the buffer refills");
         for i in 10..20 { j.push(i * TICKS, vec![i as u8]); }
         assert_eq!(n(j.pop()), 14, "too deep: the oldest were dropped to keep the delay small");
         assert_eq!(j.depth_ms(), 100);
         j.push(40 * TICKS, vec![40]);
         for _ in 15..20 { j.pop(); }
         assert_eq!(n(j.pop()), 40, "a long gap is skipped, not concealed");
+    }
+    #[test]
+    fn jitter_buffer_comes_back_down_after_a_burst() {
+        // One packet lost now and then must not leave the delay higher each time.
+        let mut j = Jitter::new(2, 10);
+        let mut t = 0u64;
+        for _ in 0..2 { j.push(t * TICKS, vec![0]); t += 1; }
+        for step in 0..500u64 {
+            if step % 20 != 7 { j.push(t * TICKS, vec![0]); }
+            t += 1;
+            j.pop();
+            // A burst of 6 at once (a stalled network catching up) every 100 slots, then 2 s without.
+            if step % 100 == 50 && step < 400 { for _ in 0..6 { j.push(t * TICKS, vec![0]); t += 1; } }
+        }
+        assert!(j.depth_ms() <= 60, "back near the target: {} ms waiting", j.depth_ms());
     }
     #[test]
     fn the_mixer_plays_everyone_at_their_own_volume() {
