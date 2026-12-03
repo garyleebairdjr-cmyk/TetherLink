@@ -1,0 +1,136 @@
+<!doctype html>
+<!-- THROWAWAY spike. Probes WebRTC in the current webview with synthetic media only. -->
+<meta charset="utf-8"><title>probe</title>
+<body><canvas id="c" width="640" height="360"></canvas><video id="v" autoplay muted playsinline></video>
+<script type="module">
+const R = {ua: navigator.userAgent, secure: window.isSecureContext};
+const log = (k, v) => { R[k] = v; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const has = {
+  RTCPeerConnection: typeof RTCPeerConnection, mediaDevices: typeof navigator.mediaDevices,
+  getUserMedia: typeof navigator.mediaDevices?.getUserMedia, getDisplayMedia: typeof navigator.mediaDevices?.getDisplayMedia,
+  RTCRtpScriptTransform: typeof window.RTCRtpScriptTransform,
+  createEncodedStreams: typeof window.RTCRtpSender?.prototype?.createEncodedStreams,
+  captureStream: typeof HTMLCanvasElement.prototype.captureStream,
+  AudioWorklet: typeof window.AudioWorkletNode, WebAssembly: typeof WebAssembly,
+  MediaStreamTrackProcessor: typeof window.MediaStreamTrackProcessor, VideoEncoder: typeof window.VideoEncoder,
+  contentHint: 'contentHint' in (window.MediaStreamTrack?.prototype ?? {}),
+};
+log('has', has);
+try { log('videoCodecs', RTCRtpSender.getCapabilities('video').codecs.map(c => c.mimeType + (c.sdpFmtpLine ? ' ' + c.sdpFmtpLine : ''))); } catch (e) { log('videoCodecs', 'ERR ' + e); }
+try { log('audioCodecs', [...new Set(RTCRtpSender.getCapabilities('audio').codecs.map(c => c.mimeType))]); } catch (e) { log('audioCodecs', 'ERR ' + e); }
+try { log('constraints', navigator.mediaDevices.getSupportedConstraints()); } catch (e) { log('constraints', 'ERR ' + e); }
+
+// Synthetic video: a moving pattern with a frame number.
+const c = document.getElementById('c'), g = c.getContext('2d');
+let n = 0;
+setInterval(() => { n++; g.fillStyle = `hsl(${n * 7 % 360} 60% 40%)`; g.fillRect(0, 0, 640, 360);
+  g.fillStyle = '#fff'; g.font = '48px monospace'; g.fillText('frame ' + n, 40, 200); }, 33);
+
+async function loop(name, stream, opts = {}) {
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
+  const got = new Promise(res => { b.ontrack = e => res(e); });
+  for (const t of stream.getTracks()) {
+    if (opts.hint && t.kind === 'video') t.contentHint = opts.hint;
+    const s = a.addTrack(t, stream);
+    if (opts.transform) {
+      if (window.RTCRtpScriptTransform) s.transform = new RTCRtpScriptTransform(opts.worker, {side: 'send'});
+      else if (s.createEncodedStreams) { const {readable, writable} = s.createEncodedStreams(); readable.pipeThrough(xor()).pipeTo(writable); }
+    }
+  }
+  if (opts.transform) b.ontrack = (orig => e => { const r = e.receiver;
+      if (window.RTCRtpScriptTransform) r.transform = new RTCRtpScriptTransform(opts.worker, {side: 'recv'});
+      else if (r.createEncodedStreams) { const {readable, writable} = r.createEncodedStreams(); readable.pipeThrough(xor()).pipeTo(writable); }
+      orig(e); })(b.ontrack);
+  await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+  const fp = /a=fingerprint:(\S+) /.exec(a.localDescription.sdp)?.[1];
+  await Promise.race([got, sleep(5000)]);
+  await sleep(3000);
+  const out = {state: a.connectionState, dtlsHash: fp};
+  (await b.getStats()).forEach(s => { if (s.type === 'inbound-rtp') out[s.kind] = {packets: s.packetsReceived, framesDecoded: s.framesDecoded, w: s.frameWidth, h: s.frameHeight, fps: s.framesPerSecond, codec: s.codecId, decoder: s.decoderImplementation}; });
+  (await a.getStats()).forEach(s => { if (s.type === 'outbound-rtp' && s.kind === 'video') out.encoder = s.encoderImplementation; if (s.type === 'codec' && s.mimeType?.startsWith('video')) out.codecs = (out.codecs || []).concat(s.mimeType); if (s.type === 'candidate-pair' && s.state === 'succeeded') out.pair = true; });
+  a.close(); b.close();
+  log(name, out);
+}
+function xor() { return new TransformStream({transform(f, c) { const d = new Uint8Array(f.data); for (let i = 0; i < d.length; i++) d[i] ^= 0x5a; f.data = d.buffer; c.enqueue(f); }}); }
+
+async function step(name, fn) { try { await fn(); } catch (e) { log(name, 'ERR ' + (e.name || '') + ': ' + e.message); } }
+
+await step('loopCanvas', async () => {
+  const ac = new AudioContext(); const o = ac.createOscillator(); const d = ac.createMediaStreamDestination(); o.connect(d); o.start();
+  const s = c.captureStream(30); s.addTrack(d.stream.getAudioTracks()[0]); await loop('loopCanvas', s);
+});
+await step('loopCanvasDetailHint', () => loop('loopCanvasDetailHint', c.captureStream(15), {hint: 'detail'}));
+await step('loopE2E', async () => {
+  const src = `onrtctransform = e => { const t = e.transformer; t.readable.pipeThrough(new TransformStream({transform(f, c) { const d = new Uint8Array(f.data); for (let i = 0; i < d.length; i++) d[i] ^= 0x5a; f.data = d.buffer; c.enqueue(f); }})).pipeTo(t.writable); };`;
+  const worker = window.RTCRtpScriptTransform ? new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'}))) : null;
+  await loop('loopE2E', c.captureStream(30), {transform: true, worker});
+});
+await step('simulcast', async () => {
+  const pc = new RTCPeerConnection();
+  const t = pc.addTransceiver(c.captureStream(30).getVideoTracks()[0], {sendEncodings: [{rid: 'q', scaleResolutionDownBy: 4}, {rid: 'h', scaleResolutionDownBy: 2}, {rid: 'f'}]});
+  await pc.setLocalDescription();
+  log('simulcast', {encodings: t.sender.getParameters().encodings.length, sdpHasSimulcast: /a=simulcast/.test(pc.localDescription.sdp)}); pc.close();
+});
+await step('getUserMedia', async () => {
+  const s = await navigator.mediaDevices.getUserMedia({video: true, audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  const v = s.getVideoTracks()[0], a = s.getAudioTracks()[0];
+  log('getUserMediaOk', {video: !!v, audio: !!a, settings: {w: v?.getSettings().width, h: v?.getSettings().height, ec: a?.getSettings().echoCancellation, ns: a?.getSettings().noiseSuppression, agc: a?.getSettings().autoGainControl}});
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  log('devices', devs.map(d => d.kind)); // kinds only, never labels
+  if (window.RTCPeerConnection) await loop('loopUserMedia', s);
+  else await webcodecs('wcUserMedia', s.getVideoTracks()[0]);
+  s.getTracks().forEach(t => t.stop());
+});
+await step('webcodecsSupport', async () => {
+  const out = {};
+  for (const codec of ['vp8', 'vp09.00.10.08', 'avc1.42001f', 'avc1.640028', 'av01.0.04M.08', 'hvc1.1.6.L93.B0'])
+    for (const hw of ['prefer-hardware', 'prefer-software']) {
+      try { out[codec + ' ' + hw] = [(await VideoEncoder.isConfigSupported({codec, width: 1280, height: 720, bitrate: 1.5e6, framerate: 30, hardwareAcceleration: hw, latencyMode: 'realtime'})).supported,
+                                    (await VideoDecoder.isConfigSupported({codec, hardwareAcceleration: hw})).supported]; } catch (e) { out[codec + ' ' + hw] = 'ERR ' + e.message; }
+    }
+  for (const codec of ['opus']) try { out[codec] = [(await AudioEncoder.isConfigSupported({codec, sampleRate: 48000, numberOfChannels: 1, bitrate: 32000})).supported, (await AudioDecoder.isConfigSupported({codec, sampleRate: 48000, numberOfChannels: 1})).supported]; } catch (e) { out[codec] = 'ERR ' + e.message; }
+  log('webcodecsSupport', out);
+});
+await step('wcCanvas', () => webcodecs('wcCanvas', null));
+window.__gdm = () => step('getDisplayMedia', async () => {
+  const s = await navigator.mediaDevices.getDisplayMedia({video: {cursor: 'always'}, audio: false});
+  const v = s.getVideoTracks()[0];
+  log('getDisplayMediaOk', {video: !!v, settings: {w: v.getSettings().width, h: v.getSettings().height, displaySurface: v.getSettings().displaySurface, cursor: v.getSettings().cursor}});
+  await webcodecs('wcDisplay', v); s.getTracks().forEach(t => t.stop());
+}).then(done);
+// Encode then decode a source with WebCodecs; frames come from a <video> element (no MediaStreamTrackProcessor here).
+async function webcodecs(name, track, via) {
+  let src = track ? Object.assign(document.createElement('video'), {muted: true, playsInline: true, srcObject: new MediaStream([track])}) : c;
+  if (track) await src.play();
+  if (via) { const cc = new OffscreenCanvas(via.videoWidth || 640, via.videoHeight || 480), cg = cc.getContext('2d');
+    const draw = () => { cg.drawImage(via, 0, 0); }; setInterval(draw, 30); draw(); src = cc; R[name + 'Src'] = [cc.width, cc.height]; }
+  let decoded = 0, bytes = 0, chunks = 0, keys = 0, size = null; const t0 = performance.now(); let lat = [];
+  const sent = new Map();
+  const dec = new VideoDecoder({output: f => { decoded++; size = [f.displayWidth, f.displayHeight]; lat.push(performance.now() - sent.get(f.timestamp)); f.close(); }, error: e => log(name + 'DecErr', e.message)});
+  dec.configure({codec: 'vp8'});
+  const enc = new VideoEncoder({output: (ch, md) => { chunks++; bytes += ch.byteLength; if (ch.type === 'key') keys++; dec.decode(ch); }, error: e => log(name + 'EncErr', e.message)});
+  enc.configure({codec: 'vp8', width: 1280, height: 720, bitrate: 1.5e6, framerate: 30, latencyMode: 'realtime'});
+  for (let i = 0; i < 90; i++) {
+    const ts = Math.round(performance.now() * 1000); sent.set(ts, performance.now());
+    let f; try { f = new VideoFrame(src, {timestamp: ts}); enc.encode(f, {keyFrame: i % 60 === 0}); }
+    catch (e) { R[name + 'Direct'] = 'ERR ' + e.message; }
+    if (enc.state === 'closed' || R[name + 'EncErr']) { // fall back: copy through a canvas
+      R[name + 'EncErr'] = undefined; f?.close(); return webcodecs(name + 'ViaCanvas', null, src); }
+    f.close();
+    await sleep(33);
+  }
+  await enc.flush(); await dec.flush();
+  lat.sort((a, b) => a - b);
+  log(name, {encoded: chunks, keys, decoded, kbps: Math.round(bytes * 8 / ((performance.now() - t0))), size, medianEncDecMs: Math.round(lat[lat.length >> 1])});
+}
+async function done() {
+const body = JSON.stringify(R);
+if (window.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__.invoke('video_spike_result', {json: body});
+else fetch('/result', {method: 'POST', body});
+}
+if (!location.search.includes('gdm')) await done();
+</script>

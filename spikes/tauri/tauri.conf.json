@@ -1,0 +1,8 @@
+{
+  "productName": "video-spike",
+  "version": "0.0.0",
+  "identifier": "link.tether.videospike",
+  "build": { "frontendDist": "../webview" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}

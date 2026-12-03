@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- THROWAWAY spike. Chromium (libwebrtc) sends its fake camera and microphone to str0m, which echoes them back. -->
+<meta charset="utf-8"><title>interop</title>
+<script type="module">
+const R = {};
+const s = await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480}, audio: true});
+const pc = new RTCPeerConnection();
+for (const t of s.getTracks()) pc.addTransceiver(t, {direction: 'sendrecv', streams: [s]});
+const t0 = performance.now();
+await pc.setLocalDescription();
+await new Promise(r => { if (pc.iceGatheringState === 'complete') r(); pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r(); setTimeout(r, 2000); });
+const res = await fetch('/offer', {method: 'POST', body: JSON.stringify({type: 'offer', sdp: pc.localDescription.sdp})});
+await pc.setRemoteDescription(await res.json());
+pc.onconnectionstatechange = () => { if (pc.connectionState === 'connected') R.connectedMs = Math.round(performance.now() - t0); };
+await new Promise(r => setTimeout(r, 8000));
+(await pc.getStats()).forEach(x => {
+  if (x.type === 'inbound-rtp') R['in_' + x.kind] = {packets: x.packetsReceived, framesDecoded: x.framesDecoded, w: x.frameWidth, h: x.frameHeight, fps: x.framesPerSecond};
+  if (x.type === 'codec') (R.codecs ??= []).push(x.mimeType);
+  if (x.type === 'transport') R.dtls = {state: x.dtlsState, cipher: x.dtlsCipher, srtp: x.srtpCipher, tls: x.tlsVersion};
+});
+R.state = pc.connectionState;
+window.__result = R;
+</script>
