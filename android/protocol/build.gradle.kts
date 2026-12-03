@@ -19,6 +19,7 @@ tasks.test {
     useJUnitPlatform()
     // Set by scripts/test.sh; the interop test is skipped without it.
     System.getenv("TETHERLINK_INTEROP")?.let { environment("TETHERLINK_INTEROP", it); inputs.file(it) }
+    System.getenv("TETHERLINK_VPEER")?.let { environment("TETHERLINK_VPEER", it); inputs.file(it) }
     inputs.dir(rootProject.file("../testvectors"))
     testLogging { events("passed", "skipped", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

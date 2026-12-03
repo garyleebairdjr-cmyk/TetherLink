@@ -21,10 +21,11 @@ val JsonObject.type get() = str("t")
 object Frame {
     const val MAX = 4 * 1024 * 1024
 
-    fun read(i: InputStream): JsonObject {
+    /** [max] is smaller for peers that are not authenticated yet. */
+    fun read(i: InputStream, max: Int = MAX): JsonObject {
         val d = DataInputStream(i)
         val n = d.readInt()
-        if (n < 0 || n > MAX) throw ProtocolException("frame too large")
+        if (n < 0 || n > max) throw ProtocolException("frame too large")
         // Grows as bytes arrive, so a bogus length alone cannot exhaust memory.
         val out = ByteArrayOutputStream(minOf(n, 65536))
         val buf = ByteArray(16384)
@@ -55,9 +56,12 @@ class DeviceKey(val key: PrivateKey, val cert: X509Certificate) {
  * TLS 1.3 client over any pair of streams (TCP or Bluetooth).
  * [pin] is the only accepted server certificate; null accepts any and is for code pairing only.
  */
-class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream, key: DeviceKey, pin: ByteArray?) : Closeable {
-    private val engine: SSLEngine = context(key, pin).createSSLEngine().apply {
-        useClientMode = true
+class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream, key: DeviceKey, pin: ByteArray?, server: Boolean = false) : Closeable {
+    private val engine: SSLEngine = context(key, pin, server).createSSLEngine().apply {
+        useClientMode = !server
+        // As a server (video-call contacts only), any client certificate is let in here; the
+        // caller then checks it against the contact list before anything else is said.
+        if (server) needClientAuth = true
         enabledProtocols = arrayOf("TLSv1.3")
     }
     private val writeLock = java.util.concurrent.locks.ReentrantLock()
@@ -66,6 +70,8 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
     private val wrapOut = ByteBuffer.allocate(engine.session.packetBufferSize * 2)
     @Volatile private var eof = false
     lateinit var peer: ByteArray private set
+    /** The other side's certificate (DER). */
+    lateinit var peerCert: ByteArray private set
 
     fun handshake() {
         engine.beginHandshake()
@@ -78,7 +84,8 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
             }
         }
         if (engine.session.protocol != "TLSv1.3") throw ProtocolException("TLS 1.3 required")
-        peer = Crypto.fingerprint(engine.session.peerCertificates[0].encoded)
+        peerCert = engine.session.peerCertificates[0].encoded
+        peer = Crypto.fingerprint(peerCert)
     }
 
     val input: InputStream = object : InputStream() {
@@ -161,13 +168,14 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
     companion object {
         private val EMPTY: ByteBuffer get() = ByteBuffer.allocate(0)
 
-        private fun context(k: DeviceKey, pin: ByteArray?): SSLContext {
+        private fun context(k: DeviceKey, pin: ByteArray?, server: Boolean): SSLContext {
             val km = object : X509ExtendedKeyManager() {
                 override fun getClientAliases(t: String?, i: Array<Principal>?) = arrayOf("device")
                 override fun chooseClientAlias(t: Array<String>?, i: Array<Principal>?, s: Socket?) = "device"
                 override fun chooseEngineClientAlias(t: Array<String>?, i: Array<Principal>?, e: SSLEngine?) = "device"
-                override fun getServerAliases(t: String?, i: Array<Principal>?): Array<String>? = null
-                override fun chooseServerAlias(t: String?, i: Array<Principal>?, s: Socket?): String? = null
+                override fun getServerAliases(t: String?, i: Array<Principal>?): Array<String>? = if (server) arrayOf("device") else null
+                override fun chooseServerAlias(t: String?, i: Array<Principal>?, s: Socket?): String? = if (server) "device" else null
+                override fun chooseEngineServerAlias(t: String?, i: Array<Principal>?, e: SSLEngine?): String? = if (server) "device" else null
                 override fun getCertificateChain(a: String?) = arrayOf(k.cert)
                 override fun getPrivateKey(a: String?) = k.key
             }
@@ -181,9 +189,10 @@ class TlsStream(private val rawIn: InputStream, private val rawOut: OutputStream
                 override fun checkServerTrusted(c: Array<X509Certificate>, a: String) = check(c)
                 override fun checkServerTrusted(c: Array<X509Certificate>, a: String, s: Socket?) = check(c)
                 override fun checkServerTrusted(c: Array<X509Certificate>, a: String, e: SSLEngine?) = check(c)
-                override fun checkClientTrusted(c: Array<X509Certificate>, a: String) = throw CertificateException()
-                override fun checkClientTrusted(c: Array<X509Certificate>, a: String, s: Socket?) = throw CertificateException()
-                override fun checkClientTrusted(c: Array<X509Certificate>, a: String, e: SSLEngine?) = throw CertificateException()
+                private fun client(c: Array<X509Certificate>) { if (!server || c.isEmpty()) throw CertificateException() }
+                override fun checkClientTrusted(c: Array<X509Certificate>, a: String) = client(c)
+                override fun checkClientTrusted(c: Array<X509Certificate>, a: String, s: Socket?) = client(c)
+                override fun checkClientTrusted(c: Array<X509Certificate>, a: String, e: SSLEngine?) = client(c)
                 override fun getAcceptedIssuers() = arrayOf<X509Certificate>()
             }
             return SSLContext.getInstance("TLSv1.3").apply { init(arrayOf(km), arrayOf(tm), null) }

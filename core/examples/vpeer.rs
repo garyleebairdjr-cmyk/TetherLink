@@ -1,0 +1,53 @@
+//! Test helper for the Kotlin video-call interop test: a real core::vlink on a loopback port.
+//! Prints PORT, FP, then EVENT lines. Commands on stdin, one per line:
+//! link | yes | no | pairlink <text> | paircode <addr> | call <fp> <kind> | accept <room> | hangup <room> | sdp <room> <base64 sdp> | contacts | quit
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::io::{BufRead, Write};
+use tetherlink_core::{hub::Hub, pairing::{b64, unb64_32}, vlink::{room_from, Peers}};
+
+fn say(s: String) {
+    println!("{s}");
+    std::io::stdout().flush().unwrap();
+}
+
+#[tokio::main]
+async fn main() {
+    let dir = std::env::args().nth(1).expect("data directory");
+    let p = Peers::new(Hub::new(dir.as_ref(), "Desktop test").unwrap());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    *p.addrs.lock().unwrap() = vec![addr.clone()];
+    say(format!("PORT {}", l.local_addr().unwrap().port()));
+    say(format!("FP {}", b64(&p.hub.identity.fingerprint())));
+    tokio::spawn(p.clone().run(l));
+    let mut ev = p.events();
+    tokio::spawn(async move { while let Ok(e) = ev.recv().await { say(format!("EVENT {e}")) } });
+    let rt = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let w: Vec<&str> = line.splitn(3, ' ').collect();
+            let arg = |i: usize| w.get(i).copied().unwrap_or("").to_string();
+            let p = p.clone();
+            match w[0] {
+                "link" => say(format!("LINK {}", p.open_pairing())),
+                "yes" => p.answer_code(true),
+                "no" => p.answer_code(false),
+                "pairlink" => { let t = arg(1); rt.spawn(async move { say(match p.pair_qr(&t).await { Ok(n) => format!("PAIRED {n}"), Err(e) => format!("ERR {e}") }) }); }
+                "paircode" => { let a = arg(1); rt.spawn(async move { say(match p.pair_code_with(&a).await { Ok(n) => format!("PAIRED {n}"), Err(e) => format!("ERR {e}") }) }); }
+                "call" => {
+                    let (fp, kind) = (unb64_32(&arg(1)).unwrap(), arg(2));
+                    rt.spawn(async move { say(match p.call(&fp, &kind).await { Ok(r) => format!("ROOM {r}"), Err(e) => format!("ERR {e}") }) });
+                }
+                "accept" => say(format!("ACCEPTED {}", p.accept(&room_from(&arg(1)).unwrap(), false))),
+                "hangup" => p.hangup(&room_from(&arg(1)).unwrap()),
+                "sdp" => {
+                    let sdp = String::from_utf8(STANDARD.decode(arg(2)).unwrap()).unwrap();
+                    say(match p.send_sdp(&room_from(&arg(1)).unwrap(), &sdp) { Ok(()) => "SDP sent".into(), Err(e) => format!("ERR {e}") });
+                }
+                "contacts" => say(format!("CONTACTS {}", p.contacts())),
+                _ => std::process::exit(0),
+            }
+        }
+        std::process::exit(0);
+    }).await.unwrap();
+}
