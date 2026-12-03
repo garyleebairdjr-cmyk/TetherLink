@@ -952,7 +952,11 @@ mod tests {
 
     /// The tested maximum (docs/LIMITS.md): eight installs, every seat of the server taken, all
     /// sending pictures and sound at once on this one computer; a ninth is refused by the room.
+    /// Sixteen media sessions need the whole CPU, so scripts/test.sh runs this one on its own
+    /// after the rest (`cargo test -p tetherlink -- --ignored eight_through`); next to the other
+    /// tests the synthetic senders, which ignore the bandwidth estimate, fall behind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[ignore = "needs the whole CPU: scripts/test.sh runs it on its own"]
     async fn eight_through_the_group_call_server_is_the_most_and_a_ninth_is_refused() {
         let _turn = HEAVY.lock().await;
         let (all, sfu) = sfu_call(8, b"CHANGE_ME-not-a-real-secret-only-for-tests").await;
@@ -979,7 +983,7 @@ mod tests {
         }
         eprintln!("eight through the server: the fewest pictures any install got from any other was {least} of 25; {} forwarded",
             sfu.counters.frames.load(Ordering::Relaxed));
-        assert!(least >= 15, "fewest pictures from one person: {least}");
+        assert_eq!(least, 25, "every picture from every person arrives");
         let ninth = side("Laptop 9").await;
         let q = all[0].peers.open_pairing();
         ninth.peers.pair_qr(&q).await.unwrap();
