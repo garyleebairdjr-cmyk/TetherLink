@@ -364,7 +364,7 @@ the group-call server: [VIDEO_SELFHOST.md](VIDEO_SELFHOST.md) §1b.
   sent; a guest on another network joins through the signaling server; a one-to-one call becomes
   a group call; a roster entry whose certificate does not match its fingerprint is dropped.
 - `core/src/sframe.rs`: a frame round trip, a changed frame refused, a new key locks out whoever
-  only had the old one, join tokens (wrong room, wrong device, expired, wrong secret).
+  only had the old one, join tokens (refused when another device's, expired, changed, or checked with another secret).
 - `cargo test video::` (desktop), real str0m sessions on loopback:
   - **four in a mesh**: everyone gets everyone's numbered pictures and test tone on that person's
     leg; one shares a synthetic screen, the others get it as a screen, nothing after Stop; the host
