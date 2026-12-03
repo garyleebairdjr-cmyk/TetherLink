@@ -63,3 +63,16 @@
   cellular call audio, so Bluetooth is the only way.
 - **Clipboard and files** over the existing connection. Android blocks background clipboard
   reads, so phone to computer needs a tap.
+
+## Packages and platforms
+
+- **AppImage** cannot install the firewall helper or its polkit rule, so it cannot open the Wi-Fi
+  port by itself. Settings → Connection still checks the firewall and writes the change for an
+  administrator. The `.deb` and `.rpm` install the helper.
+- **RPM** asks no questions at install (RPM has no debconf); choose Wi-Fi or Bluetooth and the port
+  in the app.
+- **Windows and macOS** builds compile but have not been tested. Bluetooth pairing, the Bluetooth
+  connection and call audio on the computer are Linux-only: they use BlueZ and PipeWire. Texts,
+  notifications, contacts and answering or declining calls (with the audio on the phone) go over
+  Wi-Fi on every platform. Clickable buttons on desktop notifications are Linux-only too.
+- **iPhone** is not supported; see [IOS.md](IOS.md).

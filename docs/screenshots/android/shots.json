@@ -1,0 +1,83 @@
+{
+  "shots": [
+    {
+      "file": "android-01-not-paired.png",
+      "caption": "Not paired yet: scan the computer's code",
+      "group": "Phone app",
+      "text": "         Tether Link   Not paired yet Connect this phone to your computer to read and answer texts, notifications and calls there.  Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on !  Paired with a computer by Bluetooth Open Bluetooth settings and stay on that page while the computer looks for this phone.  Open Bluetooth settings  By address   Address shown on the computer   Pair with a 6-digit code  "
+    },
+    {
+      "file": "android-02-pair-bluetooth.png",
+      "caption": "Pairing by Bluetooth, with the computer listed",
+      "group": "Phone app",
+      "text": "        Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts   "
+    },
+    {
+      "file": "android-03-pair-code.png",
+      "caption": "Comparing the 6-digit code",
+      "group": "Phone app",
+      "text": "        Does Demo Laptop show this code? 000 000  Cancel   They match  "
+    },
+    {
+      "file": "android-04-connected.png",
+      "caption": "Connected, everything allowed",
+      "group": "Phone app",
+      "text": "         Tether Link   Connected Connected to Demo Laptop  Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts Add, change and delete contacts and their pictures from the computer \u2713  Allowed  Change  Calls Show callers and recent calls; answer, decline and place calls \u2713  Allowed  Change  Nearby devices and alerts Connect by Bluetooth and show the connection status \u2713  Allowed  Change  Notification access Show notifications on the computer and reply through Google Messages \u2713  Allowed  Change  Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Call audio on the computer This phone is paired by Bluetooth with \u201cDemo Laptop\u201d. These switches are in its Bluetooth settings on this phone. "
+    },
+    {
+      "file": "android-05-connected-more.png",
+      "caption": "Call audio, in-call controls and the computer",
+      "group": "Phone app",
+      "text": "        Connect by Bluetooth and show the connection status \u2713  Allowed   Notification access Show notifications on the computer and reply through Google Messages \u2713  Allowed  Change  Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Call audio on the computer This phone is paired by Bluetooth with \u201cDemo Laptop\u201d. These switches are in its Bluetooth settings on this phone. Calls Answer and talk through the computer's microphone and speakers \u2713  On  Change  Audio Optional. Plays the phone's sounds on the computer \u2713  On  Change   In-call controls \u2713  Ready: speaker, mute, hold and keypad can be used from the computer.  Computer Demo Laptop  Unpair   Quit Tether Link  Version 0.6.0. Free software, GPL-3.0. No account, no cloud, no tracking. "
+    },
+    {
+      "file": "android-06-setup-needed.png",
+      "caption": "Setup with some permissions still to allow",
+      "group": "Phone app",
+      "text": "         Tether Link   Connected Connected to Demo Laptop  Setup 4 of 6 allowed. Each is optional, but its feature is off until it is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts Add, change and delete contacts and their pictures from the computer \u2713  Allowed  Change  Calls Show callers and recent calls; answer, decline and place calls !  Not allowed  Allow  Nearby devices and alerts Connect by Bluetooth and show the connection status \u2713  Allowed  Change  Notification access Show notifications on the computer and reply through Google Messages !  Not allowed  Allow  Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Open App info  "
+    },
+    {
+      "file": "android-07-setup-needed-more.png",
+      "caption": "Call audio switches off",
+      "group": "Phone app",
+      "text": "        Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Open App info   Call audio on the computer This phone is paired by Bluetooth with \u201cDemo Laptop\u201d. These switches are in its Bluetooth settings on this phone. Calls Answer and talk through the computer's microphone and speakers !  Off, or the computer is not nearby  Turn on  Audio Optional. Plays the phone's sounds on the computer !  Off  Turn on   In-call controls !  Not set up. Optional: speaker, mute, hold and keypad from the computer. Needs a one-time setup over USB; see the test guide.  Computer Demo Laptop  Unpair   Quit Tether Link  Version 0.6.0. Free software, GPL-3.0. No account, no cloud, no tracking. "
+    },
+    {
+      "file": "android-08-unpair.png",
+      "caption": "Unpairing asks first",
+      "group": "Phone app",
+      "text": "        Unpair from Demo Laptop? If it is connected, the computer also deletes its copy of your messages. Nothing on this phone is deleted.  Cancel   Unpair  "
+    },
+    {
+      "file": "android-09-dark-not-paired.png",
+      "caption": "Dark theme: Not paired yet: scan the computer's code",
+      "group": "Dark theme",
+      "text": "         Tether Link   Not paired yet Connect this phone to your computer to read and answer texts, notifications and calls there.  Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on !  Paired with a computer by Bluetooth Open Bluetooth settings and stay on that page while the computer looks for this phone.  Open Bluetooth settings  By address   Address shown on the computer   Pair with a 6-digit code  "
+    },
+    {
+      "file": "android-10-dark-pair-bluetooth.png",
+      "caption": "Dark theme: Pairing by Bluetooth, with the computer listed",
+      "group": "Dark theme",
+      "text": "        Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts   "
+    },
+    {
+      "file": "android-11-dark-pair-code.png",
+      "caption": "Dark theme: Comparing the 6-digit code",
+      "group": "Dark theme",
+      "text": "        Does Demo Laptop show this code? 000 000  Cancel   They match  "
+    },
+    {
+      "file": "android-12-dark-connected.png",
+      "caption": "Dark theme: Connected, everything allowed",
+      "group": "Dark theme",
+      "text": "         Tether Link   Connected Connected to Demo Laptop  Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts Add, change and delete contacts and their pictures from the computer \u2713  Allowed  Change  Calls Show callers and recent calls; answer, decline and place calls \u2713  Allowed  Change  Nearby devices and alerts Connect by Bluetooth and show the connection status \u2713  Allowed  Change  Notification access Show notifications on the computer and reply through Google Messages \u2713  Allowed  Change  Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Call audio on the computer This phone is paired by Bluetooth with \u201cDemo Laptop\u201d. These switches are in its Bluetooth settings on this phone. "
+    },
+    {
+      "file": "android-13-dark-connected-more.png",
+      "caption": "Dark theme: Call audio, in-call controls and the computer",
+      "group": "Dark theme",
+      "text": "        Connect by Bluetooth and show the connection status \u2713  Allowed   Notification access Show notifications on the computer and reply through Google Messages \u2713  Allowed  Change  Run in the background Stay connected when the screen is off \u2713  Allowed  Change   Call audio on the computer This phone is paired by Bluetooth with \u201cDemo Laptop\u201d. These switches are in its Bluetooth settings on this phone. Calls Answer and talk through the computer's microphone and speakers \u2713  On  Change  Audio Optional. Plays the phone's sounds on the computer \u2713  On  Change   In-call controls \u2713  Ready: speaker, mute, hold and keypad can be used from the computer.  Computer Demo Laptop  Unpair   Quit Tether Link  Version 0.6.0. Free software, GPL-3.0. No account, no cloud, no tracking. "
+    }
+  ],
+  "failed": []
+}
