@@ -80,6 +80,24 @@ export async function dial() {
   if ((await call('dial', { number })) === undefined) app.calls.dialing = false
 }
 export const act = (action) => call('call_action', { action })
+export const answer = (how) => call('answer_call', { how })
+/**
+ * The ways to answer the ringing call `c`, each with why it cannot be used now (empty when it can).
+ * Moving the audio needs the phone's in-call controls; this computer also needs Bluetooth calls.
+ */
+export function answerWays(c) {
+  const ctl = c?.controls !== false
+  const pc = app.btCalls === null ? 'Not available on this system yet'
+    : !app.btCalls ? 'Bluetooth calls are off on the phone'
+    : !ctl ? 'In-call controls are not set up on the phone' : ''
+  // With Bluetooth calls on, the phone sends calls here by itself; keeping one on the phone means moving it.
+  const phone = app.btCalls && !ctl ? 'In-call controls are not set up, so the call may come to this computer' : ''
+  return [
+    { how: 'computer', label: 'Answer on computer', short: 'Computer', icon: 'laptop', why: pc },
+    { how: 'phone', label: 'Answer on phone', short: 'Phone', icon: 'phone', why: phone },
+    { how: 'speaker', label: 'Answer on phone speaker', short: 'Phone speaker', icon: 'speaker', why: '' },
+  ]
+}
 /**
  * Asks the computer whether the phone's Bluetooth Calls connection is there.
  * Turning Calls on or off makes the phone drop and remake its Bluetooth links for a few seconds,
@@ -96,7 +114,7 @@ export async function audioCheck() {
   if (app.status.via) linkSeen = now
   offSince = app.btCalls === false ? offSince || now : 0
   const linked = !!app.status.via || now - linkSeen < LINK_GRACE
-  app.btCallsWarn = linked && app.settings?.config.call_audio === 'computer' && !!offSince && now - offSince >= OFF_FOR
+  app.btCallsWarn = linked && [app.settings?.config.call_audio, app.settings?.config.answer_with].includes('computer') && !!offSince && now - offSince >= OFF_FOR
   clearTimeout(recheck)
   if (offSince && !app.btCallsWarn) recheck = setTimeout(audioCheck, OFF_FOR + 500)
 }

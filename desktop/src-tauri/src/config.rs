@@ -20,12 +20,23 @@ pub struct Config {
     pub hide_content: bool,
     pub close_to_tray: bool,
     pub start_hidden: bool,
-    /// For calls answered or placed from this computer: speaker, phone or computer.
+    /// For calls placed from this computer: speaker, phone or computer.
     pub call_audio: String,
+    /// For incoming calls: ask (show every choice), computer, phone or speaker.
+    pub answer_with: String,
     /// Empty means the system default.
     pub call_mic: String,
     pub call_speaker: String,
+    /// Off when false. Otherwise `noise_level` says how much.
     pub noise_suppression: bool,
+    /// low (WebRTC's suppressor) or high (that plus RNNoise).
+    pub noise_level: String,
+    /// Lower the microphone while the caller talks. Speakers only.
+    pub mic_ducking: bool,
+    /// Bring this end's voice to a steady level for the caller, after the echo gate.
+    pub auto_gain: bool,
+    /// Plays the caller this many milliseconds later, so the microphone can be lowered before their voice reaches it.
+    pub call_delay_ms: u32,
     /// Microphone level for calls, found by the echo test; 0 leaves it alone.
     pub call_mic_volume: u32,
     /// off, normal or strong. Speakers only; headphones skip it.
@@ -55,12 +66,16 @@ impl Default for Config {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
             notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
-            echo_reduce: "normal".into(), auto_dismiss: vec![], learn_patterns: true,
+            echo_reduce: "normal".into(), answer_with: "ask".into(), noise_level: "low".into(), mic_ducking: true, auto_gain: true, call_delay_ms: 40, auto_dismiss: vec![], learn_patterns: true,
         }
     }
 }
 
 impl Config {
+    /// off, low or high.
+    pub fn noise(&self) -> &str {
+        if self.noise_suppression { &self.noise_level } else { "off" }
+    }
     pub fn check(&self) -> Result<(), String> {
         if self.port < 1024 {
             return Err("Choose a port between 1024 and 65535".into());
@@ -80,6 +95,15 @@ impl Config {
         }
         if !["off", "normal", "strong"].contains(&self.echo_reduce.as_str()) {
             return Err("Unknown echo reduction".into());
+        }
+        if !["ask", "computer", "phone", "speaker"].contains(&self.answer_with.as_str()) {
+            return Err("Unknown answer choice".into());
+        }
+        if !["low", "high"].contains(&self.noise_level.as_str()) {
+            return Err("Unknown noise suppression".into());
+        }
+        if self.call_delay_ms > 250 {
+            return Err("Choose a delay up to 250 ms".into());
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
@@ -177,6 +201,11 @@ mod tests {
         assert_eq!((c.port, c.bluetooth, c.theme.as_str(), c.notify_calls, c.mute_sounds, c.echo_reduce.as_str()), (50000, false, "dark", true, false, "normal"));
         assert!(Config::load(&[sys.clone(), w("quiet", r#"{"mute_sounds": true}"#)]).mute_sounds);
         assert_eq!(Config::load(&[sys.clone(), w("echo", r#"{"echo_reduce": "strong"}"#)]).echo_reduce, "strong");
+        // Settings from before these existed keep working, with calls asking how to answer.
+        let old = Config::load(&[sys.clone(), w("old", r#"{"noise_suppression": false, "call_audio": "computer"}"#)]);
+        assert_eq!((old.answer_with.as_str(), old.noise(), old.mic_ducking, old.auto_gain, old.call_delay_ms), ("ask", "off", true, true, 40));
+        let high = Config::load(&[sys.clone(), w("high", r#"{"noise_level": "high", "call_delay_ms": 250, "answer_with": "speaker"}"#)]);
+        assert_eq!((high.noise(), high.call_delay_ms, high.answer_with.as_str()), ("high", 250, "speaker"));
         let rules = Config::load(&[sys.clone(), w("rules", r#"{"auto_dismiss": [{"kind": "promotions", "after": 0}, {"pkg": "com.shop", "app": "Shop", "after": -1}]}"#)]);
         assert_eq!(rules.auto_dismiss.len(), 2);
         assert!(rules.learn_patterns);
@@ -184,7 +213,7 @@ mod tests {
                     r#"{"auto_dismiss": [{"pkg": "a b", "after": 0}]}"#, r#"{"auto_dismiss": [{"kind": "news"}, {"kind": "news", "after": 5}]}"#] {
             assert!(Config::load(&[sys.clone(), w("bad", bad)]).auto_dismiss.is_empty(), "{bad}");
         }
-        for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, r#"{"echo_reduce": "max"}"#, "junk", "[]"] {
+        for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, r#"{"echo_reduce": "max"}"#, r#"{"answer_with": "both"}"#, r#"{"noise_level": "max"}"#, r#"{"call_delay_ms": 251}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
         }
         c.save(&d).unwrap();

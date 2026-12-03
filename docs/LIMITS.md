@@ -31,7 +31,17 @@
   be removed. On speakers, Reduce echo (Settings → Calls, default Normal) mutes the microphone
   when what it hears is a copy of the other person, even if that copy is loud, and it lowers the
   microphone for the call. Headphones skip the
-  canceller and that gate. The phone's own echo control stays on: PipeWire 1.0
+  canceller and that gate. The caller is played up to 250 ms late (Speaker delay, default 40 ms)
+  so the gate can act before their voice reaches the microphone; this adds to the call's delay.
+  In the test vectors it no longer measurably helps (the gate reacts within 10 ms); set it to 0
+  to save the delay if callers do not hear themselves. With PipeWire in the hands-free role, the
+  phone's call arrives as two streams; Tether Link moves them onto two private devices for the
+  call and the streams go back to the default speaker and microphone when it ends.
+  Echo reduction is a gate, not a full-duplex canceller after the WebRTC one: when both people
+  talk at once, some echo gets through (about 9 dB cut on Normal, 15 dB on Strong, in the test
+  vectors) and Strong can clip this end's first syllable. High noise suppression (RNNoise) adds
+  about 11 ms. On GNOME the call notification shows at most three buttons, so "Answer on phone
+  speaker" may only be in the app's incoming-call screen. The phone's own echo control stays on: PipeWire 1.0
   does not send the Bluetooth command that would turn it off. Speaker on/off needs the special
   access "Manage ongoing calls", which can only be granted over USB (see TESTING.md). Answer/decline
   use deprecated Android APIs.

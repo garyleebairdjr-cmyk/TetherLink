@@ -129,8 +129,11 @@ class LinkService : Service() {
             callState = buildJsonObject {
                 put("t", "call"); put("state", s); put("number", num)
                 put("name", if (num.isEmpty()) "" else messages(c).nameOf(num) ?: "")
+                // Whether the computer can move the audio: needs "Manage ongoing calls".
+                put("controls", inCallAllowed(c))
                 if (s == "active") backend.liveFields().forEach { (k, v) -> put(k, v) }
             }
+            android.util.Log.i("TetherLink", "call: phone state $s")
             val now = callState
             post { now }
         }
@@ -320,6 +323,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
     @Suppress("DEPRECATION")
     override fun callAction(action: String): String? = try {
         val tm = c.getSystemService(TelecomManager::class.java)
+        android.util.Log.i("TetherLink", "call: computer asked for ${action.substringBefore(':')}")
         when (action) {
             // Re-checked here: the call may have changed since the computer was told.
             "answer" -> if (c.call().str("state") != "ringing") "The call is no longer ringing" else { tm.acceptRingingCall(); null }
@@ -476,6 +480,9 @@ class Backend(private val c: LinkService) : PhoneBackend {
 }
 
 private const val OPEN_ID = 77
+
+fun inCallAllowed(c: Context): Boolean = c.getSystemService(android.app.AppOpsManager::class.java)
+    .unsafeCheckOpNoThrow("android:manage_ongoing_calls", android.os.Process.myUid(), c.packageName) == android.app.AppOpsManager.MODE_ALLOWED
 
 private const val NEEDS_SETUP =
     "In-call controls need a one-time setup on this phone (\"Manage ongoing calls\"). Until then, use the phone's own buttons."

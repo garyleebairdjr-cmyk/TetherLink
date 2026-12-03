@@ -76,6 +76,7 @@ fn toast(app: &AppHandle, title: String, body: String, open: Value, mute: bool) 
 fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value, mute: bool) {
     let who = ["name", "number"].iter().filter_map(|k| v[*k].as_str()).find(|s| !s.is_empty()).unwrap_or("Unknown number").to_string();
     let (app, hub, state) = (app.clone(), hub.clone(), v["state"].as_str().unwrap_or("").to_string());
+    let v_controls = v["controls"] != false;
     std::thread::spawn(move || {
         let mut n = Notification::new();
         n.appname("Tether Link").icon("tether-link");
@@ -96,16 +97,31 @@ fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value, mute: bool) {
         sound(&mut n, alert_sound(mute, "ringing"));
         #[cfg(target_os = "linux")]
         {
-            n.action("answer", "Answer on phone").action("decline", "Decline").action("mute", "Silence").action("default", "Open");
+            // Answering here needs Bluetooth calls from the phone and its in-call controls; otherwise
+            // the button is left out, and the app's incoming-call screen says why.
+            let here = v_controls && crate::callaudio::devices()["phone"] == true;
+            if here { n.action("computer", "Answer on computer"); }
+            // Some desktops show only the first three buttons, so Decline comes before the speaker.
+            n.action("phone", "Answer on phone").action("decline", "Decline").action("speaker", "Answer on phone speaker").action("default", "Open");
             n.urgency(notify_rust::Urgency::Critical);
             if id != 0 {
                 n.id(id);
             }
             if let Ok(h) = n.show() {
-                CALL_ID.store(h.id(), Ordering::SeqCst);
+                let mine = h.id();
+                CALL_ID.store(mine, Ordering::SeqCst);
                 h.wait_for_action(|a| match a {
-                    "answer" | "decline" | "mute" => {
-                        hub.request(json!({"t":"call.action","action":a}));
+                    // The desktop keeps old notifications with their buttons. Once this call stopped
+                    // ringing (the id is cleared then), its buttons do nothing.
+                    "computer" | "phone" | "speaker" | "decline" if CALL_ID.load(Ordering::SeqCst) != mine => {
+                        crate::step("ignored a button on an old call notification");
+                    }
+                    "computer" | "phone" | "speaker" => {
+                        crate::answer(&hub, a);
+                    }
+                    "decline" => {
+                        crate::step("declined from the notification");
+                        hub.request(json!({"t":"call.action","action":"decline"}));
                     }
                     "default" => crate::show(&app),
                     _ => {}
@@ -114,7 +130,7 @@ fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value, mute: bool) {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (n.show(), app, hub);
+            let _ = (n.show(), app, hub, v_controls);
         }
     });
 }

@@ -11,6 +11,7 @@ mod lan;
 mod net;
 mod notify;
 mod patterns;
+mod voice;
 mod photos;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -33,6 +34,41 @@ static UPDATED: AtomicBool = AtomicBool::new(false);
 static OURS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// The user moved this call's audio by hand, so the setting no longer applies.
 static MANUAL: AtomicBool = AtomicBool::new(false);
+/// Where the call answered or placed from this computer should be heard: computer, phone, speaker, or empty to leave it.
+static ROUTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The steps of recent calls, newest last, so a failure can be traced: Settings, Calls shows them.
+static STEPS: std::sync::Mutex<std::collections::VecDeque<String>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// This computer's speaker and microphone are carrying the call.
+static ON_PC: AtomicBool = AtomicBool::new(false);
+static LAST_CALL_STATE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Notes one step of a call, with the time. Kept in memory and in the system log; never the number.
+pub fn step(line: &str) {
+    let at = chrono::Local::now().format("%H:%M:%S");
+    let line = format!("{at} {line}");
+    eprintln!("call: {line}");
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("logger").args(["-t", "tetherlink", "--", &format!("call: {line}")])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let mut s = lock(&STEPS);
+    s.push_back(line);
+    while s.len() > 40 { s.pop_front(); }
+}
+/// Answers the ringing call and remembers where its audio should go once it is picked up.
+pub fn answer(hub: &Hub, how: &str) -> bool {
+    *lock(&ROUTE) = how.to_string();
+    OURS.store(now_ms(), Ordering::SeqCst);
+    MANUAL.store(false, Ordering::SeqCst);
+    step(&format!("answer sent, audio to {}", if how.is_empty() { "wherever the phone puts it" } else { how }));
+    hub.request(json!({"t":"call.action","action":"answer"}))
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn call_opts(c: &config::Config) -> voice::CallOpts {
+    voice::CallOpts {
+        mic: c.call_mic.clone(), speaker: c.call_speaker.clone(), noise: c.noise().to_string(), agc: c.auto_gain,
+        mic_volume: c.call_mic_volume, echo_reduce: c.echo_reduce.clone(), ducking: c.mic_ducking, delay_ms: c.call_delay_ms,
+    }
+}
 
 pub struct Settings {
     dir: PathBuf,
@@ -364,11 +400,70 @@ fn notif_dismiss(h: H, s: S, l: L, key: String) -> Res<Value> {
 fn notif_dismiss_all(h: H) -> Res<()> {
     need(h.request(json!({"t":"notif.dismissAll"})))
 }
+/// Answers on this computer, the phone, or the phone's speaker.
 #[tauri::command]
-async fn call_action(h: H<'_>, action: String) -> Res<()> {
+async fn answer_call(h: H<'_>, how: String) -> Res<()> {
+    if !["computer", "phone", "speaker"].contains(&how.as_str()) {
+        return Err("Unknown answer choice".into());
+    }
+    if how == "computer" {
+        // Fails here, before answering, if this computer has no Bluetooth to take the call.
+        my_bt().await?;
+    }
+    need(answer(&h, &how))
+}
+#[tauri::command(async)]
+fn call_meter() -> Value {
+    #[cfg(target_os = "linux")]
+    return callaudio::meter();
+    #[cfg(not(target_os = "linux"))]
+    json!({"active": false})
+}
+#[tauri::command]
+fn call_steps() -> Value {
+    json!(lock(&STEPS).iter().collect::<Vec<_>>())
+}
+/// Records every microphone at once and ranks them. The recordings stay in memory for playback.
+#[tauri::command(async)]
+fn test_mics() -> Res<Value> {
+    #[cfg(target_os = "linux")]
+    return callaudio::test_mics(6);
+    #[cfg(not(target_os = "linux"))]
+    Err("Not available on this system yet".into())
+}
+#[tauri::command(async)]
+fn play_mic_test(s: S, name: String) -> Res<()> {
+    #[cfg(target_os = "linux")]
+    return callaudio::play_mic_take(&name, &s.cfg.borrow().call_speaker.clone());
+    #[cfg(not(target_os = "linux"))]
+    { let _ = (s, name); Err("Not available on this system yet".into()) }
+}
+/// Measures the speaker-to-microphone delay and saves the look-ahead that suits it.
+#[tauri::command(async)]
+fn measure_call_delay(s: S) -> Res<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        let c = s.cfg.borrow().clone();
+        let measured = callaudio::measure_delay(&c.call_mic, &c.call_speaker)?;
+        let best = callaudio::best_delay(measured);
+        let mut next = c.clone();
+        next.call_delay_ms = best;
+        next.save(&s.dir).map_err(e)?;
+        s.cfg.send_replace(next);
+        Ok(json!({"measured": measured, "best": best}))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = s;
+        Err("Not available on this system yet".into())
+    }
+}
+#[tauri::command]
+async fn call_action(h: H<'_>, s: S<'_>, action: String) -> Res<()> {
     if action == "answer" {
-        OURS.store(now_ms(), Ordering::SeqCst);
-        MANUAL.store(false, Ordering::SeqCst);
+        // An answer without a choice uses the default, or leaves the audio where the phone puts it.
+        let how = s.cfg.borrow().answer_with.clone();
+        return need(answer(&h, if how == "ask" { "" } else { &how }));
     }
     if action.starts_with("audio.") || action.starts_with("speaker.") {
         MANUAL.store(true, Ordering::SeqCst);
@@ -397,7 +492,7 @@ fn echo_tune(s: S) -> Res<Value> {
     #[cfg(target_os = "linux")]
     {
         let c = s.cfg.borrow().clone();
-        let t = callaudio::tune(&c.call_mic, &c.call_speaker, c.noise_suppression)?;
+        let t = callaudio::tune(&c.call_mic, &c.call_speaker, c.noise() != "off", c.auto_gain)?;
         let mut next = c.clone();
         next.call_mic_volume = if t.mic_volume < t.was { t.mic_volume } else { 0 };
         next.save(&s.dir).map_err(e)?;
@@ -424,10 +519,22 @@ fn audio_test(s: S) -> Res<()> {
 /// phone sends the call here.
 fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
     let state = v["state"].as_str().unwrap_or("");
+    {
+        let mut last = lock(&LAST_CALL_STATE);
+        if *last != state {
+            step(&match state {
+                "ringing" => format!("phone ringing{}", if v["controls"] == false { " (in-call controls not set up on the phone)" } else { "" }),
+                "active" => "phone picked up".to_string(),
+                _ => "call ended".to_string(),
+            });
+            *last = state.to_string();
+        }
+    }
     if state != "active" {
         if state == "idle" {
             OURS.store(0, Ordering::SeqCst);
             MANUAL.store(false, Ordering::SeqCst);
+            lock(&ROUTE).clear();
         }
         #[cfg(target_os = "linux")]
         tauri::async_runtime::spawn_blocking(callaudio::stop);
@@ -438,21 +545,39 @@ fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
     tauri::async_runtime::spawn(async move {
         let me = my_bt().await.unwrap_or_default();
         let fresh = now_ms() - OURS.load(Ordering::SeqCst) < 120_000;
-        if fresh && v["ctl"].is_object() && !MANUAL.load(Ordering::SeqCst) {
-            OURS.store(0, Ordering::SeqCst);
-            let a = match cfg.call_audio.as_str() {
-                "speaker" => "speaker.on".to_string(),
-                "computer" if !me.is_empty() => format!("audio.bt:{me}"),
-                _ => String::new(),
-            };
-            if !a.is_empty() {
-                hub.request(json!({"t":"call.action","action":a}));
+        let route = lock(&ROUTE).clone();
+        if fresh && !route.is_empty() && !MANUAL.load(Ordering::SeqCst) {
+            if !v["ctl"].is_object() && route != "speaker" {
+                OURS.store(0, Ordering::SeqCst);
+                step("cannot move the audio: the phone's in-call controls are not set up");
+                // Phone needs no warning: without controls the audio stays on the phone unless Bluetooth calls took it.
+                if route == "computer" { let _ = app.emit("hub", json!({"t":"call.result","action":"audio","ok":false,"error":"The call was answered, but its audio stays where the phone put it: in-call controls are not set up on the phone."})); }
+            } else {
+                OURS.store(0, Ordering::SeqCst);
+                let a = match route.as_str() {
+                    "speaker" => "speaker.on".to_string(),
+                    "computer" if !me.is_empty() => format!("audio.bt:{me}"),
+                    "phone" => "audio.phone".to_string(),
+                    _ => String::new(),
+                };
+                if a.is_empty() {
+                    step("cannot use this computer: its Bluetooth address is unknown");
+                } else {
+                    step(&format!("asking the phone to move the audio to {route}"));
+                    hub.request(json!({"t":"call.action","action":a}));
+                }
             }
         }
         #[cfg(target_os = "linux")]
         {
             let here = !me.is_empty() && v["ctl"]["route"] == "bluetooth" && v["ctl"]["btAddr"].as_str().unwrap_or("").eq_ignore_ascii_case(&me);
-            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&cfg.call_mic, &cfg.call_speaker, cfg.noise_suppression, cfg.call_mic_volume, &cfg.echo_reduce) } else { callaudio::stop(); Ok(()) }).await;
+            let opts = call_opts(&cfg);
+            let r = tauri::async_runtime::spawn_blocking(move || if here { callaudio::start(&opts) } else { callaudio::stop(); Ok(()) }).await;
+            // Logged when this computer joins or fails, not on every call update that finds it already on.
+            let was = ON_PC.swap(here && matches!(r, Ok(Ok(()))), Ordering::SeqCst);
+            if here && !(was && matches!(r, Ok(Ok(())))) {
+                step(&match &r { Ok(Ok(())) => "this computer's speaker and microphone are on the call".to_string(), Ok(Err(e)) => format!("this computer's audio failed: {e}"), Err(_) => "this computer's audio failed".to_string() });
+            }
             if let Ok(Err(e)) = r {
                 let _ = app.emit("hub", json!({"t":"call.result","action":"audio","ok":false,"error":format!("Could not use this computer's audio. {e}")}));
             }
@@ -468,7 +593,8 @@ fn calls_get(h: H, contacts: bool) -> Res<()> {
     need(h.request(json!({"t":"calls.get","contacts":contacts})))
 }
 #[tauri::command]
-fn dial(h: H, number: String) -> Res<()> {
+fn dial(h: H, s: S, number: String) -> Res<()> {
+    *lock(&ROUTE) = s.cfg.borrow().call_audio.clone();
     OURS.store(now_ms(), Ordering::SeqCst);
     MANUAL.store(false, Ordering::SeqCst);
     let cid = pairing::b64(&pairing::random32()[..16]);
@@ -688,7 +814,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_open, notif_used, notif_patterns, notif_patterns_clear,
             settings_export, settings_import, backups_list, backup_restore, open_on_phone,
-            bt_settings_on_phone, quit, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
+            bt_settings_on_phone, quit, answer_call, call_meter, call_steps, measure_call_delay, test_mics, play_mic_test, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
             firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune
@@ -792,6 +918,12 @@ fn main() {
                             notify::event(&handle, &hub, &v);
                             if v["t"] == "call" {
                                 follow_call(&handle, &hub, &v);
+                            }
+                            if v["t"] == "call.result" && v["action"] != "dial" {
+                                step(&format!("phone {} {}{}", if v["ok"] == true { "did" } else { "refused" },
+                                    // Never the Bluetooth address that follows "audio.bt:".
+                                    v["action"].as_str().unwrap_or("?").split(':').next().unwrap_or("?"),
+                                    v["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!(": {e}")).unwrap_or_default()));
                             }
                             let _ = handle.emit("hub", v);
                         }

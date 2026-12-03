@@ -126,7 +126,7 @@ impl Book {
         if r.acted {
             return;
         }
-        self.recent.get_mut(key).map(|r| r.acted = true);
+        if let Some(r) = self.recent.get_mut(key) { r.acted = true; }
         let lived = (now - r.time).max(0);
         let t = self.tally(&r.group);
         t.cleared += 1;

@@ -6,6 +6,7 @@
   import Patterns from './Patterns.svelte'
   import Backup from './Backup.svelte'
   import BtCalls from './BtCalls.svelte'
+  import MicTest from './MicTest.svelte'
   let tab = $state('connection'), port = $state('')
   const c = $derived(app.settings?.config)
   const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['backup', 'Backup'], ['keyboard', 'Keyboard'], ['about', 'About']]
@@ -25,8 +26,23 @@
     tuned = { ...r, text: level + left }
     loadSettings()
   }
-  $effect(() => { if (tab !== 'calls') return; loadAudio(); const id = setInterval(loadAudio, 1000); return () => clearInterval(id) })
+  $effect(() => { if (tab !== 'calls') return; loadAudio(); loadSteps(); const id = setInterval(() => { loadAudio(); loadSteps() }, 1000); return () => clearInterval(id) })
   const REDUCE = [['off', 'Off', 'Leave the microphone open while the other person talks.'], ['normal', 'Normal', 'Quiet the microphone while the other person is talking.'], ['strong', 'Strong', 'Mute the microphone while the other person is talking.']]
+  const ANSWER = [['ask', 'Ask every time', 'Show every choice when a call comes in.'], ['computer', 'This computer', 'Answer with the microphone and speakers chosen below.'], ['phone', 'Phone', 'Pick up the phone to talk.'], ['speaker', 'Phone speaker', 'The phone works like a speakerphone.']]
+  const NOISE = [['off', 'Off'], ['low', 'Low'], ['high', 'High']]
+  const noise = $derived(!c?.noise_suppression ? 'off' : c.noise_level ?? 'low')
+  const setNoise = (k) => saveConfig(k === 'off' ? { noise_suppression: false } : { noise_suppression: true, noise_level: k })
+  let delay = $state(''), measuring = $state(false), measured = $state('')
+  $effect(() => { delay = String(c?.call_delay_ms ?? 40) })
+  const delayOk = $derived(/^\d{1,3}$/.test(delay) && +delay <= 250)
+  async function findDelay() {
+    measuring = true; measured = ''
+    const r = await call('measure_call_delay')
+    measuring = false
+    if (r) { measured = `Sound takes ${r.measured} ms from the speaker to the microphone, so calls now use ${r.best} ms.`; loadSettings() }
+  }
+  let steps = $state([])
+  const loadSteps = async () => (steps = (await call('call_steps')) ?? steps)
   const AUDIO = [['speaker', 'Phone speaker', 'The phone stays where it is and works like a speakerphone.'], ['phone', 'Phone earpiece', 'Pick up the phone to talk.'], ['computer', 'This computer', 'Talk through the microphone and speakers chosen below.']]
   const valid = $derived(/^\d{4,5}$/.test(port) && +port >= 1024 && +port <= 65535)
   async function applyPort() { if (await saveConfig({ port: +port })) say(`Now using port ${port}`); setTimeout(loadNet, 400) }
@@ -59,15 +75,26 @@
           <div class="acts"><button onclick={() => pair('btready')}>Set up Bluetooth…</button></div>
         {/if}</div>
     {:else if tab === 'calls'}
-      <div class="card"><h2>When I answer or call from this computer, use</h2>
+      <div class="card"><h2>When a call comes in</h2>
+        <div class="radios" role="radiogroup" aria-label="Answer with">{#each ANSWER as [k, t, n]}<label><input type="radio" name="answerwith" checked={(c.answer_with ?? 'ask') === k} onchange={() => saveConfig({ answer_with: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
+        <p class="dim">The incoming-call screen always offers every choice; this one is highlighted. Choices that cannot work right now are greyed out with the reason.</p></div>
+      <div class="card"><h2>When I call from this computer, use</h2>
         <div class="radios">{#each AUDIO as [k, t, n]}<label><input type="radio" name="callaudio" checked={c.call_audio === k} onchange={() => saveConfig({ call_audio: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
         <p class="dim">You can switch during any call. Calls you answer on the phone itself are not changed.</p></div>
       <div class="card"><h2>This computer’s microphone and speakers</h2>
         {#if audio?.unsupported}<p class="dim">Not available on this system yet.</p>{:else if audio}
           <label class="field">Microphone<select value={c.call_mic} onchange={(e) => saveConfig({ call_mic: e.target.value })}><option value="">System default</option>{#each audio.mics as d}<option value={d.name}>{d.label}</option>{/each}</select></label>
+          <MicTest busy={audio.active} />
           <label class="field">Speaker<span class="acts"><select value={c.call_speaker} onchange={(e) => saveConfig({ call_speaker: e.target.value })}><option value="">System default</option>{#each audio.speakers as d}<option value={d.name}>{d.label}</option>{/each}</select><button onclick={() => call('audio_test')}>Test</button></span></label>
-          <Toggle label="Noise suppression" note="Reduces background noise such as typing, fans and traffic. With speakers, echo cancellation stays on so the caller does not hear themselves. Headphones skip it." on={c.noise_suppression} change={set('noise_suppression')} />
-          <p><b>Reduce echo</b></p>
+          <div class="row"><span class="lbl"><b>Noise suppression</b><small>Reduces background noise such as typing, fans and traffic. High adds a neural noise filter (RNNoise), about 11 ms slower.</small></span>
+            <span class="seg" role="radiogroup" aria-label="Noise suppression">{#each NOISE as [k, t]}<button role="radio" class:on={noise === k} aria-checked={noise === k} onclick={() => setNoise(k)}>{t}</button>{/each}</span></div>
+          <Toggle label="Mic ducking" note="Lowers the microphone while the caller talks and you do not, fading in and out. Speakers only." on={c.mic_ducking ?? true} change={set('mic_ducking')} />
+          <Toggle label="Even out my voice level" note="Automatic gain: the echo canceller raises a quiet voice and lowers a loud one." on={!!c.auto_gain} change={set('auto_gain')} />
+          <div class="row"><label for="delay" class="lbl"><b>Speaker delay</b><small>Plays the caller this much later, so the microphone is lowered before their voice reaches it. 0 to 250 ms; more is safer but adds delay to the call.</small></label>
+            <span class="acts"><input id="delay" bind:value={delay} inputmode="numeric" maxlength="3" aria-invalid={!delayOk} /><span class="dim">ms</span><button class="primary" disabled={!delayOk || +delay === c.call_delay_ms} onclick={() => saveConfig({ call_delay_ms: +delay })}>Apply</button><button disabled={measuring || audio.active} title={audio.active ? 'Not during a call' : ''} onclick={findDelay}>{measuring ? 'Listening…' : 'Find best delay'}</button></span></div>
+          {#if !delayOk}<p class="warn">Enter a number from 0 to 250.</p>{/if}
+          {#if measured}<p class="ok">{measured}</p>{/if}
+          <p><b>Echo reduction</b></p>
           <div class="radios" role="radiogroup" aria-label="Reduce echo">{#each REDUCE as [k, t, n]}<label><input type="radio" name="echoreduce" checked={(c.echo_reduce ?? 'normal') === k} onchange={() => saveConfig({ echo_reduce: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>
           <p class="dim">Used with speakers. Headphones skip it. Changes apply from the next call.</p>
           {#if btCallsOff()}<BtCalls />{:else}<p class={audio.phone ? 'ok' : 'dim'}>{audio.phone ? 'Your phone can send calls to this computer.' : 'One-time setup: pair the phone with this computer by Bluetooth, then on the phone open Settings, Bluetooth, tap the gear next to this computer and turn on Calls. Wi-Fi alone cannot carry call audio.'}</p>{/if}
@@ -77,6 +104,9 @@
           <p class="dim">Headphones skip echo cancelling and Reduce echo. On speakers, the microphone is lowered and the speaker is capped for the call, then both are put back.</p>
           {#if audio.chain}<p class="dim">{audio.chain}</p>{/if}
         {:else}<p class="dim">Checking…</p>{/if}</div>
+      <div class="card"><h2>Recent call steps</h2>
+        <p class="dim">What happened on recent calls, for when one does not go as expected. Times only, never numbers.</p>
+        {#if steps.length}<pre>{steps.join('\n')}</pre>{:else}<p class="dim">No calls since Tether Link started.</p>{/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>
         <Toggle label="Messages" on={c.notify_messages} change={set('notify_messages')} /><Toggle label="Incoming calls" on={c.notify_calls} change={set('notify_calls')} /><Toggle label="Other apps on the phone" on={c.notify_apps} change={set('notify_apps')} />
@@ -103,7 +133,7 @@
   {/if}
 </div>
 <style>
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: grid; gap: 8px; justify-items: stretch; } .card p { margin: 0; } .acts { display: flex; gap: 8px; flex-wrap: wrap; } .row { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 4px 0 8px; } .row label { display: grid; } .row b { font-weight: 500; } .row small { color: var(--dim); font-size: 13px; } .row .acts { flex-wrap: nowrap; } #port { width: 92px; } .warn { color: var(--warn); } .seg { justify-self: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: grid; gap: 8px; justify-items: stretch; } .card p { margin: 0; } .acts { display: flex; gap: 8px; flex-wrap: wrap; } .row { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 4px 0 8px; } .row label, .row .lbl { display: grid; } .row .lbl small { color: var(--dim); font-size: 13px; } #delay { width: 64px; } .row b { font-weight: 500; } .row small { color: var(--dim); font-size: 13px; } .row .acts { flex-wrap: nowrap; } #port { width: 92px; } .warn { color: var(--warn); } .seg { justify-self: start; }
   .echo { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 6px 0; } .echo div { display: grid; } .echo small { color: var(--dim); font-size: 13px; } .warn { color: var(--warn); }
   .radios { display: grid; gap: 10px; } .radios label { display: flex; gap: 10px; align-items: flex-start; } .radios input { width: auto; margin-top: 4px; accent-color: var(--accent); } .radios span { display: grid; } .radios small, .field { color: var(--dim); font-size: 13.5px; } .field { display: grid; gap: 4px; } .field select { color: var(--ink); } .field .acts { flex-wrap: nowrap; } .ok { color: var(--go-ink); }
   dl { display: grid; grid-template-columns: 150px 1fr; gap: 10px; margin: 0; align-items: center; } dd { margin: 0; } kbd { font: 12px monospace; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; } pre { margin: 0; background: var(--soft); border-radius: 10px; padding: 12px; white-space: pre-wrap; font-size: 12.5px; }
