@@ -19,6 +19,8 @@ android {
         versionCode = 17
         versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // WebRTC's native library for 64-bit and 32-bit ARM phones only (x86 is for emulators).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
         if (releaseSigning.values.all { !it.isNullOrBlank() }) create("release") {
@@ -31,7 +33,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -53,6 +55,8 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     implementation("androidx.compose.material3:material3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // Video calls: Google's libwebrtc, built by the webrtc-sdk project. BSD-3-Clause. Approved 2026-12-02.
+    implementation("io.github.webrtc-sdk:android:150.7871.09")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

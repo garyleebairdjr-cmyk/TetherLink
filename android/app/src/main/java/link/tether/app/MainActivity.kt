@@ -228,6 +228,11 @@ private fun Screen(a: MainActivity) {
             }
             val inCall = if (Demo.on) Demo.allowed else a.getSystemService(AppOpsManager::class.java)
                 .unsafeCheckOpNoThrow("android:manage_ongoing_calls", android.os.Process.myUid(), a.packageName) == AppOpsManager.MODE_ALLOWED
+            Panel {
+                Text("Video calls", style = MaterialTheme.typography.titleMedium)
+                Text("Call people who use Tether Link on their computer or Android phone, directly and encrypted end to end. No account.")
+                OutlinedButton({ a.startActivity(Intent(a, VideoActivity::class.java)) }, Modifier.fillMaxWidth(), enabled = !Demo.on) { Text("Open video calls") }
+            }
             if (paired) CallAudio(a, prefs)
             Panel {
                 Text("In-call controls", style = MaterialTheme.typography.titleMedium)

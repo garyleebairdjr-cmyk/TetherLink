@@ -46,6 +46,7 @@ class LinkService : Service() {
     override fun onCreate() {
         prefs = Prefs(this)
         backend = Backend(this)
+        runCatching { Video.start(this) }
         backend.watchSpeaker(true)
         LinkService.running = this
         getSystemService(NotificationManager::class.java)
@@ -134,6 +135,7 @@ class LinkService : Service() {
                 if (s == "active") backend.liveFields().forEach { (k, v) -> put(k, v) }
             }
             android.util.Log.i("TetherLink", "call: phone state $s")
+            Video.phoneCall(s)
             val now = callState
             post { now }
         }
@@ -154,6 +156,7 @@ class LinkService : Service() {
         override fun onAvailable(n: Network) {
             // Wi-Fi is back: prefer it over Bluetooth.
             session?.let { s -> if (s.bluetooth) thread { s.close() } }
+            Video.refreshAddrs()
             wake.offer(Unit)
         }
     }
