@@ -55,6 +55,7 @@ fun callPermissions(kind: String) = if (kind == "audio") arrayOf(Manifest.permis
 @Composable
 private fun Contacts(a: VideoActivity) {
     var adding by remember { mutableStateOf(false) }
+    var internet by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<JsonObject, String>?>(null) }
     val msg by Video.message
@@ -93,11 +94,13 @@ private fun Contacts(a: VideoActivity) {
                     }
                 }
             }
-            Text("Calls go directly between devices and are encrypted end to end. Today both must be on the same network, or reachable from each other.",
+            Text("Calls go directly between devices and are encrypted end to end. On the same network they need nothing more; across the internet, add your own servers under Video calls and the internet.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton({ internet = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Video calls and the internet") }
         }
     }
     if (adding) AddContact(a) { adding = false }
+    if (internet) Internet(a) { internet = false }
     open?.let { fp -> Video.contacts.firstOrNull { it.str("fp") == fp }?.let { Details(it) { open = null } } }
     Video.pairCode.value?.let { (n, code) ->
         AlertDialog(
@@ -196,4 +199,95 @@ private fun Details(c: JsonObject, close: () -> Unit) {
         confirmButton = { TextButton({ askRemove = false; thread { Video.peers?.remove(fp) }; close() }) { Text("Remove") } },
         dismissButton = { TextButton({ askRemove = false }) { Text("Cancel") } },
     )
+}
+
+/** Settings for calls across the internet. Everything starts empty; each server's role is said plainly. */
+@Composable
+private fun Internet(a: VideoActivity, close: () -> Unit) {
+    val now = NetVideo.cfg
+    var lan by remember { mutableStateOf(now.lanOnly) }
+    var stun by remember { mutableStateOf(now.stun.joinToString("\n")) }
+    var turn by remember { mutableStateOf(now.turn) }
+    var user by remember { mutableStateOf(NetVideo.loginUser()) }
+    var pass by remember { mutableStateOf("") }
+    var relay by remember { mutableStateOf(now.relayOnly) }
+    var signal by remember { mutableStateOf(now.signal) }
+    var said by remember { mutableStateOf(mapOf<String, Pair<Boolean, String>>()) }
+    var busy by remember { mutableStateOf("") }
+    var askPublic by remember { mutableStateOf(false) }
+    val sig = remember { mutableStateOf(Video.peers?.signalState()) }
+    LaunchedEffect(Unit) { while (true) { sig.value = Video.peers?.signalState(); kotlinx.coroutines.delay(1500) } }
+    fun cfg() = NetCfg(stun.split('\n', ',', ' ').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8), turn.trim(), signal.trim(), lan, relay)
+    fun save(what: String): Boolean {
+        if (what == "turn") NetVideo.saveLogin(user.trim(), pass.ifEmpty { null }).also { pass = "" }
+        val err = NetVideo.save(cfg())
+        said = said + (what to (if (err == null) true to "Saved." else false to err))
+        return err == null
+    }
+    fun test(what: String) {
+        if (!save(what)) return
+        busy = what
+        thread { val r = NetVideo.test(a, what); a.runOnUiThread { said = said + (what to r); busy = "" } }
+    }
+    @Composable fun Said(k: String) = said[k]?.let { (ok, t) -> Text(t, style = MaterialTheme.typography.bodySmall, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+    @Composable fun Note(t: String) = Text(t, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    AlertDialog(onDismissRequest = close,
+        title = { Text("Video calls and the internet") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Note("On the same network, calls need nothing here. To call across the internet, add a STUN server, and for strict networks a TURN relay; a signaling server lets two devices find each other when neither can reach the other directly. You can run all three yourself. None is set unless you set it.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Local network only"); Note("No server is used, and contacts are only called at local addresses.") }
+                    Switch(lan, { lan = it; if (it) relay = false; save("lan") })
+                }
+                Said("lan")
+                if (!lan) {
+                    Text("STUN servers", style = MaterialTheme.typography.titleSmall)
+                    Note("A STUN server learns this phone's public IP address and when calls start; it never sees or hears a call.")
+                    OutlinedTextField(stun, { stun = it }, label = { Text("One per line, host or host:port") }, minLines = 2)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton({ save("stun") }) { Text("Save") }
+                        TextButton({ test("stun") }, enabled = busy.isEmpty() && stun.isNotBlank()) { Text(if (busy == "stun") "Testing…" else "Test") }
+                    }
+                    TextButton({ askPublic = true }) { Text("Use public STUN servers…") }
+                    Said("stun")
+                    Text("TURN relay", style = MaterialTheme.typography.titleSmall)
+                    Note("Carries the call when no direct path works. The relay sees both IP addresses, when and how much you talk, but cannot decrypt the call. UDP only. The login is kept only on this phone, never in backups.")
+                    OutlinedTextField(turn, { turn = it }, label = { Text("Server") }, placeholder = { Text("turn.example.com:3478") }, singleLine = true)
+                    OutlinedTextField(user, { user = it }, label = { Text("User name") }, singleLine = true)
+                    OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, placeholder = { Text(if (NetVideo.hasPassword()) "saved; type to change" else "") },
+                        singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton({ save("turn") }) { Text("Save") }
+                        TextButton({ test("turn") }, enabled = busy.isEmpty() && turn.isNotBlank()) { Text(if (busy == "turn") "Testing…" else "Test") }
+                    }
+                    Said("turn")
+                    if (turn.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Text("Calls only through the relay"); Note("The other side then never learns this phone's address. Calls may be slower.") }
+                        Switch(relay, { relay = it; save("turn") })
+                    }
+                    Text("Signaling server", style = MaterialTheme.typography.titleSmall)
+                    Note("Paste the address your server printed when it started: HOST:PORT/FINGERPRINT. It passes call setup between your devices; it cannot read or change it, and it learns which devices are online, which calls which, and when.")
+                    OutlinedTextField(signal, { signal = it }, label = { Text("Address") }, placeholder = { Text("signal.example.com:47300/…") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton({ save("signal") }) { Text("Save") }
+                        TextButton({ test("signal") }, enabled = busy.isEmpty() && signal.isNotBlank()) { Text(if (busy == "signal") "Testing…" else "Test") }
+                    }
+                    Said("signal")
+                    sig.value?.let { st -> if (NetVideo.cfg.signal.isNotEmpty()) when (st.str("state")) {
+                        "connected" -> Note("Connected to the signaling server.")
+                        "connecting" -> Note("Connecting to the signaling server…")
+                        "error" -> Note(st.str("words"))
+                    } }
+                    Note("Android picks the UDP ports for calls itself; a port range cannot be set on the phone.")
+                }
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Close") } })
+    if (askPublic) AlertDialog(onDismissRequest = { askPublic = false },
+        title = { Text("Use public STUN servers?") },
+        text = { Text(NetVideo.PUBLIC_STUN.joinToString(", ") { "${it.first} (run by ${it.second})" } +
+            ". A STUN server learns this phone's public IP address and the time each call starts, and its operator may keep that. It never sees or hears the call.") },
+        confirmButton = { TextButton({ askPublic = false; stun = NetVideo.PUBLIC_STUN.joinToString("\n") { it.first }; save("stun") }) { Text("Use them") } },
+        dismissButton = { TextButton({ askPublic = false }) { Text("Cancel") } })
 }

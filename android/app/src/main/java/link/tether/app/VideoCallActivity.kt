@@ -173,7 +173,7 @@ private fun InCall(c: VCall) {
                 Text(c.name, color = Color.White, fontWeight = FontWeight.SemiBold)
             }
             val secs = if (c.since > 0) (now - c.since) / 1000 else 0
-            Text(if (c.phase == "connected" && !c.hold && c.words == "Connected") "%d:%02d".format(secs / 60, secs % 60) else c.words, color = Color.White)
+            Text(if (c.phase == "connected" && !c.hold && c.words.startsWith("Connected")) "%d:%02d".format(secs / 60, secs % 60) + (if (c.words == "Connected") "" else " · " + c.words) else c.words, color = Color.White)
             if (!c.remoteMic && c.phase == "connected") Text("${c.name} is muted", color = Color.White.copy(alpha = .8f))
             if (c.shareNote.isNotEmpty() && (c.remoteShare == "asking" || now - c.noteAt < 6000)) Text(c.shareNote, color = Color.White,
                 modifier = Modifier.padding(top = 6.dp).background(Color(0xCC000000), RoundedCornerShape(99.dp)).padding(horizontal = 12.dp, vertical = 6.dp))

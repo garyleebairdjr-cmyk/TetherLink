@@ -121,6 +121,12 @@ class PeerInteropTest {
         assertEquals("declined", rustEvent("vcall.ended").str("reason"))
     }
 
+    @Test fun a_server_with_another_certificate_is_refused_in_plain_words() {
+        val url = SignalUrl.parse(bothOnServer())
+        val e = assertFailsWith<ProtocolException> { Peers.probeSignal(testKey(), url.copy(fp = ByteArray(32) { 9 })) }
+        assertTrue("different certificate" in e.message!!, e.message)
+    }
+
     @Test fun a_contact_not_on_the_server_is_not_online() {
         pairByDesktopLink()
         bothOnServer()

@@ -17,4 +17,11 @@ class SignalUrlTest {
         for (a in listOf("192.168.1.4:47111", "10.0.0.2:1", "127.0.0.1:5", "100.64.1.1:9", "[fe80::1]:4", "[fd00::2]:4")) assertTrue(isLocalAddr(a), a)
         for (a in listOf("203.0.113.4:47111", "[2001:db8::1]:4", "laptop.example.test:47111")) assertFalse(isLocalAddr(a), a)
     }
+    @Test fun the_test_button_says_plainly_what_is_wrong() {
+        val fp = ByteArray(32) { 7 }
+        val closed = assertFailsWith<ProtocolException> { Peers.probeSignal(testKey(), SignalUrl("127.0.0.1", 9, fp)) }
+        assertTrue("nothing answers" in closed.message!!, closed.message)
+        val unknown = assertFailsWith<ProtocolException> { Peers.probeSignal(testKey(), SignalUrl("signal.invalid", 47300, fp)) }
+        assertTrue("name was not found" in unknown.message!!, unknown.message)
+    }
 }

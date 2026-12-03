@@ -122,6 +122,8 @@ object Video {
         nm.createNotificationChannel(NotificationChannel(CH_CALL, "Video call in progress", NotificationManager.IMPORTANCE_LOW))
         val p = Peers(Keys.device(), { LinkService.deviceName(app) }, store, ::event, { Log.i(TAG, it) })
         peers = p
+        NetVideo.load(app)
+        NetVideo.apply()
         refreshAddrs()
         thread(name = "tl-peer-start") {
             listenError = try { p.listen(DEFAULT_PEER_PORT); refreshAddrs(); "" } catch (e: Exception) {
@@ -240,7 +242,7 @@ object Video {
         val c = call.value ?: return
         val hold = state == "active"
         if (c.hold != hold) {
-            call.value = c.copy(hold = hold, words = if (hold) "On hold during a phone call" else "Connected")
+            call.value = c.copy(hold = hold, words = if (hold) "On hold during a phone call" else NetVideo.pathWords(c.path.ifEmpty { null }))
             CallEngine.hold(hold)
         }
     }
@@ -278,11 +280,13 @@ object Video {
         listeners.forEach { it(e) }
     }
     /** The engine says media flows. */
-    fun connected(path: String) {
+    fun connected(path: String?) {
         val c = call.value ?: return
-        if (c.phase != "connected") { call.value = c.copy(phase = "connected", words = "Connected", since = System.currentTimeMillis(), path = path); thread { peers?.mediaUp(c.room) } }
+        val w = NetVideo.pathWords(path)
+        if (c.phase != "connected") { call.value = c.copy(phase = "connected", words = w, since = System.currentTimeMillis(), path = path ?: ""); thread { peers?.mediaUp(c.room) } }
+        else if (path != null && path != c.path) call.value = c.copy(words = w, path = path)
     }
-    fun reconnecting(yes: Boolean) { call.value?.let { call.value = it.copy(words = if (yes) "Reconnecting…" else "Connected") } }
+    fun reconnecting(yes: Boolean) { call.value?.let { call.value = it.copy(words = if (yes) "Reconnecting…" else NetVideo.pathWords(it.path.ifEmpty { null })) } }
     // ---- the phone's own calls during a video call ----
     // LinkService reports phone calls only while paired with a computer; a video call watches by
     // itself too (when allowed to read the phone's state), so a ringing call always stops a share.

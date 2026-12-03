@@ -63,9 +63,14 @@ object CallEngine {
     /** The other side's shared screen. */
     val screenSink = Sink()
 
+    /** For the Settings test buttons. */
+    fun factory(c: Context): PeerConnectionFactory = synchronized(this) { ensureFactory(c) }
     private fun ensureFactory(c: Context): PeerConnectionFactory {
         factory?.let { return it }
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(c.applicationContext).createInitializationOptions())
+        // Keep the network list warm: started fresh with each peer connection, the monitor can report
+        // no networks yet, and gathering then ends at once with no candidates at all.
+        NetworkMonitor.getInstance().startMonitoring(c.applicationContext, "")
         val e = EglBase.create()
         egl = e
         val adm = JavaAudioDeviceModule.builder(c.applicationContext)
@@ -111,13 +116,15 @@ object CallEngine {
         app = c.applicationContext
         room = call.room
         val f = ensureFactory(c)
-        val cfg = PeerConnection.RTCConfiguration(emptyList()).apply {
+        val net = NetVideo.cfg
+        val cfg = PeerConnection.RTCConfiguration(NetVideo.iceServers(net)).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-            // Local addresses only: calls go directly between devices on reachable networks.
             candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.ALL
+            // STUN and TURN only when set in Settings; relay only when the user chose it.
+            if (net.relayOnly && !net.lanOnly && net.turn.isNotEmpty()) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
         val p = f.createPeerConnection(cfg, observer) ?: throw IllegalStateException("no peer connection")
         pc = p
@@ -184,7 +191,14 @@ object CallEngine {
     private val observer = object : PeerConnection.Observer {
         override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
             when (s) {
-                PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> { Video.connected("Connected directly"); Video.reconnecting(false) }
+                PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
+                    val p = pc
+                    if (p == null) Video.connected(null) else p.getStats { r ->
+                        val path = runCatching { NetVideo.pathOf(r) }.getOrNull()
+                        Log.i(TAG, "video: connected, path ${path ?: "unknown"}")
+                        Video.connected(path); Video.reconnecting(false)
+                    }
+                }
                 PeerConnection.IceConnectionState.DISCONNECTED -> Video.reconnecting(true)
                 PeerConnection.IceConnectionState.FAILED -> { Video.say("The connection was lost."); Video.hangUp() }
                 else -> {}
