@@ -328,7 +328,11 @@ class Peers(
     }
     /** Adds a contact by comparing six digits; [addr] is the other device's host:port. */
     fun pairCodeWith(addr: String): String {
-        val (t, s, cert) = dial(addr, null)
+        val (t, s, cert) = try { dial(addr, null) } catch (e: java.net.ConnectException) {
+            throw ProtocolException("Nothing answers at that address. Check it, and that Add contact is open on the other device.")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw ProtocolException("The other device did not answer. Check that it is on the same network.")
+        } catch (e: java.net.UnknownHostException) { throw ProtocolException("That address is not valid.") }
         s.use {
             val them = Crypto.fingerprint(cert)
             val nb = Crypto.random32()

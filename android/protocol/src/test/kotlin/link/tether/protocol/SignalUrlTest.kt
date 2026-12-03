@@ -24,4 +24,10 @@ class SignalUrlTest {
         val unknown = assertFailsWith<ProtocolException> { Peers.probeSignal(testKey(), SignalUrl("signal.invalid", 47300, fp)) }
         assertTrue("name was not found" in unknown.message!!, unknown.message)
     }
+    @Test fun pairing_with_an_address_where_nothing_answers_says_so() {
+        val p = Peers(testKey(), { "Test phone" }, MemPeerStore(), {})
+        val e = assertFailsWith<ProtocolException> { p.pairCodeWith("127.0.0.1:9") }
+        assertTrue(e.message!!.startsWith("Nothing answers at that address"), e.message)
+        p.close()
+    }
 }
