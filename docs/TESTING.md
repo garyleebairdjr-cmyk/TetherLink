@@ -222,3 +222,65 @@ each of **laptop ↔ phone**, **laptop ↔ another Linux computer**, **phone ↔
 - A real camera on this laptop, and the AppImage (which bundles no GStreamer plugins for capture).
 - Any phone: no phone was connected while Phase 1 was built, so the Android side has only been
   compiled and its signaling tested on the JVM against the desktop.
+
+## 8. Screen sharing (Phase 2)
+
+Either side of a call can share: computer → phone, phone → computer, computer → computer, phone →
+phone. Only one picker ever chooses what is shared (the system's), and nothing is captured
+before it. Nobody can control a shared screen; that is not built.
+
+### Automated
+`./scripts/test.sh` runs these; nothing real is captured:
+
+- `desktop/src/share.test.js`: the share steps (a cancelled picker sends `cancelled` and captures
+  nothing; stop ends every track and sends `off`), the size cap and the viewer's words.
+- `cargo test video::`: the screen is a third media line, camera and screen frames arrive apart in
+  both directions; a share stops and starts again without a new offer.
+- `PeerInteropTest`: share states both ways between the phone's Kotlin and the desktop's Rust.
+- `scripts/video-loopback.sh` (below), skipped with a note when Xephyr is missing.
+
+### Two copies, one command
+    scripts/video-loopback.sh          # in a hidden nested display (Xephyr), about a minute
+    scripts/video-loopback.sh --show   # the same, with the two windows on this desktop
+
+Two copies with new identities in temporary folders pair, call, and the caller shares a
+fictional desktop (drawn windows and text; no real screen): first the picker is cancelled, then
+a share of 8 s, a stop, and a share of 4 s. It prints frames per second and picture delay, and
+checks: the call connected; a cancelled picker sent nothing and the viewer was told; both shares
+arrived; the second share started after the stop; the picture was cleared after each stop.
+
+Measured on this laptop (debug build, 1920×1080 share at 15 fps, loopback, five runs): sent 14.5
+fps, received 14.2 to 14.5 fps; picture delay median 39 to 46 ms. The 90th percentile is 570 to
+640 ms because of the first one or two seconds of each share (median about 400 ms there, while
+the bandwidth estimate catches up with the large first pictures); after that the median is 38 ms
+and the 90th percentile 48 ms.
+
+### Self-test plan (needs you for the steps marked "you")
+Result for each step: pass, fail, or not run. Status at the end of Phase 2:
+
+| # | Step | Result |
+|---|------|--------|
+| 1 | Computer → computer, two copies (`video-loopback.sh`): cancel, share, stop, share again | **pass** (synthetic) |
+| 2 | Phone → computer (Android emulator): consent Cancel → computer sees "cancelled sharing", nothing projected | **pass** (emulator) |
+| 3 | Phone → computer: consent "entire screen" → the computer receives the phone's screen; phone shows "You are sharing", notification "Sharing your screen with …" with Stop sharing | **pass** (emulator) |
+| 4 | Phone: rotate while sharing; switch to another app and back | **pass** (emulator; rotation changed the capture to landscape) |
+| 5 | Phone: Stop sharing from the notification, and from the banner in the call → projection gone, service back to camera and microphone | **pass** (emulator) |
+| 6 | Phone: an incoming phone call (fictional 555-0100) while sharing → share stops at once, computer sees "paused" | **pass** (emulator) |
+| 7 | Computer → phone: the phone shows the shared screen, Fit to screen, Fit to width, Stop viewing; "stopped sharing" after the stop | **partly**: picture and buttons seen on the emulator; the "stopped sharing" words on the phone were not checked |
+| 8 | Phone pinch-zoom and pan | not run (needs two fingers; emulator taps only) |
+| 9 | Ubuntu on Wayland: Share → the system picker; choose a **window**; cancel once | not run (you) |
+| 10 | Ubuntu on Xorg: the same | not run (you) |
+| 11 | "Show the pointer" on and off; 5 and 30 fps; 720p and 1440p | not run (you) |
+| 12 | The small "You are sharing" bar is visible above other windows; its Stop works; tray Stop sharing; notification Stop sharing | not run (you; the bar window is black in the nested display) |
+| 13 | A real phone: steps 2 to 8, plus Android stopping the share itself (the status-bar chip's Stop) | not run (no phone connected) |
+| 14 | Phone → phone | not run (one emulator) |
+| 15 | Windows, macOS | not run (compiles in CI only; never run) |
+
+For steps 9 to 12, share only a window or screen without anything private on it, and do not save
+screenshots of the real desktop.
+
+Emulator measurement (Android 16 emulator, software rendering, through its network address
+translation): phone → computer 196 pictures in about 100 s, so 1.9 fps on average. Android only
+sends a picture when the screen changes, and this emulator draws its own screen slowly (its
+camera ran at 8 fps), so this says nothing about a real phone. Delay could not be measured: the
+phone's clock and the computer's are different.

@@ -85,3 +85,13 @@
   On Linux, sound goes through this computer's echo canceller and the camera through the window;
   Windows and macOS use the window's own WebRTC and are not tested. The Android app grows from
   about 3 MB to about 22 MB because of the WebRTC library.
+- **Screen sharing (Phase 2).** One share per side at a time, in a two-person call. On the phone it
+  is video only (no system or app sound), at a fixed 15 frames per second and at most 1080 lines;
+  the computer's frame rate and size are in Settings. A ringing or answered phone call stops the
+  phone's share, and it has to be started again afterwards. On Wayland the system picker cannot
+  leave out Tether Link's own call window, and GNOME may ignore "always on top" for the small
+  "You are sharing" bar; the bar in the call window, the tray item and the notification also stop
+  a share. The first one or two seconds of a share can lag (up to about 0.8 s on this laptop)
+  while the connection's bandwidth estimate catches up with the large first pictures. Only Linux
+  and the Android emulator were run: the real Wayland and X11 pickers, a real phone, Windows and
+  macOS were not. Nobody can control a shared screen; that is not built.

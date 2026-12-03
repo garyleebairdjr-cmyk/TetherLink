@@ -151,3 +151,11 @@ DTLS fingerprint), `video.ice` (unused: descriptions carry all candidates), `vid
 (`camera`, `mic`), `video.share` (Phase 2). An offer comes only from the caller and an answer only
 from the callee, each only after `video.accept`; a description whose binding fails ends the call
 with `verify` on both sides.
+
+**Screen sharing.** Every description has three media lines in this order: audio, the camera
+(`m=video`), the screen (a second `m=video`), all `sendrecv`. The screen line carries nothing until
+its sender shares, so a share never needs a new offer. `video.share` (`state`, and `w`, `h` with
+`on`) tells the other side what is happening: `asking` (the picker or consent sheet is open),
+`on`, `cancelled` (the picker was dismissed; nothing was captured), `off` (stopped), `paused` (a
+phone call stopped it). The viewer shows these in words and clears the picture on anything but
+`on`. No message lets one side control the other's screen.

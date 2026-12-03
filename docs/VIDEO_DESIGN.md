@@ -30,7 +30,34 @@ Built and tested on Linux and the JVM; see docs/TESTING.md §7 for what was run 
   `TETHERLINK_FAKE_MEDIA` (replaces the `--instance` options planned in §15).
 - Not done in Phase 1: per-frame end-to-end encryption (DTLS-SRTP bound to the identities already
   makes two-party calls end to end; the setting is kept for group calls), STUN/TURN, simulcast,
-  screen sharing (the button is a disabled placeholder).
+  screen sharing (done in Phase 2, below).
+
+## Phase 2 status (screen sharing)
+
+Every call carries three media lines, in this order: sound, camera, screen. The screen line sends
+nothing until a share starts, so starting and stopping a share needs no new offer. The side that
+answers learns which video line is the screen from the offer (the second `m=video`). Share states
+travel as `video.share` (`asking`, `on`, `cancelled`, `off`, `paused`); see docs/PROTOCOL.md.
+
+- Linux: `getDisplayMedia` in the window, so the system picker (the portal on Wayland) always
+  chooses; WebKit's display-capture request is allowed only right after the Share button asked
+  for it (`vc_share_asking`). The picture is scaled to the resolution cap, encoded to VP8 by
+  WebCodecs at the share frame rate and sent on the screen line. While sharing: a red "You are
+  sharing" bar in the call window, a small always-on-top bar window, a tray item and a persistent
+  notification, each with Stop sharing. Settings → Screen sharing: 5/10/15/30 fps (15 by
+  default), 720p/1080p/1440p (1080p by default), show the pointer.
+- Android: MediaProjection only after the system consent sheet; the foreground service adds the
+  `mediaProjection` type only after consent and drops it after Stop. `ScreenCapturerAndroid` at
+  15 fps, the phone's own size capped at 1080 lines, "maintain resolution". The notification has
+  Stop sharing. A ringing or answered phone call stops the share (state `paused`), so the phone's
+  call screen is never shared. Rotation changes the capture size. Video only: no system sound.
+  The frame rate and the cap are fixed on the phone (no setting yet).
+- Viewing: phone, pinch-zoom up to 5×, pan, double-tap, Fit to screen, Fit to width, Stop
+  viewing; desktop, a letterboxed tile that follows the picture's shape, Stop viewing and View.
+  A stopped share shows "<name> stopped sharing" and the last picture is cleared.
+- Remote control of a shared screen is **not** part of this; it stays a possible later phase
+  (§12), with no code and no settings.
+- What was run and what was not: docs/TESTING.md §8.
 
 ## 1. What the spikes found
 
@@ -326,7 +353,8 @@ Decision for you: str0m SFU (recommended) vs LiveKit.
 
 ## 12. Remote control
 
-Out of scope. "Remote control of a shared screen" is a possible later phase. No code, no settings.
+Out of scope for Phases 1 to 4. Remote control of a shared screen is only listed as a possible
+later phase; there is no code, no stub and no setting for it.
 
 ## 13. Threat model (who can see what)
 
