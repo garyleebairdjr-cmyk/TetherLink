@@ -123,8 +123,8 @@ fun isLocalAddr(a: String): Boolean {
         (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc)
 }
 
-/** Why a phone leaves or cannot join a call through a group-call server. */
-const val SFU_WORDS = "Phones cannot join calls through a group-call server yet; a computer can."
+/** Why a device without frame encryption leaves or cannot join a call through a group-call server. */
+const val SFU_WORDS = "This device cannot join calls through a group-call server; a computer or an up-to-date phone can."
 fun reasonWords(r: String) = when (r) {
     "declined" -> "Declined"; "busy" -> "Busy"; "no-answer" -> "No answer"; "hangup" -> "Call ended"; "offline" -> "Not online"
     "lost" -> "Connection lost"; "verify" -> "This call could not be verified, so it was ended."; "cancelled" -> "Cancelled"
@@ -208,6 +208,21 @@ class Peers(
     private val asks = ConcurrentHashMap<String, LinkedBlockingQueue<Boolean>>()
     /** The group call this device is in (one at a time), guarded by lock. */
     private var conf: Conf? = null
+    /** Set by the app when it can encrypt each frame end to end (libwebrtc's FrameCryptor): then
+     *  this device joins calls through a group-call server. Off in the JVM tests by default. */
+    @Volatile var sfuCapable = false
+    /** Our join token for the group-call server, from the host. */
+    @Volatile private var sfuToken: String? = null
+    /** The open connection to the group-call server, with who sits where (fingerprint → seat). */
+    private class SfuConn(val gen: Long, val sock: Socket, val t: TlsStream) {
+        @Volatile var seats: Map<String, Int> = emptyMap()
+        /** The host was seen on the server; when its seat went empty (0: it has one). */
+        @Volatile var hostSeen = false
+        @Volatile var hostGoneAt = 0L
+        @Synchronized fun send(v: JsonObject) = runCatching { Frame.write(t.output, v) }.isSuccess
+        fun close() { runCatching { send(buildJsonObject { put("t", "sfu.leave") }) }; runCatching { sock.close() } }
+    }
+    @Volatile private var sfu: SfuConn? = null
     private var joining: Joining? = null
     /** The signaling server to go back to when a group call joined with a link ends (NONE: nothing to do). */
     private var signalRestore: Any? = NONE
@@ -757,7 +772,12 @@ class Peers(
                     ev(if (role == 0) "vcall.offer" else "vcall.answer", "room" to room, "sdp" to sdp)
                 } catch (e: Exception) { log("video: refused the ${b.type}: ${e.message}"); end(room, "verify", true) }
             }
-            else -> if (b.type.startsWith("conf.")) onConfBody(fp, room, b) else if (b.type in setOf("video.ice", "video.state", "video.share", "video.view")) emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(room))))
+            else -> if (b.type.startsWith("conf.")) onConfBody(fp, room, b) else if (b.type in setOf("video.ice", "video.state", "video.share", "video.view")) {
+                // Through a group-call server the host's pictures come on its seat ("s:fp"), so
+                // its camera and share states go there too.
+                val viaServer = synchronized(lock) { conf?.let { c -> c.mode == ConfMode.SFU && calls[room]?.conf?.contentEquals(c.id) == true } == true }
+                emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(if (viaServer) "s:${b64(fp)}" else room))))
+            }
         }
     }
 
@@ -770,7 +790,14 @@ class Peers(
         val l = legs()
         return synchronized(lock) {
             val c = conf ?: return JsonNull
-            JsonObject(c.state(System.currentTimeMillis()) + ("legs" to buildJsonObject { l.forEach { (r, f) -> put(b64(f), r) } }))
+            val st = c.state(System.currentTimeMillis())
+            if (c.mode != ConfMode.SFU) return JsonObject(st + ("legs" to buildJsonObject { l.forEach { (r, f) -> put(b64(f), r) } }))
+            // Through a server: each other person is a seat of the one server connection ("s:fp").
+            val seats = sfu?.seats.orEmpty().filter { (f, _) -> f != b64(me) && runCatching { c.has(Crypto.unb64x32(f)) }.getOrDefault(false) }
+            JsonObject(st + mapOf(
+                "legs" to buildJsonObject { seats.keys.forEach { put(it, "s:$it") } },
+                "seats" to buildJsonObject { seats.forEach { (f, n) -> put(f, n) } },
+                "sfuReady" to JsonPrimitive(sfuToken != null), "sfuUp" to JsonPrimitive(sfu != null), "sfuSet" to JsonPrimitive(false)))
         }
     }
     private fun emitConf() = ev("vconf", "state" to confState())
@@ -840,8 +867,8 @@ class Peers(
         val info = b["conf"] as JsonObject
         val id = try { VideoCrypto.unb64(info.str("id")).also { require(it.size == 16) } } catch (e: Exception) { return }
         val mode = ConfMode.parse(info.str("mode"))
-        if (mode == ConfMode.SFU) {
-            // This phone cannot send its media encrypted frame by frame yet (docs/LIMITS.md).
+        if (mode == ConfMode.SFU && !sfuCapable) {
+            // This device cannot send its media encrypted frame by frame (docs/LIMITS.md).
             end(room, "busy", true)
             val wasJoining = synchronized(lock) { joining?.takeIf { it.invite.conf.contentEquals(id) }?.also { joining = null } != null }
             if (wasJoining) ev("vconf.join", "state" to "refused", "words" to SFU_WORDS)
@@ -898,6 +925,28 @@ class Peers(
         for ((r, f) in legs()) if (b64(f) in members) { sendBody(r, roster); keyMsg?.let { sendBody(r, it) } }
     }
     private fun toAllLegs(body: JsonObject) { for ((r, _) in legs()) sendBody(r, body) }
+    /**
+     * In a call through the server, the link to the host carries no media, so nothing else notices
+     * a host that vanished (its app quit, its network went): when the host's seat on the server has
+     * been empty for [HOST_GONE_MS], its link is taken as ended.
+     */
+    private fun watchHost(conn: SfuConn) {
+        val host = synchronized(lock) { conf?.takeIf { !it.isHost }?.host } ?: return
+        if (conn.seats.containsKey(b64(host))) { conn.hostSeen = true; conn.hostGoneAt = 0L; return }
+        if (!conn.hostSeen || conn.hostGoneAt != 0L) return
+        val at = System.currentTimeMillis()
+        conn.hostGoneAt = at
+        thread(isDaemon = true, name = "tl-sfu-host") {
+            try { Thread.sleep(HOST_GONE_MS) } catch (_: InterruptedException) { return@thread }
+            if (sfu !== conn || conn.hostGoneAt != at) return@thread
+            log("video: the host left the group-call server and did not come back")
+            val rooms = synchronized(lock) {
+                val id = conf?.id ?: return@thread
+                calls.filterValues { it.peer.contentEquals(host) && it.conf?.contentEquals(id) == true }.keys.toList()
+            }
+            rooms.forEach { end(it, "offline", false) }
+        }
+    }
     private fun legEnded(id: ByteArray, fp: ByteArray) {
         val host = synchronized(lock) {
             val c = conf?.takeIf { it.id.contentEquals(id) } ?: return
@@ -908,6 +957,7 @@ class Peers(
         if (alone) confOver("hangup") else emitConf()
     }
     private fun confOver(reason: String) {
+        sfuClose()
         val (legs, was) = synchronized(lock) {
             val id = conf?.id
             val l = calls.filter { (_, c) -> id != null && c.conf?.contentEquals(id) == true }.keys.toList()
@@ -939,7 +989,13 @@ class Peers(
             }
             "conf.hand" -> if (legConf != null) ev("vconf.hand", "from" to b64(fp), "up" to ((b["up"] as? JsonPrimitive)?.booleanOrNull == true))
             "conf.fwd" -> onForward(fp, b)
-            "conf.leave", "conf.token", "conf.relay" -> {}
+            "conf.leave" -> {}
+            "conf.relay" -> onRelay(fp, b)
+            "conf.token" -> {
+                val ok = synchronized(lock) { conf?.let { c -> legConf?.contentEquals(c.id) == true && c.host.contentEquals(fp) && !c.isHost && b.str("conf") == b64(c.id) } == true }
+                val t = b.str("token").take(2000)
+                if (ok && t.isNotEmpty() && sfuCapable) { val first = sfuToken == null; sfuToken = t; if (first) emitConf() }
+            }
             else -> {
                 // The other side of a two-person call made it a group call: join that room.
                 if (b.type == "conf.roster") synchronized(lock) {
@@ -959,12 +1015,103 @@ class Peers(
                     Applied.RemovedMe -> confOver("removed")
                     Applied.Ended -> confOver("ended")
                     Applied.MuteAll -> ev("vconf.muteall", "words" to "The host muted everyone. Unmute when you want to talk.")
-                    is Applied.Mode -> if (r.mode == ConfMode.SFU) confOver("sfu") else emitConf()
+                    is Applied.Mode -> when {
+                        r.mode != ConfMode.SFU -> emitConf()
+                        !sfuCapable -> confOver("sfu")
+                        else -> {
+                            // Through the server, only the leg to the host stays (for the room's messages).
+                            val host = synchronized(lock) { conf?.host }
+                            legs().filter { (_, f) -> host == null || !f.contentEquals(host) }.forEach { (rr, _) -> end(rr, "hangup", true) }
+                            emitConf()
+                        }
+                    }
                     else -> emitConf()
                 }
             }
         }
     }
+    /** The host passes on chat, hands and camera or share states of the others (through a server). */
+    private fun onRelay(fp: ByteArray, b: JsonObject) {
+        val from = synchronized(lock) {
+            val c = conf?.takeIf { it.host.contentEquals(fp) && !it.isHost } ?: return
+            val f = try { Crypto.unb64x32(b.str("from")) } catch (e: Exception) { return }
+            if (!c.has(f) || f.contentEquals(c.me)) return
+            f
+        }
+        val m = b["m"] as? JsonObject ?: return
+        when (m.type) {
+            "conf.chat" -> {
+                val text = m.str("text").filter { !it.isISOControl() || it == '\n' }.take(2000)
+                if (text.isNotBlank()) ev("vconf.chat", "from" to b64(from), "name" to nameOf(from), "text" to text, "ts" to System.currentTimeMillis(), "id" to shortWords(m["id"]))
+            }
+            "conf.hand" -> ev("vconf.hand", "from" to b64(from), "up" to ((m["up"] as? JsonPrimitive)?.booleanOrNull == true))
+            "video.share", "video.state" -> emit(JsonObject(m + ("t" to JsonPrimitive("vcall." + m.type.removePrefix("video."))) + ("room" to JsonPrimitive("s:${b64(from)}"))))
+        }
+    }
+
+    // ---- the group-call server (core/src/vlink.rs sfu_join; docs/PROTOCOL.md) ----
+    /** The current frame key: (key index, key material for libwebrtc's PBKDF2), or null. */
+    fun sfuFrameKey(): Pair<Int, ByteArray>? = synchronized(lock) {
+        val c = conf?.takeIf { it.mode == ConfMode.SFU } ?: return null
+        val k = c.key ?: return null
+        (c.epoch % ConfRules.KEY_RING) to ConfRules.mediaKey(k, c.id, c.epoch)
+    }
+    /** Joins the room's group-call server with our token and the media session's [offer]; returns
+     *  the server's answer. Blocks up to 10 s. The connection stays open for the seating plan. */
+    fun sfuJoin(offer: String): String {
+        val (url, token) = synchronized(lock) {
+            val c = conf?.takeIf { it.mode == ConfMode.SFU } ?: throw ProtocolException("The call does not use a group-call server.")
+            c.sfu to (sfuToken ?: throw ProtocolException("No join token for the group-call server yet."))
+        }
+        val u = try { SignalUrl.parse(url) } catch (e: Exception) { throw ProtocolException("The group-call server's address is not valid.") }
+        val (t, s) = try { signalDial(key, u) } catch (e: ProtocolException) { throw ProtocolException((e.message ?: "").replace("signaling server", "group-call server")) }
+        val answer = try {
+            s.soTimeout = 10_000
+            Frame.write(t.output, buildJsonObject { put("t", "sfu.join"); put("token", token); put("sdp", offer) })
+            var a: String? = null
+            while (a == null) {
+                val v = Frame.read(t.input, SIGNAL_MAX)
+                when (v.type) {
+                    "sfu.answer" -> a = v.str("sdp")
+                    "sfu.error" -> throw ProtocolException("The group-call server refused: ${v.str("words").take(200)}")
+                }
+            }
+            a
+        } catch (e: SocketTimeoutException) { s.close(); throw ProtocolException("The group-call server did not answer.")
+        } catch (e: Exception) { s.close(); throw e }
+        val conn = SfuConn(gen.incrementAndGet(), s, t)
+        sfu?.close()
+        sfu = conn
+        thread(isDaemon = true, name = "tl-sfu") {
+            try {
+                s.soTimeout = 20_000
+                while (true) {
+                    val v = try { Frame.read(t.input, SIGNAL_MAX) } catch (e: SocketTimeoutException) { if (!conn.send(buildJsonObject { put("t", "ping") })) break; continue }
+                    when (v.type) {
+                        "sfu.seats" -> {
+                            conn.seats = (v["seats"] as? JsonObject)?.mapNotNull { (f, n) -> (n as? JsonPrimitive)?.intOrNull?.let { f to it } }?.toMap().orEmpty()
+                            watchHost(conn)
+                            emitConf()
+                        }
+                        "sfu.kicked" -> break
+                    }
+                }
+            } catch (e: Exception) { /* closed */ }
+            if (sfu === conn) {
+                sfu = null
+                runCatching { s.close() }
+                ev("vconf.sfu", "state" to "closed", "words" to "The connection to the group-call server closed.")
+                emitConf()
+            }
+        }
+        return answer
+    }
+    /** Leaves the group-call server (the call is over for this device). */
+    fun sfuClose() {
+        sfuToken = null
+        sfu?.also { sfu = null }?.close()
+    }
+
     /** After a roster: set up legs to the members who joined before this device. */
     private fun dialMembers() {
         val (id, list) = synchronized(lock) {
@@ -1205,6 +1352,8 @@ class Peers(
         /** How long a group call's leg between two members may take to answer. */
         const val LEG_SETUP_MS = 20_000L
         const val SIGNAL_MAX = 64 * 1024
+        /** How long the host's seat on a group-call server may stay empty before the host counts as gone. */
+        const val HOST_GONE_MS = 20_000L
 
         /** Opens a pinned TLS connection to a signaling server as [key]; errors in plain words. */
         fun signalDial(key: DeviceKey, url: SignalUrl): Pair<TlsStream, Socket> {

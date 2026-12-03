@@ -14,6 +14,10 @@ import javax.crypto.spec.SecretKeySpec
 object ConfRules {
     /** A mesh holds this many people at most. */
     const val MESH_MAX = 4
+    /** People in one room on a group-call server (core/src/sframe.rs SFU_SEATS). */
+    const val SFU_MAX = 8
+    /** Frame keys a receiver holds by index (libwebrtc's key ring; core/src/sframe.rs KEY_RING). */
+    const val KEY_RING = 16
     const val MESH_WARN = 3
     const val INVITE_MAX_MS = 7L * 24 * 3600 * 1000
     private val INVITE_LABEL = "tl-conf-invite-v1\u0000".toByteArray()
@@ -197,13 +201,15 @@ class Conf private constructor(val id: ByteArray, val host: ByteArray, val me: B
     fun certOf(fp: ByteArray): ByteArray? = member(fp)?.cert ?: waiting.firstOrNull { it.fp.contentEquals(fp) }?.cert ?: hostCert?.takeIf { fp.contentEquals(host) }
     fun myOrder() = member(me)?.order
     /** The members this device sets up a leg to: those who joined before it. */
-    fun toDial(): List<Member> { val mine = myOrder() ?: return emptyList(); return members.filter { !it.fp.contentEquals(me) && it.order < mine } }
+    /** Through a group-call server, members dial nobody: their media goes to the server. */
+    fun toDial(): List<Member> { if (mode == ConfMode.SFU) return emptyList(); val mine = myOrder() ?: return emptyList(); return members.filter { !it.fp.contentEquals(me) && it.order < mine } }
 
     /** null when one more may join, else words why not. */
     fun cannotAdd(): String? = when {
         ended -> "The call has ended."
         locked -> "The call is locked: nobody new can join."
         mode == ConfMode.MESH && members.size >= ConfRules.MESH_MAX -> "A call without a group-call server holds 4 people. Switch to the group-call server to add more."
+        mode == ConfMode.SFU && members.size >= ConfRules.SFU_MAX -> "The call is full: the group-call server takes 8 people."
         else -> null
     }
     private fun add(fp: ByteArray, cert: ByteArray, name: String, guest: Boolean, addrs: List<String>): Member {
@@ -328,7 +334,7 @@ class Conf private constructor(val id: ByteArray, val host: ByteArray, val me: B
     fun state(now: Long) = buildJsonObject {
         put("conf", k(id)); put("host", k(host)); put("me", k(me)); put("isHost", isHost); put("mode", mode.s); put("locked", locked)
         put("waitingRoom", waitingRoom); put("epoch", epoch); put("ended", ended); put("hostLeft", hostLeft); put("sfu", sfu)
-        put("max", if (mode == ConfMode.MESH) ConfRules.MESH_MAX else 0); put("warnAt", ConfRules.MESH_WARN)
+        put("max", if (mode == ConfMode.MESH) ConfRules.MESH_MAX else ConfRules.SFU_MAX); put("warnAt", ConfRules.MESH_WARN)
         put("members", JsonArray(members.map { m -> buildJsonObject {
             put("fp", k(m.fp)); put("name", m.name); put("guest", m.guest); put("host", m.fp.contentEquals(host)); put("me", m.fp.contentEquals(me)); put("order", m.order)
         } }))

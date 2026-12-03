@@ -30,6 +30,7 @@ class ConfInteropTest {
     }
     @AfterTest fun stop() {
         if (::proc.isInitialized) proc.destroyForcibly()
+        sfuProc?.destroyForcibly()
         if (::phone.isInitialized) phone.close()
         others.forEach { it.close() }
     }
@@ -93,6 +94,55 @@ class ConfInteropTest {
         assertEquals("sfu", ended.str("reason"))
         assertTrue("cannot join" in ended.str("words"), ended.str("words"))
         assertNull(phone.confKey())
+    }
+
+    private var sfuProc: Process? = null
+    /** The real tetherlink-signal with --sfu, on loopback, with a secret made for this run only. */
+    private fun startSfu(): Pair<String, String> {
+        val bin = System.getenv("TETHERLINK_SIGNAL")
+        assumeTrue(bin != null, "TETHERLINK_SIGNAL not set")
+        val dir = Files.createTempDirectory("tlsfu")
+        val secret = "test-" + Crypto.b64(Crypto.random32())
+        val f = dir.resolve("secret"); Files.writeString(f, secret)
+        f.toFile().setReadable(false, false); f.toFile().setReadable(true, true)
+        val p = ProcessBuilder(bin, "--listen", "127.0.0.1:0", "--name", "127.0.0.1", "--sfu", "--sfu-udp", "127.0.0.1:0", "--sfu-secret-file", f.toString())
+            .redirectErrorStream(true).start()
+        sfuProc = p
+        val out = LinkedBlockingQueue<String>()
+        thread(isDaemon = true) { p.inputStream.bufferedReader().forEachLine(out::add) }
+        var url = ""
+        while (url.isEmpty()) { val l = out.poll(15, TimeUnit.SECONDS) ?: fail("the group-call server did not start"); if (l.startsWith("Address for clients: ")) url = l.removePrefix("Address for clients: ") }
+        return url to secret
+    }
+
+    @Test fun a_phone_that_can_encrypt_frames_stays_in_a_call_moved_to_the_server() {
+        phone.sfuCapable = true
+        pairWithDesktop(phone)
+        val (url, secret) = startSfu()
+        cmd("confstart"); wait("CONF ")
+        cmd("confinvite ${Crypto.b64(phone.key.fingerprint)}")
+        assertTrue(phone.accept(event(events, "vcall.incoming").str("room"), false))
+        event(events, "vconf") { phone.confKey() != null }
+        cmd("confsfu $url $secret")
+        assertEquals("SFU", wait("SFU").trim())
+        // The host's join token arrives; the phone stays in.
+        val st = event(events, "vconf") { e -> (e["state"] as? JsonObject)?.let { it.str("mode") == "sfu" && it["sfuReady"]?.jsonPrimitive?.boolean == true } == true }["state"]!!.jsonObject
+        assertEquals("sfu", st.str("mode"))
+        assertTrue(events.none { it.type == "vconf.ended" }, "not ended")
+        // The frame key: index from the epoch, material from the room key (libwebrtc derives the AES key).
+        val (index, material) = phone.sfuFrameKey()!!
+        assertEquals(phone.confKey()!!.second % 16, index)
+        assertEquals(32, material.size)
+        // The real server takes the token (a token from anyone else would be refused first) and
+        // only then looks at the offer, which here is not a media offer.
+        val e = assertFailsWith<ProtocolException> { phone.sfuJoin("v=0\r\n") }
+        assertTrue("layout" in (e.message ?: ""), e.message)
+        // The room's messages still come over the leg to the host.
+        cmd("chat hello through the server's room")
+        assertEquals("hello through the server's room", event(events, "vconf.chat").str("text"))
+        cmd("confend")
+        assertEquals("ended", event(events, "vconf.ended").str("reason"))
+        assertNull(phone.sfuFrameKey())
     }
 
     @Test fun the_phone_hosts_and_the_desktop_joins_with_a_link_through_the_waiting_room() {
