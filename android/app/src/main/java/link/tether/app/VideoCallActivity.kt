@@ -114,7 +114,7 @@ private fun Ringing(i: VCall, answer: (Boolean) -> Unit) {
 
 @Composable
 private fun Big(label: String, color: Color, go: () -> Unit) =
-    Button(go, Modifier.sizeIn(minWidth = 96.dp, minHeight = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = color), shape = RoundedCornerShape(22.dp)) { Text(label, fontSize = 16.sp) }
+    Button(go, Modifier.sizeIn(minWidth = 96.dp, minHeight = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White), shape = RoundedCornerShape(22.dp)) { Text(label, fontSize = 16.sp) }
 
 /** Draws one incoming or local track. [onTop]: a small tile over another picture (SurfaceViews
  *  need to be told, or the one below can hide it). [size] hears the picture's size. */
@@ -223,7 +223,7 @@ private fun InCall(c: VCall) {
             Ctl(when (c.share) { "on" -> "Stop sharing"; "asking" -> "Choosing…"; else -> "Share" }, c.share == "on", enabled = c.phase == "connected" && c.share != "asking") { share() }
             Ctl("Add people", false, enabled = c.phase == "connected") { Video.startGroup(c.room) }
             Ctl("Details", details) { details = true }
-            Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Hang up") }
+            Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F), contentColor = Color.White)) { Text("Hang up") }
         }
         }
     }

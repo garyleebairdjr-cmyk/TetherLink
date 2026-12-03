@@ -138,7 +138,7 @@ fun GroupCallScreen(c: VCall, renderer: @Composable (CallEngine.Sink, Boolean, M
                 GCtl("People" + if (Video.isHost() && Video.waiting().isNotEmpty()) " (${Video.waiting().size})" else "", sheet == "people") { sheet = "people" }
                 GCtl("Chat" + if (Video.unread.value > 0) " (${Video.unread.value})" else "", sheet == "chat") { sheet = "chat"; Video.unread.value = 0 }
                 GCtl("Details", sheet == "details") { sheet = "details" }
-                Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Leave") }
+                Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F), contentColor = Color.White)) { Text("Leave") }
             }
         }
     }
@@ -259,7 +259,7 @@ private fun People(close: () -> Unit) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ Video.muteAll() }) { Text("Mute everyone") }
-                    Button({ confirmEnd = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("End for everyone") }
+                    Button({ confirmEnd = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F), contentColor = Color.White)) { Text("End for everyone") }
                 }
             }
             Spacer(Modifier.height(24.dp))

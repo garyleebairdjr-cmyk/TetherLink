@@ -111,6 +111,7 @@ await shot(p, 'video-incoming', 'Video calls: an incoming video call', 'Video ca
 await shot(p, 'video-call', 'Video calls: a two-person call (test pattern)', 'Video calls', (p) => vscene(p, 'video-call'))
 await shot(p, 'video-call-details', 'Video calls: Call details, through a relay whose address is shown only in part', 'Video calls', async (p) => {
   await vscene(p, 'video-call-relay'); await click(p, 'Devices'); await click(p, 'Call details…'); await wait(p, 1200) })
+await click(p, 'Close call details')
 await shot(p, 'video-their-share', 'Video calls: the other person shares their phone screen (fictional)', 'Video calls', (p) => vscene(p, 'video-their-share'))
 await shot(p, 'video-sharing', 'Video calls: you are sharing your screen', 'Video calls', (p) => vscene(p, 'video-sharing'))
 await shot(p, 'video-group', 'Group call of four (test patterns)', 'Video calls', (p) => vscene(p, 'video-group'))
