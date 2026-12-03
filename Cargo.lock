@@ -5127,6 +5127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tetherlink-signal"
+version = "0.6.0"
+dependencies = [
+ "tetherlink-core",
+ "tokio",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5222,6 +5230,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

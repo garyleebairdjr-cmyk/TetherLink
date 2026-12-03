@@ -1,0 +1,11 @@
+[package]
+name = "tetherlink-signal"
+description = "Optional self-hosted signaling server for Tether Link video calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tetherlink-core = { path = "../../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "signal"] }

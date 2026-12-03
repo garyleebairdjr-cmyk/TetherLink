@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "desktop/src-tauri"]
+members = ["core", "desktop/src-tauri", "tools/tetherlink-signal"]
 
 [workspace.package]
 version = "0.6.0"

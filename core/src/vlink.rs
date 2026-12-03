@@ -10,7 +10,7 @@ use crate::{
     identity::{fingerprint, Fingerprint},
     pairing::{b64, random32, same, unb64_32},
     peer::{self, Channel, Refused, Replay, Room, Started},
-    proto, tls, Result,
+    proto, signal::{self, SignalUrl}, tls, Result,
 };
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
@@ -24,6 +24,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, oneshot, Semaphore},
+    task::{AbortHandle, JoinSet},
     time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -146,6 +147,12 @@ struct Call {
 struct Link {
     gen: u64,
     tx: mpsc::Sender<Value>,
+    /// Through the signaling server, not a direct connection.
+    via_signal: bool,
+}
+/// The connection to the signaling server, while it is up.
+struct SignalConn {
+    tx: mpsc::Sender<Value>,
 }
 
 pub struct Peers {
@@ -166,6 +173,13 @@ pub struct Peers {
     pub log_unknown: AtomicBool,
     /// How long an outgoing call rings before "no answer".
     pub ring_for: Mutex<Duration>,
+    signal: Mutex<Option<SignalConn>>,
+    signal_task: Mutex<Option<AbortHandle>>,
+    signal_state: Mutex<Value>,
+    asks: Mutex<HashMap<Fingerprint, Vec<oneshot::Sender<bool>>>>,
+    /// Tests and the self-test only: never dial a contact directly, always use the server.
+    #[doc(hidden)]
+    pub signal_only: AtomicBool,
 }
 
 /// Why a call ended, in words for the user.
@@ -199,6 +213,11 @@ impl Peers {
             busy_elsewhere: AtomicBool::new(false),
             log_unknown: AtomicBool::new(true),
             ring_for: Mutex::new(Duration::from_secs(45)),
+            signal: Default::default(),
+            signal_task: Default::default(),
+            signal_state: Mutex::new(json!({"state":"off"})),
+            asks: Default::default(),
+            signal_only: AtomicBool::new(false),
         })
     }
     pub fn events(&self) -> broadcast::Receiver<Value> {
@@ -446,17 +465,33 @@ impl Peers {
         drop(slot);
         self.link(fp, tls, Some(first)).await
     }
-    /// Makes sure there is a connection to this contact, trying its last known addresses.
+    /// Makes sure there is a connection to this contact: directly to its last known addresses
+    /// (all at once), else through the signaling server when one is set and the contact is on it.
     pub async fn connect(self: &Arc<Self>, fp: &Fingerprint) -> Result<()> {
         if lock(&self.links).contains_key(fp) {
             return Ok(());
         }
         let c = self.hub.store().vcontact(fp)?.ok_or_else(|| proto("not a contact"))?;
-        for a in &c.addrs {
-            if let Ok((s, cert)) = self.dial(a, Some(*fp)).await {
-                if cert != c.cert {
-                    continue;
+        let server = lock(&self.signal).as_ref().map(|s| s.tx.clone());
+        if !self.signal_only.load(Ordering::Relaxed) && !c.addrs.is_empty() {
+            let mut set = JoinSet::new();
+            for a in c.addrs.clone() {
+                let me = self.clone();
+                let fp = *fp;
+                set.spawn(async move { me.dial(&a, Some(fp)).await });
+            }
+            // With a server to fall back on, do not wait long for addresses that lead nowhere.
+            let wait = if server.is_some() { Duration::from_secs(3) } else { Duration::from_secs(8) };
+            let first = timeout(wait, async {
+                while let Some(r) = set.join_next().await {
+                    if let Ok(Ok((s, cert))) = r {
+                        if cert == c.cert { return Some(s) }
+                    }
                 }
+                None
+            }).await.ok().flatten();
+            set.abort_all();
+            if let Some(s) = first {
                 let me = self.clone();
                 let fp = *fp;
                 let (ready_tx, ready_rx) = oneshot::channel();
@@ -465,8 +500,153 @@ impl Peers {
                 return Ok(());
             }
         }
+        if let Some(stx) = server {
+            let (tx, rx) = oneshot::channel();
+            lock(&self.asks).entry(*fp).or_default().push(tx);
+            if stx.send(json!({"t":"sig.ask","fp":b64(fp)})).await.is_ok() && matches!(timeout(Duration::from_secs(5), rx).await, Ok(Ok(true))) {
+                self.via_server(*fp, stx);
+                return Ok(());
+            }
+        }
         Err(proto("offline"))
     }
+
+    // ---- the signaling server ----
+    /// Uses this signaling server from now on (`None`: no server). Keeps a connection open and
+    /// reconnects when it drops; tells the window through `vsignal` events.
+    pub fn set_signal(self: &Arc<Self>, url: Option<SignalUrl>) {
+        if let Some(t) = lock(&self.signal_task).take() { t.abort(); }
+        self.signal_down();
+        let Some(url) = url else {
+            self.signal_status(json!({"state":"off"}));
+            return;
+        };
+        let me = self.clone();
+        let task = tokio::spawn(async move {
+            let mut wait = Duration::from_secs(2);
+            loop {
+                me.signal_status(json!({"state":"connecting"}));
+                match signal::connect(&me.hub.identity, &url).await {
+                    Ok(c) => {
+                        wait = Duration::from_secs(2);
+                        me.signal_status(json!({"state":"connected","words":"Signaling server reachable"}));
+                        let r = me.clone().signal_session(c).await;
+                        me.signal_down();
+                        if let Err(e) = r {
+                            if e.to_string().contains("replaced") {
+                                me.signal_status(json!({"state":"error","words":"Another copy of Tether Link with the same identity uses this signaling server."}));
+                                tokio::time::sleep(Duration::from_secs(300)).await;
+                                continue;
+                            }
+                        }
+                    }
+                    Err(e) => me.signal_status(json!({"state":"error","words":e.to_string().trim_start_matches("protocol: ").to_string()})),
+                }
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        });
+        *lock(&self.signal_task) = Some(task.abort_handle());
+    }
+    /// What the signaling server connection is doing: `state` off, connecting, connected or error.
+    pub fn signal_state(&self) -> Value {
+        lock(&self.signal_state).clone()
+    }
+    fn signal_status(&self, v: Value) {
+        *lock(&self.signal_state) = v.clone();
+        let mut e = v;
+        e["t"] = json!("vsignal");
+        self.emit(e);
+    }
+    /// The server is gone: so are the links through it, and calls still being set up over them.
+    fn signal_down(&self) {
+        *lock(&self.signal) = None;
+        lock(&self.asks).clear();
+        let gone: Vec<Fingerprint> = { let mut l = lock(&self.links); let v: Vec<_> = l.iter().filter(|(_, k)| k.via_signal).map(|(f, _)| *f).collect(); for f in &v { l.remove(f); } v };
+        if gone.is_empty() { return }
+        self.emit(json!({"t":"vcontacts"}));
+        let rooms: Vec<Room> = lock(&self.calls).iter().filter(|(_, c)| gone.contains(&c.peer) && c.phase != Phase::Active).map(|(r, _)| *r).collect();
+        for r in rooms { self.end(&r, "lost", false); }
+    }
+    /// A link to this contact through the server, unless there is a link already.
+    fn via_server(&self, fp: Fingerprint, server: mpsc::Sender<Value>) {
+        let mut links = lock(&self.links);
+        if links.contains_key(&fp) { return }
+        let (tx, mut rx) = mpsc::channel::<Value>(64);
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst);
+        links.insert(fp, Link { gen, tx, via_signal: true });
+        drop(links);
+        tokio::spawn(async move {
+            while let Some(v) = rx.recv().await {
+                // Only call setup: never this device's addresses, never keep-alives.
+                if matches!(v["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env"))
+                    && server.send(json!({"t":"sig.to","to":b64(&fp),"m":v})).await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.emit(json!({"t":"vcontacts"}));
+    }
+    async fn signal_session(self: Arc<Self>, c: tokio_rustls::client::TlsStream<TcpStream>) -> Result<()> {
+        let (tx, mut rx) = mpsc::channel::<Value>(128);
+        *lock(&self.signal) = Some(SignalConn { tx: tx.clone() });
+        let (mut r, mut w) = tokio::io::split(c);
+        let writer = async {
+            while let Some(v) = rx.recv().await {
+                frame::write(&mut w, &v).await?;
+            }
+            Ok::<_, crate::Error>(())
+        };
+        let reader = async {
+            let mut last = Instant::now();
+            loop {
+                match timeout(Duration::from_secs(20), frame::read_max(&mut r, signal::MAX_MESSAGE)).await {
+                    Err(_) => {
+                        if last.elapsed() > Duration::from_secs(60) { return Err(proto("the signaling server stopped answering")) }
+                        let _ = tx.try_send(json!({"t":"ping"}));
+                        continue;
+                    }
+                    Ok(v) => {
+                        let v = v?;
+                        last = Instant::now();
+                        match v["t"].as_str().unwrap_or("") {
+                            "sig.from" => {
+                                let Ok(fp) = unb64_32(v["from"].as_str().unwrap_or("")) else { continue };
+                                let m = v["m"].clone();
+                                if !matches!(m["t"].as_str(), Some("vc.hello" | "vc.hello2" | "vc.env")) { continue }
+                                if self.cert_of(&fp).is_none() {
+                                    if self.log_unknown.load(Ordering::Relaxed) { eprintln!("video: unknown caller through the signaling server, ignored"); }
+                                    self.emit(json!({"t":"vcall.unknown"}));
+                                    continue;
+                                }
+                                self.via_server(fp, tx.clone());
+                                self.handle(&fp, m);
+                            }
+                            "sig.here" => {
+                                let Ok(fp) = unb64_32(v["fp"].as_str().unwrap_or("")) else { continue };
+                                for a in lock(&self.asks).remove(&fp).unwrap_or_default() { let _ = a.send(v["on"] == true); }
+                            }
+                            "sig.gone" => {
+                                // The contact left the server: calls being set up with it cannot go on.
+                                let Ok(fp) = unb64_32(v["to"].as_str().unwrap_or("")) else { continue };
+                                let ours = lock(&self.links).get(&fp).is_some_and(|l| l.via_signal);
+                                if ours {
+                                    lock(&self.links).remove(&fp);
+                                    let rooms: Vec<Room> = lock(&self.calls).iter().filter(|(_, c)| c.peer == fp && c.phase != Phase::Active).map(|(r, _)| *r).collect();
+                                    for r in rooms { self.end(&r, "offline", false); }
+                                }
+                            }
+                            "sig.refused" => eprintln!("video: the signaling server refused a message: {}", v["why"].as_str().unwrap_or("")),
+                            "sig.replaced" => return Err(proto("replaced")),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        };
+        tokio::select! { r = writer => r, r = reader => r }
+    }
+
     async fn link<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(self: &Arc<Self>, fp: Fingerprint, s: S, first: Option<Value>) -> Result<()> {
         self.link_with(fp, s, first, None).await
     }
@@ -475,7 +655,7 @@ impl Peers {
     ) -> Result<()> {
         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = mpsc::channel::<Value>(64);
-        lock(&self.links).insert(fp, Link { gen, tx: tx.clone() });
+        lock(&self.links).insert(fp, Link { gen, tx: tx.clone(), via_signal: false });
         let (mut r, mut w) = tokio::io::split(s);
         let _ = tx.try_send(json!({"t":"peer.hello","v":1,"addrs":*lock(&self.addrs)}));
         if let Some(rd) = ready { let _ = rd.send(()); }
