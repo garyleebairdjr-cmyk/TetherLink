@@ -1,0 +1,3 @@
+[env]
+# Video-call audio: build libopus from source and link it statically, never the system copy.
+LIBOPUS_NO_PKG = "1"

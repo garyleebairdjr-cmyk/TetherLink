@@ -5080,6 +5080,7 @@ dependencies = [
 name = "tetherlink"
 version = "0.6.0"
 dependencies = [
+ "audiopus_sys",
  "base64 0.22.1",
  "bluer",
  "chrono",
