@@ -4,6 +4,34 @@ Status: **proposal, nothing built yet.** Phase 0 of the plan on branch `feature/
 experiments behind every claim are in `spikes/` (throwaway, synthetic media only). Where a statement
 is reasoned rather than measured, it says so.
 
+
+## Phase 1 status (what was built)
+
+Built and tested on Linux and the JVM; see docs/TESTING.md §7 for what was run and what was not.
+
+- Contacts: `core/src/vlink.rs` and `android/protocol/.../PeerLink.kt`, same messages
+  (docs/PROTOCOL.md, "Video-call contacts"). The mDNS service is `_tetherlink-peer._tcp`,
+  announced only while Add contact is open. `contacts_v` also keeps each contact's last addresses
+  (`addrs`). The local call-setup event is `vcall.progress`; `vcall.state` is the other side's
+  camera and microphone.
+- Linux engine: `desktop/src-tauri/src/video/` — `rtc.rs` (str0m, one UDP port per call from
+  47200–47299, host candidates, no trickle), `audio.rs` (PipeWire echo canceller, RNNoise and the
+  level control from `voice.rs`, Opus 16 kHz 20 ms with in-band FEC, a jitter buffer of 40 ms that
+  conceals a lost packet and drops the oldest past 200 ms), `engine.rs` (follows the signaling),
+  `cmds.rs` (window commands; video frames as raw IPC bytes, no JSON). The camera is captured,
+  drawn on a canvas and encoded to VP8 by WebCodecs in the window; received frames are decoded
+  there. The window may use the camera, never the microphone.
+- Windows and macOS: `browserMedia()` in `desktop/src/video.svelte.js`, the window's
+  RTCPeerConnection; descriptions still go through `vc_sdp` and are bound. Not compiled or run.
+- Android: `CallEngine.kt` (libwebrtc 150.7871.09, hardware echo canceller, front camera at
+  720p30), `Video.kt` (listener, contacts, ringing), `VideoActivity.kt`, `VideoCallActivity.kt`,
+  `VideoCallService.kt` (foreground, camera and microphone). Compiled, not run on a phone.
+- Two copies on one computer: `TETHERLINK_INSTANCE`, `TETHERLINK_PEER_PORT`,
+  `TETHERLINK_FAKE_MEDIA` (replaces the `--instance` options planned in §15).
+- Not done in Phase 1: per-frame end-to-end encryption (DTLS-SRTP bound to the identities already
+  makes two-party calls end to end; the setting is kept for group calls), STUN/TURN, simulcast,
+  screen sharing (the button is a disabled placeholder).
+
 ## 1. What the spikes found
 
 | Question | Result | Evidence |

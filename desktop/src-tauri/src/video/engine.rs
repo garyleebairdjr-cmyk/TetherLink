@@ -255,10 +255,12 @@ impl Engine {
             if let Some(a) = &l.audio { a.muted.store(m, Ordering::Relaxed); }
         }
     }
+    #[cfg(test)]
     pub fn in_call(&self) -> bool {
         lock(&self.live).is_some()
     }
     /// For tests: Opus packets the synthetic sound heard.
+    #[cfg(test)]
     pub fn tone_heard(&self) -> u32 {
         lock(&self.live).as_ref().and_then(|l| l.tone.as_ref().map(|t| t.heard.load(Ordering::Relaxed))).unwrap_or(0)
     }

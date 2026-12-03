@@ -47,6 +47,8 @@ pub enum Ev {
 
 pub struct Session {
     pub tx: Sender<Cmd>,
+    /// The UDP port this call uses (for tests and the log).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub port: u16,
 }
 impl Drop for Session {
@@ -299,7 +301,7 @@ mod tests {
         let mut n = 0u8;
         while got.len() < 5 && Instant::now() < deadline {
             n = n.wrapping_add(1);
-            a.tx.send(Cmd::Video { data: frame(n, n == 1 || n % 10 == 0), ts_us: n as u64 * 33_000 }).unwrap();
+            a.tx.send(Cmd::Video { data: frame(n, n == 1 || n.is_multiple_of(10)), ts_us: n as u64 * 33_000 }).unwrap();
             b.tx.send(Cmd::Audio { data: vec![0xf8, n, n], samples: n as u64 * 960 }).unwrap();
             std::thread::sleep(Duration::from_millis(33));
             while let Ok(e) = eb.try_recv() {

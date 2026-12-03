@@ -1,6 +1,6 @@
 <script>
   // The incoming-call screen and the call screen for video and audio calls with contacts.
-  import { app, saveConfig, call as run } from './state.svelte.js'
+  import { app, saveConfig, call } from './state.svelte.js'
   import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration } from './video.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
@@ -15,10 +15,10 @@
   $effect(() => { if (!c) { full = false; menu = false } })
   async function openMenu() {
     menu = !menu
-    if (menu) { listCameras(); devices = await run('audio_devices') }
+    if (menu) { listCameras(); devices = await call('audio_devices') }
   }
-  async function useSpeaker(name) { await saveConfig({ call_speaker: name }); run('vc_sound_again') }
-  async function useMic(name) { await saveConfig({ call_mic: name }); run('vc_sound_again') }
+  async function useSpeaker(name) { await saveConfig({ call_speaker: name }); call('vc_sound_again') }
+  async function useMic(name) { await saveConfig({ call_mic: name }); call('vc_sound_again') }
   function toggleFull() {
     full = !full
     if (full) stage?.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) document.exitFullscreen().catch(() => {})

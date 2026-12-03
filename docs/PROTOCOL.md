@@ -104,3 +104,50 @@ phone's highest id, the phone sets `reset` and the desktop clears its cache.
 `kind=mms` includes RCS chats that Google Messages copies into the MMS table. Group RCS
 threads have one synthetic recipient, so `sender` always comes from the message's own
 address rows.
+
+## Video-call contacts (a separate listener)
+
+Video calls between Tether Link installs use their own listener, never the phone link's: TCP port
+47111 by default (`peer_port`), pinned mutual TLS 1.3 with each install's identity certificate,
+the same 4-byte length + JSON framing (16 KiB before a contact is recognised, 128 KiB after). Only
+certificates in the separate `contacts_v` list can make calls; the phone link's `peers` table is
+never consulted, so a contact is never taken for the phone, nor the phone for a contact. Full
+design, key schedule and threat model: [VIDEO_DESIGN.md](VIDEO_DESIGN.md) sections 3 to 5 and 13;
+test vectors: `testvectors/video-v1.json`. Implementations: `core/src/vlink.rs` (desktop) and
+`android/protocol/.../PeerLink.kt` (phone), tested against each other by `PeerInteropTest`.
+
+**Pairing** (first message on a new connection, any certificate accepted, `a` = the install that
+showed its code or listened, `b` = the one that connected):
+
+| Message | From | Fields |
+|---|---|---|
+| `peer.who` | b / a | `name` (b's) / `name` (a's, only while its Add contact window is open, else null) |
+| `peer.pair.qr` | b | `name`, `addrs`, `proof` = HMAC(secret, `tl1-peer-b` ‖ fpA ‖ fpB) |
+| `peer.pair.ok` / `peer.pair.failed` | a | `name`, `addrs`, `proof` = HMAC(secret, `tl1-peer-a` ‖ fpA ‖ fpB) |
+| `peer.pair.code` | b | `name`, `addrs`, `commit` = SHA-256(`tl1-peer-commit` ‖ nonceB) |
+| `peer.pair.nonce` | a | `name`, `addrs`, `nonce` (nonceA) |
+| `peer.pair.reveal` | b | `nonce` (nonceB); both show SHA-256(`tl1-peer-code` ‖ fpA ‖ fpB ‖ nonceA ‖ nonceB) as 6 digits |
+| `peer.pair.confirm` | both | after each user said the codes match |
+| `peer.pair.done` | a | |
+
+The QR code is `tetherlink://peer?v=1&fp=…&s=…&n=…&a=…` (base64url fingerprint and 32-byte secret,
+percent-encoded name, comma-separated `host:port` list). The Add contact window lasts five minutes,
+allows one code pairing and three wrong proofs.
+
+**Between contacts** (a connection from a known certificate; idle connections close after 60 s
+without a call):
+
+| Message | Fields |
+|---|---|
+| `peer.hello` | `v`, `addrs` (where the sender can be reached now; at most 8 `host:port`) |
+| `ping` / `pong` | after 20 s of silence |
+| `vc.hello` / `vc.hello2` | the signed ephemeral handshake (VIDEO_DESIGN §4), in clear |
+| `vc.env` | `room`, `from`, `to`, `seq`, `ct`: one encrypted call body |
+
+**Call bodies** (inside `vc.env`): `video.ring` (`kind` video or audio, `name`), `video.accept`
+(`audioOnly`), `video.decline`, `video.busy`, `video.hangup` (`reason`; `verify` when a check
+failed), `video.offer` / `video.answer` (`sdp`, `bind` = {`ts`, `nonce`, `sig`} over the SDP's
+DTLS fingerprint), `video.ice` (unused: descriptions carry all candidates), `video.state`
+(`camera`, `mic`), `video.share` (Phase 2). An offer comes only from the caller and an answer only
+from the callee, each only after `video.accept`; a description whose binding fails ends the call
+with `verify` on both sides.

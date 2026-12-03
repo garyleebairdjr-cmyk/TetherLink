@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Request, AppHandle, Manager, State};
-use tetherlink_core::{pairing::{b64, unb64_32}, peer, vlink::{room_from, Peers}};
+use tetherlink_core::{pairing::unb64_32, peer, vlink::{room_from, Peers}};
 
 pub struct Video {
     pub peers: Arc<Peers>,

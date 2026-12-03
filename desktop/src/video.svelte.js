@@ -3,7 +3,7 @@
 // only capture the camera, encode it with WebCodecs (VP8), and draw what the other side sends.
 // On Windows and macOS the webview's own WebRTC does everything ("browser" engine; compiles, not tested).
 import { invoke, demo } from './backend.js'
-import { say, confirm } from './state.svelte.js'
+import { say, confirm, call } from './state.svelte.js'
 
 export const vc = $state({
   info: null, contacts: [], log: [], loaded: false,
@@ -16,28 +16,26 @@ export const vc = $state({
   devices: { cams: [], cam: '' },
 })
 
-const run = (c, a, opt) => invoke(c, a, opt)
-const tryRun = (c, a) => run(c, a).catch((e) => { say(String(e)); return undefined })
 
 export async function loadVideo() {
   if (demo) { vc.info = { engine: 'none', short: '', addrs: [] }; vc.loaded = true; return }
-  vc.info = (await tryRun('vc_info')) ?? vc.info
-  vc.contacts = (await tryRun('vc_contacts')) ?? []
-  vc.log = (await tryRun('vc_calls')) ?? []
+  vc.info = (await call('vc_info')) ?? vc.info
+  vc.contacts = (await call('vc_contacts')) ?? []
+  vc.log = (await call('vc_calls')) ?? []
   vc.loaded = true
 }
 
 // ---------- pairing ----------
 export async function pairOpen() {
-  const r = await tryRun('vc_pair_open')
+  const r = await call('vc_pair_open')
   if (r) vc.pair = { ...r, code: null, name: '', busy: '', nearby: null, error: '' }
 }
-export function pairClose() { vc.pair = null; run('vc_pair_close').catch(() => {}) }
+export function pairClose() { vc.pair = null; invoke('vc_pair_close').catch(() => {}) }
 export async function pairWith(how, value) {
   if (!vc.pair) vc.pair = { code: null, name: '', busy: '', nearby: null, error: '' }
   vc.pair.busy = how; vc.pair.error = ''
   try {
-    const name = await run(how === 'link' ? 'vc_pair_link' : 'vc_pair_code', how === 'link' ? { text: value } : { addr: value })
+    const name = await (how === 'link' ? invoke('vc_pair_link', { text: value }) : invoke('vc_pair_code', { addr: value }))
     say(`${name} is now a contact.`); pairClose(); loadVideo()
   } catch (e) {
     if (vc.pair) { vc.pair.busy = ''; vc.pair.code = null; vc.pair.error = String(e) }
@@ -46,17 +44,17 @@ export async function pairWith(how, value) {
 export async function findNearby() {
   if (!vc.pair) return
   vc.pair.nearby = 'looking'
-  const r = await tryRun('vc_nearby')
+  const r = await call('vc_nearby')
   if (vc.pair) vc.pair.nearby = r ?? []
 }
 export function codeAnswer(yes) {
-  run('vc_pair_answer', { yes })
+  invoke('vc_pair_answer', { yes })
   if (vc.pair) vc.pair.code = yes ? { ...vc.pair.code, sent: true } : null
 }
-export async function rename(fp, name) { await tryRun('vc_rename', { fp, name }); loadVideo() }
-export async function setVerified(fp, yes) { await tryRun('vc_verify', { fp, yes }); loadVideo() }
+export async function rename(fp, name) { await call('vc_rename', { fp, name }); loadVideo() }
+export async function setVerified(fp, yes) { await call('vc_verify', { fp, yes }); loadVideo() }
 export async function removeContact(c) {
-  if (await confirm(`Remove ${c.name}? You can no longer call each other until you pair again.`, 'Remove')) { await tryRun('vc_remove', { fp: c.fp }); loadVideo() }
+  if (await confirm(`Remove ${c.name}? You can no longer call each other until you pair again.`, 'Remove')) { await call('vc_remove', { fp: c.fp }); loadVideo() }
 }
 
 // ---------- calls ----------
@@ -64,7 +62,7 @@ const PHASE_WORDS = { connecting: 'Connecting…', ringing: 'Ringing…', answer
 export async function startCall(c, kind = 'video') {
   if (vc.call) return say('You are already in a call.')
   vc.call = newCall({ room: '', fp: c.fp, name: c.name, kind, outgoing: true, phase: 'connecting' })
-  const room = await run('vc_call', { fp: c.fp, kind }).catch((e) => { vc.call = null; say(String(e)); return null })
+  const room = await invoke('vc_call', { fp: c.fp, kind }).catch((e) => { vc.call = null; say(String(e)); return null })
   if (room && vc.call) { vc.call.room = room; media.prepare(vc.call) }
 }
 function newCall(x) {
@@ -78,16 +76,16 @@ export async function acceptCall(audioOnly = false) {
   vc.call = newCall({ ...i, outgoing: false, phase: 'answering', kind: audioOnly ? 'audio' : i.kind })
   if (audioOnly) vc.call.cam = false
   media.prepare(vc.call)
-  await run('vc_accept', { room: i.room, audioOnly }).catch((e) => { say(String(e)); endLocal() })
+  await invoke('vc_accept', { room: i.room, audioOnly }).catch((e) => { say(String(e)); endLocal() })
 }
 export function declineCall() {
   const i = vc.incoming
   stopRing(); vc.incoming = null
-  if (i) run('vc_decline', { room: i.room }).catch(() => {})
+  if (i) invoke('vc_decline', { room: i.room }).catch(() => {})
 }
 export function hangUp() {
   const c = vc.call
-  if (c?.room) run('vc_hangup', { room: c.room }).catch(() => {})
+  if (c?.room) invoke('vc_hangup', { room: c.room }).catch(() => {})
   endLocal()
 }
 function endLocal() { media.stop(); vc.call = null }
@@ -105,7 +103,7 @@ export function setCam(on) {
 }
 function sendState() {
   const c = vc.call
-  if (c?.room) run('vc_extra', { room: c.room, body: { t: 'video.state', camera: c.cam, mic: c.mic } }).catch(() => {})
+  if (c?.room) invoke('vc_extra', { room: c.room, body: { t: 'video.state', camera: c.cam, mic: c.mic } }).catch(() => {})
 }
 export async function pickCamera(id) {
   vc.devices.cam = id
@@ -218,7 +216,7 @@ function nativeMedia() {
     enc = new VideoEncoder({
       output: (chunk) => {
         const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b)
-        run('vc_frame', b, { headers: { 'x-ts': String(Math.max(0, Math.round(chunk.timestamp))) } }).catch(() => {})
+        invoke('vc_frame', b, { headers: { 'x-ts': String(Math.max(0, Math.round(chunk.timestamp))) } }).catch(() => {})
       },
       error: (e) => { console.warn('encoder', e); enc = null },
     })
@@ -267,7 +265,7 @@ function nativeMedia() {
         counts.shown++
         frame.close()
       },
-      error: () => { run('vc_keyframe').catch(() => {}); setTimeout(decoderFor) },
+      error: () => { invoke('vc_keyframe').catch(() => {}); setTimeout(decoderFor) },
     })
     dec.configure({ codec: 'vp8', optimizeForLatency: true })
   }
@@ -281,9 +279,9 @@ function nativeMedia() {
       if (!haveKey && !key) return
       haveKey = true
       const ts = Number(new DataView(b.buffer, b.byteOffset + 1, 8).getBigUint64(0)) * 1000 / 90
-      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: b.subarray(9) })) } catch { run('vc_keyframe').catch(() => {}); decoderFor() }
+      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: b.subarray(9) })) } catch { invoke('vc_keyframe').catch(() => {}); decoderFor() }
     }
-    await run('vc_subscribe', { channel: sink })
+    await invoke('vc_subscribe', { channel: sink })
   }
   return {
     async prepare(c) {
@@ -311,7 +309,7 @@ function nativeMedia() {
       }
       startEncoder()
     },
-    mic(on) { run('vc_mute', { on: !on }).catch(() => {}) },
+    mic(on) { invoke('vc_mute', { on: !on }).catch(() => {}) },
     connected() { wantKey = true },
     keyframe() { wantKey = true },
     bitrate(b) {
@@ -348,7 +346,7 @@ function browserMedia() {
     if (surfaces.selfVideo) surfaces.selfVideo.srcObject = local
     pc.ontrack = (ev) => { if (surfaces.remoteVideo) surfaces.remoteVideo.srcObject = ev.streams[0] ?? new MediaStream([ev.track]) }
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') run('vc_media_up', { room }).then(() => videoEvent({ t: 'vcall.media', room, connectMs: null }))
+      if (pc.connectionState === 'connected') invoke('vc_media_up', { room }).then(() => videoEvent({ t: 'vcall.media', room, connectMs: null }))
       if (pc.connectionState === 'disconnected') videoEvent({ t: 'vcall.net', room, words: 'Reconnecting…' })
       if (pc.connectionState === 'failed') { say('The call could not connect.'); hangUp() }
     }
@@ -364,7 +362,7 @@ function browserMedia() {
         await pc.setRemoteDescription({ type: 'offer', sdp: e.sdp })
         await pc.setLocalDescription(await pc.createAnswer())
         await gathered()
-        await run('vc_sdp', { room: e.room, sdp: pc.localDescription.sdp })
+        await invoke('vc_sdp', { room: e.room, sdp: pc.localDescription.sdp })
       } else if (e.t === 'vcall.answer') {
         await pc?.setRemoteDescription({ type: 'answer', sdp: e.sdp })
       }
@@ -373,7 +371,7 @@ function browserMedia() {
       await make(c)
       await pc.setLocalDescription(await pc.createOffer())
       await gathered()
-      await run('vc_sdp', { room: c.room, sdp: pc.localDescription.sdp })
+      await invoke('vc_sdp', { room: c.room, sdp: pc.localDescription.sdp })
     },
     stop() { pc?.close(); pc = null; local?.getTracks().forEach((t) => t.stop()); local = null },
   }

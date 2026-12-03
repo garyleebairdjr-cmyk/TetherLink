@@ -76,3 +76,12 @@
   notifications, contacts and answering or declining calls (with the audio on the phone) go over
   Wi-Fi on every platform. Clickable buttons on desktop notifications are Linux-only too.
 - **iPhone** is not supported; see [IOS.md](IOS.md).
+- **Video calls (Phase 1).** Calls go directly between devices, so both must be on the same network
+  or reachable from each other; there is no relay or STUN/TURN yet. Others reach a computer on TCP
+  47111 and UDP 47200 to 47299, which a firewall can block. A phone can receive calls while Tether
+  Link runs there: when it is paired with a computer, or while its Video calls screen is open.
+  Calls are encrypted end to end by DTLS-SRTP, whose keys are bound to the paired identities; the
+  extra per-frame encryption setting has no effect until group calls exist. One call at a time.
+  On Linux, sound goes through this computer's echo canceller and the camera through the window;
+  Windows and macOS use the window's own WebRTC and are not tested. The Android app grows from
+  about 3 MB to about 22 MB because of the WebRTC library.

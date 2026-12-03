@@ -143,6 +143,13 @@ const C = {
   bt_stop: () => {}, bt_forget: () => {},
   bt_pick: () => { later(100, { t: 'bt.connecting', name: F.phone.name }); later(900, { t: 'bt.code', code: F.pairCode, name: F.phone.name }) },
   bt_answer: ({ yes }) => { if (yes) later(400, { t: 'bt.paired' }) },
+  // Video calls are not part of the demo: the screen says so, and every command answers emptily.
+  vc_info: () => ({ engine: 'none', short: '', addrs: [], pairing: false }), vc_contacts: () => [], vc_calls: () => [],
+  vc_rename: () => {}, vc_verify: () => {}, vc_remove: () => {}, vc_pair_open: () => null, vc_pair_close: () => {}, vc_pair_answer: () => {},
+  vc_pair_link: () => { throw new Error('Not in the demo') }, vc_pair_code: () => { throw new Error('Not in the demo') }, vc_nearby: () => [],
+  vc_call: () => { throw new Error('Not in the demo') }, vc_accept: () => {}, vc_decline: () => {}, vc_hangup: () => {}, vc_sdp: () => {},
+  vc_extra: () => {}, vc_media_up: () => {}, vc_mute: () => {}, vc_level: () => null, vc_frame: () => {}, vc_keyframe: () => {},
+  vc_subscribe: () => {}, vc_sound_again: () => {}, vc_selftest_report: () => {},
   // Call audio.
   audio_devices: () => ({ mics: [{ name: 'demo_mic_builtin', label: 'Built-in Microphone' }, { name: 'demo_mic_usb', label: 'USB Headset Microphone' }],
     speakers: [{ name: 'demo_spk_builtin', label: 'Built-in Speakers' }, { name: 'demo_spk_usb', label: 'USB Headset' }], phone: true,

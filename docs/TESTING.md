@@ -145,3 +145,80 @@ list what happened; `journalctl -t tetherlink` has the same lines.
     suppression Low and High (each applies from the next call). Ask the caller whether they
     hear themselves.
 
+
+## 7. Video calls (Phase 1)
+
+Video calls go between Tether Link installs (computers and Android phones) that were paired as
+**video contacts**. They do not need a phone link. Linux is the only desktop that was run.
+
+### Automated
+`./scripts/test.sh` runs them all; nothing real is captured:
+
+- `core`: handshake, envelope, binding and safety number against `testvectors/video-v1.json`;
+  pairing and call signaling between two installs over real TLS (`core/tests/vlink.rs`).
+- `desktop` (`cargo test video::`): two str0m sessions carry numbered frames; two full installs
+  pair, call, and carry pictures and a test tone both ways; a description whose DTLS fingerprint
+  was changed after signing ends the call with "could not be verified"; DTLS refuses a certificate
+  that is not the one in the offer; the jitter buffer; Opus at 16 kHz.
+- `android/protocol` `PeerInteropTest`: the phone's Kotlin against the desktop's Rust
+  (`core/examples/vpeer`): pairing by link both ways and by code, calls both ways with bound
+  descriptions, a stranger never rings.
+- `VideoCryptoTest`: the Kotlin crypto against the same vectors.
+
+### Two copies on this computer (Linux)
+Each copy has its own identity, contacts and settings (in a folder next to the normal one, named
+after the copy), leaves the phone to the normal copy, and is not stopped by the single-copy rule.
+`TETHERLINK_FAKE_MEDIA=1` sends a moving test pattern with a time stamp and a test tone instead
+of the camera and microphone.
+
+    cargo build -p tetherlink --features custom-protocol
+    TETHERLINK_INSTANCE=a TETHERLINK_PEER_PORT=47121 TETHERLINK_FAKE_MEDIA=1 ./target/debug/tetherlink &
+    TETHERLINK_INSTANCE=b TETHERLINK_PEER_PORT=47122 TETHERLINK_FAKE_MEDIA=1 ./target/debug/tetherlink &
+
+In b: Video → Add contact. In a: Video → Add contact → Enter link or address → `127.0.0.1:47122`,
+compare the codes, confirm in both. Then call.
+
+**Self-test** (debug builds with the test pattern only): with `TETHERLINK_SELFTEST=callee` on b
+and `TETHERLINK_SELFTEST=caller:127.0.0.1:47122` on a, the windows pair, call, answer and hang up
+by themselves, and print a `SELFTEST {…}` line with call setup time, first picture, frames per
+second and picture delay (the time stamp in the pattern, read back from the decoded picture).
+Measured on this laptop (debug build, 1280×720 test pattern, loopback, three runs): call set up
+231 to 307 ms after pressing call (this includes up to 200 ms of the self-test's own polling
+before it answers), first picture 253 to 408 ms, picture delay median 21 to 23 ms and 90th
+percentile 26 to 31 ms, 28 frames per second. These are loopback numbers: no Wi-Fi, no camera,
+no real sound devices.
+
+### Manual matrix (needs you)
+Pair each pair of devices once (Video → Add contact; phone: main screen → Video calls). Then, for
+each of **laptop ↔ phone**, **laptop ↔ another Linux computer**, **phone ↔ another Android phone**:
+
+1. Video call A → B. B rings: full screen (phone, also over the lock screen) or the incoming-call
+   screen and a notification (computer). Answer. Both see and hear each other; the lock shows;
+   the time counts. Talk with speakers on: the other side should not hear themselves.
+2. Mute, camera off and on, Flip (phone), Speaker/Earpiece (phone), Devices → speaker and
+   microphone (computer), Full screen (computer), drag the self-view. The other side shows
+   "is muted" and "camera is off".
+3. Audio-only answer, and an audio call. No camera light on either side.
+4. Decline; let it ring out (45 s, "No answer"); call a device that is off ("Not online"); call
+   while already in a call ("Busy").
+5. Hang up from each side. The call log on both shows it.
+6. Rename a contact, compare the safety number on both screens, tick "match", remove a contact
+   (asks first). After removal, calls between them do not ring.
+7. Keyboard (computer): M mute, V camera, F full screen, Ctrl+Shift+H hang up; Enter answers,
+   Shift+Enter answers without camera, Esc declines.
+
+### Phone calls and video calls (manual)
+1. During a video call on the phone, receive a phone call: answering it puts the video call on
+   hold. The phone shows "On hold during a phone call" and stops sending sound; the other side
+   only hears silence. Hang up the phone call: the video call continues.
+2. While a phone call is ringing or active, a video call to the phone or to the paired computer
+   gets "Busy".
+3. During a video call on the computer, a phone call through the phone link still rings there as
+   before; once it is answered, the video call is on hold (microphone off) until it ends.
+
+### Not tested yet
+- Windows and macOS: the window's own WebRTC is used there. Written, but in Phase 1 not even
+  compiled (no Windows or macOS toolchain here; CI builds them when pushed).
+- A real camera on this laptop, and the AppImage (which bundles no GStreamer plugins for capture).
+- Any phone: no phone was connected while Phase 1 was built, so the Android side has only been
+  compiled and its signaling tested on the JVM against the desktop.
