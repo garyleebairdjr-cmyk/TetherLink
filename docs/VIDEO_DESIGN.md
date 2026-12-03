@@ -314,8 +314,8 @@ Out of scope. "Remote control of a shared screen" is a possible later phase. No 
 | Holder of a leaked invite | that the room exists; can knock (waiting room, on by default) | anything until the host admits them |
 | Person watching a share | everything in the shared window or screen, including notifications on a whole-screen share | other windows (window share) |
 
-Stealing the recipient's identity key later reveals recorded envelopes' SDP/candidates (IPs), not
-media (Section 4).
+Stealing an identity key later does not reveal recorded calls or their signaling: both use ephemeral
+keys (Section 4). It does let the thief pose as that device until the contact is removed.
 
 ## 14. New things, listed
 
