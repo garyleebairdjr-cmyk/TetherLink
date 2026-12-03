@@ -2,6 +2,8 @@
 //! Prints PORT, FP, then EVENT lines. Commands on stdin, one per line:
 //! link | yes | no | pairlink <text> | paircode <addr> | call <fp> <kind> | accept <room> | hangup <room> | sdp <room> <base64 sdp> |
 //! share <room> <state> | contacts | signal <HOST:PORT/FP> | signalonly | quit
+//! Group calls: confstart | confinvite <fp> | conflink <minutes> | confjoin <link> | confadmit <fp> | confremove <fp> | confend |
+//! confkey | confstate | chat <text> | rawbody <room> <json>
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, Write};
 use tetherlink_core::{hub::Hub, pairing::{b64, unb64_32}, vlink::{room_from, Peers}};
@@ -47,6 +49,19 @@ async fn main() {
                 }
                 "share" => say(format!("SHARE {}", p.send_extra(&room_from(&arg(1)).unwrap(), serde_json::json!({"t":"video.share","state":arg(2)})))),
                 "contacts" => say(format!("CONTACTS {}", p.contacts())),
+                // Group calls
+                "confstart" => say(match p.conf_start(None) { Ok(id) => format!("CONF {id}"), Err(e) => format!("ERR {e}") }),
+                "confinvite" => { let fp = unb64_32(&arg(1)).unwrap(); rt.spawn(async move { say(match p.conf_invite(&fp).await { Ok(()) => "INVITED".into(), Err(e) => format!("ERR {e}") }) }); }
+                "conflink" => say(match p.conf_link(arg(1).parse().unwrap_or(60)) { Ok(l) => format!("CLINK {l}"), Err(e) => format!("ERR {e}") }),
+                "confjoin" => { let l = arg(1); rt.spawn(async move { say(match p.conf_join(&l, "Desktop guest").await { Ok(()) => "KNOCKED".into(), Err(e) => format!("ERR {e}") }) }); }
+                "confadmit" => say(match p.conf_admit(&unb64_32(&arg(1)).unwrap()) { Ok(()) => "ADMITTED".into(), Err(e) => format!("ERR {e}") }),
+                "confremove" => say(match p.conf_remove(&unb64_32(&arg(1)).unwrap()) { Ok(()) => "REMOVED".into(), Err(e) => format!("ERR {e}") }),
+                "confend" => say(match p.conf_end() { Ok(()) => "ENDED".into(), Err(e) => format!("ERR {e}") }),
+                "confkey" => say(format!("KEY {}", p.conf_key().map(|k| k.1 as i64).unwrap_or(-1))),
+                "confstate" => say(format!("STATE {}", p.conf_state())),
+                "chat" => say(match p.chat(&format!("{} {}", arg(1), arg(2)).trim().to_string()) { Ok(()) => "CHATTED".into(), Err(e) => format!("ERR {e}") }),
+                // A message on a leg as a misbehaving install would send it.
+                "rawbody" => say(format!("RAW {}", p.send_body_for_tests(&room_from(&arg(1)).unwrap(), serde_json::from_str(&arg(2)).unwrap()))),
                 "signal" => { let u = tetherlink_core::signal::SignalUrl::parse(&arg(1)).ok(); let _g = rt.enter(); p.set_signal(u); }
                 "signalonly" => p.signal_only.store(true, std::sync::atomic::Ordering::SeqCst),
                 _ => std::process::exit(0),

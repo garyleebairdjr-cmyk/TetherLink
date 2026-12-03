@@ -11,7 +11,7 @@ import java.security.PrivateKey
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 
-class ProtocolException(m: String) : IOException(m)
+open class ProtocolException(m: String) : IOException(m)
 
 fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull ?: ""
 fun JsonObject.long(k: String) = (this[k] as? JsonPrimitive)?.longOrNull ?: 0L

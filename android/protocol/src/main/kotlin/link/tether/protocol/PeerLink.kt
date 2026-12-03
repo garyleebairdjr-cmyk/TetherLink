@@ -125,7 +125,8 @@ fun isLocalAddr(a: String): Boolean {
 
 fun reasonWords(r: String) = when (r) {
     "declined" -> "Declined"; "busy" -> "Busy"; "no-answer" -> "No answer"; "hangup" -> "Call ended"; "offline" -> "Not online"
-    "lost" -> "Connection lost"; "verify" -> "This call could not be verified, so it was ended."; "cancelled" -> "Cancelled"; else -> "Call ended"
+    "lost" -> "Connection lost"; "verify" -> "This call could not be verified, so it was ended."; "cancelled" -> "Cancelled"
+    "removed" -> "The host removed you from the call."; "ended" -> "The host ended the call for everyone."; else -> "Call ended"
 }
 
 class Peers(
@@ -137,7 +138,9 @@ class Peers(
 ) : Closeable {
     private enum class Phase { SETUP, RINGING, CONNECTING, ACTIVE }
     private class Call(val peer: ByteArray, val outgoing: Boolean, var kind: String, var phase: Phase, var started: Started?, var chan: Channel?,
-                       val since: Long, var answered: Long, val gen: Long)
+                       val since: Long, var answered: Long, val gen: Long, var conf: ByteArray? = null, var confMode: ConfMode = ConfMode.MESH)
+    /** This device joining someone's group call with a link, until it is let in. */
+    private class Joining(val invite: Invite, val room: ByteArray, val key: ByteArray, var hostCert: ByteArray? = null, var restoreSignal: Any? = NONE)
     private class Window(val secret: ByteArray, val opened: Long, var wrong: Int = 0, var codeUsed: Boolean = false) {
         fun open() = wrong < 3 && System.currentTimeMillis() - opened < WINDOW_MS
     }
@@ -200,6 +203,11 @@ class Peers(
     private var signalThread: Thread? = null
     @Volatile private var signalStatus: JsonObject = buildJsonObject { put("state", "off") }
     private val asks = ConcurrentHashMap<String, LinkedBlockingQueue<Boolean>>()
+    /** The group call this device is in (one at a time), guarded by lock. */
+    private var conf: Conf? = null
+    private var joining: Joining? = null
+    /** The signaling server to go back to when a group call joined with a link ends (NONE: nothing to do). */
+    private var signalRestore: Any? = NONE
 
     private fun b64(b: ByteArray) = Crypto.b64(b)
     private fun ev(t: String, vararg kv: Pair<String, Any?>) = emit(buildJsonObject {
@@ -209,8 +217,15 @@ class Peers(
             is JsonElement -> put(k, v); else -> put(k, v.toString())
         }
     })
-    private fun certOf(fp: ByteArray) = store.contact(fp)?.cert
-    private fun nameOf(fp: ByteArray) = store.contact(fp)?.name ?: "Unknown"
+    /** A contact's certificate, or one the current group call vouches for. */
+    private fun certOf(fp: ByteArray): ByteArray? = store.contact(fp)?.cert ?: synchronized(lock) {
+        conf?.certOf(fp) ?: joining?.takeIf { it.invite.host.contentEquals(fp) }?.hostCert
+    }
+    private fun isContact(fp: ByteArray) = store.contact(fp) != null
+    private fun nameOf(fp: ByteArray): String = store.contact(fp)?.name ?: synchronized(lock) {
+        conf?.member(fp)?.name ?: conf?.waiting?.firstOrNull { it.fp.contentEquals(fp) }?.name
+            ?: if (joining?.invite?.host?.contentEquals(fp) == true) "Host" else null
+    } ?: "Unknown"
     private fun addrsJson() = JsonArray(addrs.map { JsonPrimitive(it) })
 
     // ---- contacts ----
@@ -379,6 +394,8 @@ class Peers(
             val fp = Crypto.fingerprint(cert)
             val first = read(t)
             if (first.type.startsWith("peer.pair.") || first.type == "peer.who") { pairIn(first, cert, t); return }
+            // A guest with an invite to the group call this device hosts.
+            if (first.type == "vc.knock" && knockPlausible(first, fp)) { slots.release(); linked = true; link(fp, t, sock, first); return }
             // A stranger, or a known key with another certificate: never a call.
             val known = certOf(fp)
             if (known == null || !known.contentEquals(cert)) {
@@ -502,7 +519,9 @@ class Peers(
                         val fp = try { Crypto.unb64x32(v.str("from")) } catch (_: Exception) { continue }
                         val m = v["m"] as? JsonObject ?: continue
                         if (m.type !in RELAYED) continue
-                        if (certOf(fp) == null) {
+                        val knock = (m.type == "vc.knock" && knockPlausible(m, fp)) ||
+                            (m.type == "vc.knock2" && synchronized(lock) { joining?.invite?.host?.contentEquals(fp) == true })
+                        if (!knock && certOf(fp) == null) {
                             if (logUnknown) log("video: unknown caller through the signaling server, ignored")
                             ev("vcall.unknown"); continue
                         }
@@ -528,7 +547,8 @@ class Peers(
         val k = b64(fp)
         val l = TlsLink(fp, t, sock, gen.incrementAndGet())
         links.put(k, l)?.close()
-        l.send(buildJsonObject { put("t", "peer.hello"); put("v", 1); put("addrs", addrsJson()) })
+        // Our addresses only to contacts, not to a guest or a host we are only in a call with.
+        if (isContact(fp)) l.send(buildJsonObject { put("t", "peer.hello"); put("v", 1); put("addrs", addrsJson()) })
         ready?.offer(Unit, 1, TimeUnit.SECONDS)
         ev("vcontacts")
         try {
@@ -556,7 +576,24 @@ class Peers(
             }
         }
     }
-    private fun sendRaw(fp: ByteArray, v: JsonObject) = links[b64(fp)]?.send(v) == true
+    private fun sendRaw(fp: ByteArray, v: JsonObject): Boolean {
+        links[b64(fp)]?.let { return it.send(v) }
+        // A member of our group call we have no connection to: the host passes it on, still
+        // signed and encrypted between the two of us.
+        val host = synchronized(lock) { conf?.takeIf { !it.isHost && it.has(fp) && v.type in setOf("vc.hello", "vc.hello2", "vc.env") }?.host } ?: return false
+        val r = legWith(host) ?: return false
+        return sendBody(r, buildJsonObject { put("t", "conf.fwd"); put("to", b64(fp)); put("m", v) })
+    }
+    /** The room of this device's leg with [fp] in the current group call. */
+    private fun legWith(fp: ByteArray): String? = synchronized(lock) {
+        val id = conf?.id ?: return null
+        calls.entries.firstOrNull { (_, c) -> c.peer.contentEquals(fp) && c.conf?.contentEquals(id) == true && c.chan != null }?.key
+    }
+    /** Every leg of the current group call that is set up: room to fingerprint. */
+    private fun legs(): List<Pair<String, ByteArray>> = synchronized(lock) {
+        val id = conf?.id ?: return emptyList()
+        calls.filter { (_, c) -> c.conf?.contentEquals(id) == true && c.chan != null }.map { it.key to it.value.peer }
+    }
     private fun sendBody(room: String, body: JsonObject): Boolean {
         val (fp, env) = synchronized(lock) {
             val c = calls[room] ?: return false
@@ -567,7 +604,7 @@ class Peers(
     }
 
     // ---- calls ----
-    private fun busy() = busyElsewhere || synchronized(lock) { calls.values.any { it.chan != null && it.phase != Phase.SETUP } }
+    private fun busy() = busyElsewhere || synchronized(lock) { conf != null || calls.values.any { it.chan != null && it.phase != Phase.SETUP } }
     /** Starts a call; [kind] is "video" or "audio". Returns the room id. Blocks while connecting. */
     fun call(fp: ByteArray, kind: String): String {
         if (certOf(fp) == null) throw ProtocolException("not a contact")
@@ -591,6 +628,12 @@ class Peers(
     }
     fun accept(room: String, audioOnly: Boolean): Boolean {
         val ok = synchronized(lock) {
+            // An invite to a contact's group call: this device joins that room.
+            val c = calls[room]
+            if (c != null && !c.outgoing && c.phase == Phase.RINGING && c.conf != null) {
+                if (conf != null) return false
+                conf = Conf.joined(c.conf!!, c.peer, me, c.confMode)
+            }
             calls[room]?.takeIf { !it.outgoing && it.phase == Phase.RINGING }?.also { it.phase = Phase.CONNECTING; it.answered = System.currentTimeMillis() } != null
         }
         return ok && sendBody(room, buildJsonObject { put("t", "video.accept"); put("audioOnly", audioOnly) })
@@ -618,8 +661,16 @@ class Peers(
         if (tell) sendBody(room, buildJsonObject { put("t", when (reason) { "declined" -> "video.decline"; "busy" -> "video.busy"; else -> "video.hangup" }); put("reason", reason) })
         val c = synchronized(lock) { calls.remove(room) } ?: return
         val now = System.currentTimeMillis()
-        store.log(c.peer, c.since, now, if (c.outgoing) "out" else "in", c.kind, if (c.answered > 0) "answered" else reason)
-        ev("vcall.ended", "room" to room, "fp" to b64(c.peer), "reason" to reason, "words" to reasonWords(reason), "secs" to if (c.answered > 0) (now - c.answered) / 1000 else 0L)
+        // A group call is one line in the history, from the leg with its host (for the host, none).
+        val (inConf, log) = synchronized(lock) {
+            val k = conf
+            val inC = c.conf != null && k != null && k.id.contentEquals(c.conf)
+            inC to (c.conf == null || !inC || (!k!!.isHost && k.host.contentEquals(c.peer)))
+        }
+        if (log) store.log(c.peer, c.since, now, if (c.outgoing) "out" else "in", if (c.conf != null) "group" else c.kind, if (c.answered > 0) "answered" else reason)
+        ev("vcall.ended", "room" to room, "fp" to b64(c.peer), "reason" to reason, "words" to reasonWords(reason), "secs" to if (c.answered > 0) (now - c.answered) / 1000 else 0L,
+            "conf" to c.conf?.let { b64(it) })
+        if (inConf) legEnded(c.conf!!, c.peer)
     }
     private fun refuse(room: String, why: Refused) {
         log("video: refused a call message: ${why.words}")
@@ -646,11 +697,14 @@ class Peers(
                 val st = synchronized(lock) { calls[room]?.takeIf { it.peer.contentEquals(fp) }?.let { c -> c.started.also { c.started = null } } } ?: return
                 try {
                     val ch = st.finish(v, cert, replay)
-                    val kind = synchronized(lock) { val c = calls[room] ?: return; c.chan = ch; c.phase = Phase.RINGING; c.kind }
-                    sendBody(room, buildJsonObject { put("t", "video.ring"); put("kind", kind); put("name", name()) })
-                    ev("vcall.progress", "room" to room, "fp" to b64(fp), "name" to nameOf(fp), "state" to "ringing", "outgoing" to true, "kind" to kind)
+                    val (kind, cid) = synchronized(lock) { val c = calls[room] ?: return; c.chan = ch; c.phase = Phase.RINGING; c.kind to c.conf }
+                    val info = cid?.let { ringInfo(it) }
+                    sendBody(room, buildJsonObject { put("t", "video.ring"); put("kind", kind); put("name", name()); info?.let { put("conf", it) } })
+                    ev("vcall.progress", "room" to room, "fp" to b64(fp), "name" to nameOf(fp), "state" to "ringing", "outgoing" to true, "kind" to kind, "conf" to cid?.let { b64(it) })
                 } catch (e: RefusedException) { refuse(room, e.why); end(room, "verify", false) }
             }
+            "vc.knock" -> onKnock(fp, v)
+            "vc.knock2" -> onKnockAnswer(fp, v)
             "vc.env" -> {
                 val room = v.str("room")
                 val body = try {
@@ -663,7 +717,7 @@ class Peers(
     private fun body(fp: ByteArray, room: String, b: JsonObject) {
         val n = nameOf(fp)
         when (b.type) {
-            "video.ring" -> {
+            "video.ring" -> if (b["conf"] is JsonObject) { onConfRing(fp, room, b); return } else run {
                 val kind = if (b.str("kind") == "audio") "audio" else "video"
                 val busy = busyElsewhere || synchronized(lock) { calls.any { (k, c) -> k != room && c.chan != null && c.phase != Phase.SETUP } }
                 if (busy) { end(room, "busy", true); return }
@@ -672,7 +726,11 @@ class Peers(
             }
             "video.accept" -> {
                 val ok = synchronized(lock) { calls[room]?.takeIf { it.outgoing && it.phase == Phase.RINGING }?.also { it.phase = Phase.CONNECTING; it.answered = System.currentTimeMillis() } != null }
-                if (ok) ev("vcall.accepted", "room" to room, "fp" to b64(fp), "name" to n, "audioOnly" to ((b["audioOnly"] as? JsonPrimitive)?.booleanOrNull == true))
+                if (ok) {
+                    val cid = synchronized(lock) { calls[room]?.conf }
+                    ev("vcall.accepted", "room" to room, "fp" to b64(fp), "name" to n, "audioOnly" to ((b["audioOnly"] as? JsonPrimitive)?.booleanOrNull == true), "conf" to cid?.let { b64(it) })
+                    if (cid != null) { confLegAccepted(cid, fp, room); emitConf() }
+                }
             }
             "video.decline", "video.busy", "video.hangup" -> {
                 val r = when (b.type) { "video.decline" -> "declined"; "video.busy" -> "busy"; else -> "hangup" }
@@ -693,13 +751,442 @@ class Peers(
                     ev(if (role == 0) "vcall.offer" else "vcall.answer", "room" to room, "sdp" to sdp)
                 } catch (e: Exception) { log("video: refused the ${b.type}: ${e.message}"); end(room, "verify", true) }
             }
-            "video.ice", "video.state", "video.share" -> emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(room))))
+            else -> if (b.type.startsWith("conf.")) onConfBody(fp, room, b) else if (b.type in setOf("video.ice", "video.state", "video.share")) emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(room))))
         }
+    }
+
+
+    // ---- group calls (core/src/vlink.rs, the same messages) ----
+    private fun shortWords(v: JsonElement?) = ((v as? JsonPrimitive)?.contentOrNull ?: "").filter { !it.isISOControl() }.take(200)
+    private fun meMember() = Member(me, key.cert.encoded, name(), false, addrs, 0)
+    /** What the screen shows about the group call, with each person's leg (room). */
+    fun confState(): JsonElement {
+        val l = legs()
+        return synchronized(lock) {
+            val c = conf ?: return JsonNull
+            JsonObject(c.state(System.currentTimeMillis()) + ("legs" to buildJsonObject { l.forEach { (r, f) -> put(b64(f), r) } }))
+        }
+    }
+    private fun emitConf() = ev("vconf", "state" to confState())
+    /** The room's id, key number and media key (frame encryption with a group-call server). */
+    fun confKey(): Triple<ByteArray, Int, ByteArray>? = synchronized(lock) { conf?.let { c -> c.key?.let { Triple(c.id, c.epoch, it) } } }
+    fun inGroup() = synchronized(lock) { conf != null }
+    private fun ringInfo(id: ByteArray): JsonObject? = synchronized(lock) {
+        val c = conf?.takeIf { it.id.contentEquals(id) } ?: return null
+        buildJsonObject {
+            put("id", b64(c.id)); put("host", b64(c.host)); put("mode", c.mode.s); put("count", c.members.size)
+            put("names", JsonArray(c.members.take(6).map { JsonPrimitive(it.name) }))
+        }
+    }
+    /** Starts a group call hosted here; with [from], the call in progress becomes its first leg. */
+    fun confStart(from: String? = null): String {
+        val id = synchronized(lock) {
+            if (conf != null) throw ProtocolException("You are already in a group call.")
+            val c = Conf.hostNew(meMember(), ConfMode.MESH)
+            if (from != null) {
+                val call = calls[from]?.takeIf { it.chan != null && it.conf == null } ?: throw ProtocolException("That call is over.")
+                val k = store.contact(call.peer) ?: throw ProtocolException("not a contact")
+                try { c.addContact(k.fp, k.cert, k.name, k.addrs) } catch (e: ConfRefused) { throw ProtocolException(e.message ?: "") }
+                call.conf = c.id
+            }
+            conf = c
+            c.id
+        }
+        if (from != null) broadcastRoom()
+        emitConf()
+        return b64(id)
+    }
+    /** The host invites a contact with one tap: it rings there like a call. Blocks while connecting. */
+    fun confInvite(fp: ByteArray) {
+        val id = synchronized(lock) {
+            val c = conf ?: throw ProtocolException("No group call is in progress.")
+            if (!c.isHost) throw ProtocolException("Only the host can add people.")
+            if (c.has(fp)) throw ProtocolException("Already in the call.")
+            c.cannotAdd()?.let { throw ProtocolException(it) }
+            c.id
+        }
+        if (!isContact(fp)) throw ProtocolException("not a contact")
+        callLeg(fp, id, true)
+    }
+    /** Sets up a leg of the group call to [fp]. Blocks while connecting. */
+    private fun callLeg(fp: ByteArray, id: ByteArray, invite: Boolean): String {
+        val roomB = VideoCrypto.random(16)
+        val room = b64(roomB)
+        val g = gen.incrementAndGet()
+        val host = synchronized(lock) {
+            calls[room] = Call(fp, true, "video", Phase.SETUP, null, null, System.currentTimeMillis(), 0, g, id, ConfMode.MESH)
+            conf?.isHost == true
+        }
+        val linked = links.containsKey(b64(fp))
+        if (!linked && (host || invite) && (!isContact(fp) || runCatching { connect(fp) }.isFailure)) { end(room, "offline", false); throw ProtocolException("not online") }
+        val st = Started.start(key, fp, roomB)
+        if (synchronized(lock) { calls[room]?.also { it.started = st } } == null) throw ProtocolException("cancelled")
+        if (!sendRaw(fp, st.hello)) { end(room, "offline", false); throw ProtocolException("not online") }
+        timers.schedule({
+            val waiting = synchronized(lock) { calls[room]?.let { it.gen == g && (it.phase == Phase.SETUP || it.phase == Phase.RINGING) } == true }
+            if (waiting) end(room, "no-answer", true)
+        }, if (invite) ringForMs else LEG_SETUP_MS, TimeUnit.MILLISECONDS)
+        return room
+    }
+    private fun onConfRing(fp: ByteArray, room: String, b: JsonObject) {
+        val info = b["conf"] as JsonObject
+        val id = try { VideoCrypto.unb64(info.str("id")).also { require(it.size == 16) } } catch (e: Exception) { return }
+        val mode = ConfMode.parse(info.str("mode"))
+        val leg: Boolean? = synchronized(lock) {
+            val memberLeg = conf?.let { it.id.contentEquals(id) && it.has(fp) && !it.ended } == true
+            val j = joining
+            val hostLeg = !memberLeg && j != null && j.invite.conf.contentEquals(id) && j.invite.host.contentEquals(fp) && j.hostCert != null
+            if (hostLeg && conf != null) return@synchronized null
+            if (hostLeg) {
+                conf = Conf.joined(id, fp, me, mode).also { it.hostCert = j!!.hostCert }
+                joining = null
+                if (j!!.restoreSignal !== NONE) signalRestore = j.restoreSignal
+            }
+            if (memberLeg || hostLeg) calls[room]?.let { it.conf = id; it.confMode = mode; it.phase = Phase.CONNECTING; it.answered = System.currentTimeMillis() }
+            memberLeg || hostLeg
+        }
+        if (leg == null) { end(room, "busy", true); return }
+        if (leg) {
+            // Someone already in our call: no ringing, the leg just connects.
+            sendBody(room, buildJsonObject { put("t", "video.accept"); put("audioOnly", false) })
+            ev("vcall.leg", "room" to room, "fp" to b64(fp), "name" to nameOf(fp), "conf" to b64(id))
+            emitConf()
+            return
+        }
+        val busy = busyElsewhere || synchronized(lock) { conf != null || calls.any { (k, c) -> k != room && c.chan != null && c.phase != Phase.SETUP } }
+        if (busy || !isContact(fp)) { end(room, "busy", true); return }
+        synchronized(lock) { calls[room]?.let { it.phase = Phase.RINGING; it.conf = id; it.confMode = mode } }
+        val names = (info["names"] as? JsonArray)?.take(6)?.map { JsonPrimitive(shortWords(it)) } ?: emptyList()
+        ev("vcall.incoming", "room" to room, "fp" to b64(fp), "name" to nameOf(fp), "kind" to "video",
+            "conf" to buildJsonObject { put("id", b64(id)); put("count", info.long("count")); put("names", JsonArray(names)); put("mode", mode.s) })
+    }
+    /** The host: an invited contact answered, or a guest's leg connected. */
+    private fun confLegAccepted(id: ByteArray, fp: ByteArray, room: String) {
+        val why: String? = synchronized(lock) {
+            val c = conf?.takeIf { it.id.contentEquals(id) && it.isHost } ?: return
+            if (c.has(fp)) null else {
+                val k = store.contact(fp)
+                if (k == null) "not a contact" else try { c.addContact(fp, k.cert, k.name, k.addrs); null } catch (e: ConfRefused) { e.message }
+            }
+        }
+        if (why != null) { ev("vconf.note", "words" to why); end(room, "busy", true); return }
+        broadcastRoom()
+        emitConf()
+    }
+    /** The host tells every member who is in, and the current media key. */
+    private fun broadcastRoom() {
+        val (roster, keyMsg, members) = synchronized(lock) {
+            val c = conf?.takeIf { it.isHost } ?: return
+            Triple(c.roster(), c.keyMsg(), c.members.map { b64(it.fp) })
+        }
+        for ((r, f) in legs()) if (b64(f) in members) { sendBody(r, roster); keyMsg?.let { sendBody(r, it) } }
+    }
+    private fun toAllLegs(body: JsonObject) { for ((r, _) in legs()) sendBody(r, body) }
+    private fun legEnded(id: ByteArray, fp: ByteArray) {
+        val host = synchronized(lock) {
+            val c = conf?.takeIf { it.id.contentEquals(id) } ?: return
+            if (c.isHost) c.left(fp) else { if (fp.contentEquals(c.host)) c.hostLeft = true; false }
+        }
+        if (host) broadcastRoom()
+        val alone = synchronized(lock) { conf?.isHost == false && calls.values.none { it.conf?.contentEquals(id) == true } }
+        if (alone) confOver("hangup") else emitConf()
+    }
+    private fun confOver(reason: String) {
+        val (legs, was) = synchronized(lock) {
+            val id = conf?.id
+            val l = calls.filter { (_, c) -> id != null && c.conf?.contentEquals(id) == true }.keys.toList()
+            val w = conf != null
+            conf = null
+            l to w
+        }
+        legs.forEach { end(it, "hangup", true) }
+        restoreSignal()
+        if (was) { ev("vconf.ended", "reason" to reason, "words" to reasonWords(reason)); emitConf() }
+    }
+    private fun restoreSignal() {
+        val back = synchronized(lock) {
+            val j = joining?.restoreSignal?.takeIf { it !== NONE }
+            joining = null
+            val r = j ?: signalRestore.takeIf { it !== NONE }
+            signalRestore = NONE
+            r
+        } ?: return
+        setSignal(back as? SignalUrl)
+    }
+    private fun onConfBody(fp: ByteArray, room: String, b: JsonObject) {
+        var legConf = synchronized(lock) { calls[room]?.conf }
+        when (b.type) {
+            "conf.chat" -> {
+                val text = b.str("text").filter { !it.isISOControl() || it == '\n' }.take(2000)
+                if (text.isBlank()) return
+                ev("vconf.chat", "room" to room, "from" to b64(fp), "name" to nameOf(fp), "text" to text, "ts" to System.currentTimeMillis(), "id" to shortWords(b["id"]))
+            }
+            "conf.hand" -> if (legConf != null) ev("vconf.hand", "from" to b64(fp), "up" to ((b["up"] as? JsonPrimitive)?.booleanOrNull == true))
+            "conf.fwd" -> onForward(fp, b)
+            "conf.leave" -> {}
+            else -> {
+                // The other side of a two-person call made it a group call: join that room.
+                if (b.type == "conf.roster") synchronized(lock) {
+                    if (legConf == null && conf == null && b.str("host") == b64(fp)) {
+                        val id = try { VideoCrypto.unb64(b.str("conf")).also { require(it.size == 16) } } catch (e: Exception) { return }
+                        conf = Conf.joined(id, fp, me, ConfMode.parse(b.str("mode")))
+                        calls[room]?.conf = id
+                        legConf = id
+                    }
+                }
+                val r = try {
+                    synchronized(lock) { val c = conf ?: return; if (legConf?.contentEquals(c.id) != true) return; c.apply(fp, b) }
+                } catch (e: RefusedException) { log("video: refused a group call message that only the host may send: ${e.why.words}"); return }
+                when (r) {
+                    is Applied.Roster -> { r.left.forEach { f -> legWith(f)?.let { end(it, "hangup", false) } }; dialMembers(); emitConf() }
+                    is Applied.Removed -> { legWith(r.fp)?.let { end(it, "hangup", true) }; emitConf() }
+                    Applied.RemovedMe -> confOver("removed")
+                    Applied.Ended -> confOver("ended")
+                    Applied.MuteAll -> ev("vconf.muteall", "words" to "The host muted everyone. Unmute when you want to talk.")
+                    else -> emitConf()
+                }
+            }
+        }
+    }
+    /** After a roster: set up legs to the members who joined before this device. */
+    private fun dialMembers() {
+        val (id, list) = synchronized(lock) {
+            val c = conf?.takeIf { !it.ended } ?: return
+            val have = calls.values.filter { it.conf?.contentEquals(c.id) == true }.map { b64(it.peer) }
+            c.id to c.toDial().filter { b64(it.fp) !in have }
+        }
+        for (m in list) thread(isDaemon = true, name = "tl-conf-leg") {
+            try { callLeg(m.fp, id, false) } catch (e: Exception) { log("video: a group call leg did not start: ${e.message}") }
+        }
+    }
+    private fun onForward(fp: ByteArray, b: JsonObject) {
+        val m = b["m"] as? JsonObject ?: return
+        if (m.type !in setOf("vc.hello", "vc.hello2", "vc.env")) return
+        val (host, to, from) = synchronized(lock) {
+            val c = conf ?: return
+            if (c.isHost) {
+                val to = try { Crypto.unb64x32(b.str("to")) } catch (e: Exception) { return }
+                // Only between two members, and only as the one it says it is from.
+                val ok = c.has(fp) && c.has(to) && m.str("from") == b64(fp) && m.str("to") == b64(to)
+                Triple(true, to.takeIf { ok }, fp)
+            } else {
+                val from = try { Crypto.unb64x32(b.str("from")) } catch (e: Exception) { return }
+                val ok = fp.contentEquals(c.host) && c.has(from) && m.str("from") == b64(from) && m.str("to") == b64(c.me)
+                Triple(false, c.me.takeIf { ok }, from)
+            }
+        }
+        to ?: return
+        if (host) legWith(to)?.let { sendBody(it, buildJsonObject { put("t", "conf.fwd"); put("from", b64(from)); put("m", m) }) }
+        else handle(from, m)
+    }
+
+    // ---- what the host can do ----
+    private fun <T> hostConf(f: (Conf) -> T): T = synchronized(lock) {
+        val c = conf ?: throw ProtocolException("No group call is in progress.")
+        if (!c.isHost) throw ProtocolException("Only the host can do that.")
+        try { f(c) } catch (e: ConfRefused) { throw ProtocolException(e.message ?: "") }
+    }
+    /** A new invite link, valid for [minutes]. */
+    fun confLink(minutes: Int): String {
+        val sig = signalUrl?.toString() ?: ""
+        val a = addrs
+        val l = hostConf { it.makeInvite(System.currentTimeMillis(), minutes * 60_000L, sig, a).link() }
+        emitConf()
+        return l
+    }
+    fun confRevoke(inv: String?) {
+        hostConf { c -> if (inv != null) { runCatching { c.revoke(VideoCrypto.unb64(inv)) }; Unit } else c.revokeAll() }
+        emitConf()
+    }
+    private class Admitted(val m: Member, val w: Waiting, val k: ByteArray, val id: ByteArray)
+    fun confAdmit(fp: ByteArray) {
+        val a = hostConf { c ->
+            val (m, w) = c.admit(fp)
+            Admitted(m, w, c.anyInviteKey(w.inv) ?: throw ConfRefused("That invite is gone."), c.id)
+        }
+        sendRaw(fp, ConfRules.knockMsg("vc.knock2", a.k, a.w.room, a.id, a.w.inv, me, fp, System.currentTimeMillis(),
+            buildJsonObject { put("state", "ok"); put("cert", b64(key.cert.encoded)) }))
+        emitConf()
+        thread(isDaemon = true, name = "tl-conf-leg") { try { callLeg(a.m.fp, a.id, false) } catch (e: Exception) { log("video: could not reach the guest: ${e.message}") } }
+    }
+    fun confRefuse(fp: ByteArray) {
+        val (w, id, k) = hostConf { c ->
+            val w = c.refuseWaiting(fp) ?: throw ConfRefused("That person is no longer waiting.")
+            Triple(w, c.id, c.anyInviteKey(w.inv))
+        }
+        if (k != null) sendRaw(fp, ConfRules.knockMsg("vc.knock2", k, w.room, id, w.inv, me, fp, System.currentTimeMillis(),
+            buildJsonObject { put("state", "no"); put("why", "The host did not let you in.") }))
+        emitConf()
+    }
+    fun confRemove(fp: ByteArray) {
+        val msg = hostConf { c -> c.remove(fp); c.control("conf.remove", buildJsonObject { put("fp", b64(fp)) }) }
+        // Everyone hears it (the one removed too), then the others get the new key.
+        toAllLegs(msg)
+        legWith(fp)?.let { end(it, "hangup", false) }
+        broadcastRoom()
+        emitConf()
+    }
+    fun confLock(on: Boolean) { hostConf { it.locked = on }; broadcastRoom(); emitConf() }
+    fun confWaitingRoom(on: Boolean) { hostConf { it.waitingRoom = on }; emitConf() }
+    fun confMuteAll() = toAllLegs(hostConf { it.control("conf.muteall") })
+    fun confEnd() {
+        val msg = hostConf { c -> c.ended = true; c.revokeAll(); c.control("conf.end") }
+        toAllLegs(msg)
+        confOver("hangup")
+    }
+    /** Leave the group call; when the host leaves, the others stay together but nobody can join. */
+    fun confLeave() {
+        confOver("hangup")
+        val j = synchronized(lock) { joining.also { joining = null } }
+        if (j != null) {
+            j.restoreSignal.takeIf { it !== NONE }?.let { setSignal(it as? SignalUrl) }
+            ev("vconf.join", "state" to "cancelled", "words" to "Cancelled")
+        }
+    }
+    /** A chat message to everyone in the call, encrypted on each leg. Not stored. */
+    fun chat(text: String) {
+        val t = text.take(2000)
+        if (t.isBlank()) return
+        val body = buildJsonObject { put("t", "conf.chat"); put("text", t); put("id", b64(VideoCrypto.random(8))) }
+        var rooms = legs().map { it.first }
+        if (rooms.isEmpty()) rooms = synchronized(lock) { calls.filter { (_, c) -> c.chan != null && (c.phase == Phase.CONNECTING || c.phase == Phase.ACTIVE) }.keys.toList() }
+        if (rooms.isEmpty()) throw ProtocolException("The call is over.")
+        rooms.forEach { sendBody(it, body) }
+    }
+    /** Camera, microphone and sharing state to everyone in the call. */
+    fun sendExtraAll(body: JsonObject): Boolean {
+        var rooms = legs().map { it.first }
+        if (rooms.isEmpty()) rooms = synchronized(lock) { calls.filter { (_, c) -> c.chan != null && c.conf == null }.keys.toList() }
+        var any = false
+        rooms.forEach { any = sendExtra(it, body) || any }
+        return any
+    }
+    fun confHand(up: Boolean) = toAllLegs(buildJsonObject { put("t", "conf.hand"); put("up", up) })
+
+    // ---- knocks ----
+    private fun knockPlausible(v: JsonObject, fp: ByteArray): Boolean {
+        val k = try { Knock.parse(v) } catch (e: Exception) { return false }
+        return synchronized(lock) {
+            conf?.let { c -> c.isHost && k.t == "vc.knock" && k.conf.contentEquals(c.id) && k.to.contentEquals(c.me) && k.from.contentEquals(fp) && c.anyInviteKey(k.inv) != null } == true
+        }
+    }
+    private fun onKnock(fp: ByteArray, v: JsonObject) {
+        val now = System.currentTimeMillis()
+        val (out, id) = synchronized(lock) { val c = conf ?: return; c.knock(v, fp, replay, now) to c.id }
+        val k = try { Knock.parse(v) } catch (e: Exception) { return }
+        fun answer(key: ByteArray, body: JsonObject) = ConfRules.knockMsg("vc.knock2", key, k.room, id, k.inv, me, fp, now, body)
+        when (out) {
+            is KnockOutcome.Refuse -> if (out.key == null) log("video: ignored a knock: ${out.why}")
+                else sendRaw(fp, answer(out.key, buildJsonObject { put("state", "no"); put("why", out.why) }))
+            is KnockOutcome.Wait -> {
+                sendRaw(fp, answer(out.key, buildJsonObject { put("state", "wait") }))
+                ev("vconf.knock", "fp" to b64(fp), "name" to nameOf(fp))
+                emitConf()
+            }
+            is KnockOutcome.Admit -> {
+                sendRaw(fp, answer(out.key, buildJsonObject { put("state", "ok"); put("cert", b64(key.cert.encoded)) }))
+                emitConf()
+                thread(isDaemon = true, name = "tl-conf-leg") { runCatching { callLeg(out.member.fp, id, false) } }
+            }
+        }
+    }
+    private fun onKnockAnswer(fp: ByteArray, v: JsonObject) {
+        val k = try { Knock.parse(v) } catch (e: Exception) { return }
+        val body = synchronized(lock) {
+            val j = joining ?: return
+            if (k.t != "vc.knock2" || !j.invite.host.contentEquals(fp) || !k.from.contentEquals(fp) || !k.to.contentEquals(me) || !k.room.contentEquals(j.room) || !k.conf.contentEquals(j.invite.conf)) return
+            try { k.open(j.key) } catch (e: Exception) { return }
+        }
+        if (!replay.fresh(k.replayId(), k.ts, System.currentTimeMillis())) return
+        when (body.str("state")) {
+            "wait" -> ev("vconf.join", "state" to "waiting", "words" to "Waiting for the host to let you in…")
+            "ok" -> {
+                val cert = try { VideoCrypto.unb64(body.str("cert")).takeIf { Crypto.fingerprint(it).contentEquals(fp) } } catch (e: Exception) { null } ?: return
+                synchronized(lock) { joining?.hostCert = cert }
+                ev("vconf.join", "state" to "admitted", "words" to "Joining…")
+            }
+            else -> {
+                val words = shortWords(body["why"])
+                giveUpJoining()
+                ev("vconf.join", "state" to "refused", "words" to words.ifEmpty { "The host did not let you in." })
+            }
+        }
+    }
+    private fun giveUpJoining() {
+        val restore = synchronized(lock) { joining?.restoreSignal.also { joining = null } }
+        if (restore != null && restore !== NONE) setSignal(restore as? SignalUrl)
+    }
+    /** Joins a group call with its invite link, as a guest: knocks, then waits. Blocks while reaching the host. */
+    fun confJoin(link: String, guestName: String) {
+        val inv = Invite.parse(link, System.currentTimeMillis())
+        if (inv.host.contentEquals(me)) throw ProtocolException("This is the link to your own call.")
+        if (busy() || synchronized(lock) { joining != null }) throw ProtocolException("You are already in a call.")
+        val kk = ConfRules.knockKey(inv.key, inv.conf, inv.inv)
+        val room = VideoCrypto.random(16)
+        synchronized(lock) { joining = Joining(inv, room, kk) }
+        ev("vconf.join", "state" to "knocking", "words" to "Reaching the host…")
+        val n = ConfRules.cleanName(guestName, name())
+        val knock = ConfRules.knockMsg("vc.knock", kk, room, inv.conf, inv.inv, me, inv.host, System.currentTimeMillis(),
+            buildJsonObject { put("name", n); put("cert", b64(key.cert.encoded)) })
+        val reached = reachHost(inv, knock)
+        if (reached == false && !sendRaw(inv.host, knock)) { giveUpJoining(); throw ProtocolException("The host could not be reached.") }
+        if (reached == null) {
+            giveUpJoining()
+            ev("vconf.join", "state" to "refused", "words" to "The host could not be reached.")
+            throw ProtocolException("The host could not be reached. Check that the host is still in the call and that the link is complete.")
+        }
+    }
+    /** true: reached directly, the knock already sent first; false: reached, send it; null: not reached. */
+    private fun reachHost(inv: Invite, knock: JsonObject): Boolean? {
+        if (links.containsKey(b64(inv.host))) return false
+        val at = inv.addrs.filter { !lanOnly || isLocalAddr(it) }
+        if (at.isNotEmpty() && !signalOnly) {
+            val got = LinkedBlockingQueue<Any>()
+            val left = AtomicInteger(at.size)
+            val taken = AtomicBoolean(false)
+            for (a in at) thread(isDaemon = true, name = "tl-conf-dial") {
+                try {
+                    val (t, s, cert) = dial(a, inv.host)
+                    if (Crypto.fingerprint(cert).contentEquals(inv.host) && taken.compareAndSet(false, true)) got.add(t to s) else s.close()
+                } catch (_: Exception) {}
+                if (left.decrementAndGet() == 0) got.add(Unit)
+            }
+            val r = got.poll(if (inv.signal.isEmpty()) 6000 else 3000, TimeUnit.MILLISECONDS)
+            taken.set(true)
+            @Suppress("UNCHECKED_CAST")
+            val ts = r as? Pair<TlsStream, Socket>
+            if (ts != null) {
+                val (t, s) = ts
+                // The host only keeps a stranger's connection whose first message is a knock.
+                val sent = try { Frame.write(t.output, knock); true } catch (e: Exception) { s.close(); false }
+                if (sent) {
+                    val ready = SynchronousQueue<Unit>()
+                    thread(isDaemon = true, name = "tl-peer-link") { try { link(inv.host, t, s, null, ready) } catch (_: Exception) {} }
+                    ready.poll(5, TimeUnit.SECONDS)
+                    return true
+                }
+            }
+        }
+        if (inv.signal.isEmpty() || lanOnly) return null
+        val url = try { SignalUrl.parse(inv.signal) } catch (e: Exception) { return null }
+        val cur = signalUrl
+        if (cur != url) { synchronized(lock) { joining?.restoreSignal = cur }; setSignal(url) }
+        val end = System.currentTimeMillis() + 8000
+        var conn = signal
+        while (conn == null && System.currentTimeMillis() < end) { Thread.sleep(50); conn = signal }
+        conn ?: return null
+        val q = LinkedBlockingQueue<Boolean>()
+        asks[b64(inv.host)] = q
+        if (conn.send(buildJsonObject { put("t", "sig.ask"); put("fp", b64(inv.host)) }) && q.poll(5, TimeUnit.SECONDS) == true) { viaServer(inv.host, conn); return false }
+        return null
     }
 
     companion object {
         /** Only call setup goes through a signaling server. */
-        val RELAYED = setOf("vc.hello", "vc.hello2", "vc.env")
+        val RELAYED = setOf("vc.hello", "vc.hello2", "vc.env", "vc.knock", "vc.knock2")
+        private val NONE = Any()
+        /** How long a group call's leg between two members may take to answer. */
+        const val LEG_SETUP_MS = 20_000L
         const val SIGNAL_MAX = 64 * 1024
 
         /** Opens a pinned TLS connection to a signaling server as [key]; errors in plain words. */
