@@ -80,8 +80,8 @@
   devices, so both must be on the same network or reachable from each other. Others reach a
   computer on TCP 47111 and UDP 47200 to 47299, which a firewall can block. A phone can receive calls while Tether
   Link runs there: when it is paired with a computer, or while its Video calls screen is open.
-  Calls are encrypted end to end by DTLS-SRTP, whose keys are bound to the paired identities; the
-  extra per-frame encryption setting has no effect until group calls exist. One call at a time.
+  Calls are encrypted end to end by DTLS-SRTP, whose keys are bound to the paired identities.
+  One call (two-person or group) at a time.
   On Linux, sound goes through this computer's echo canceller and the camera through the window;
   Windows and macOS use the window's own WebRTC and are not tested. The Android app grows from
   about 3 MB to about 22 MB because of the WebRTC library.
@@ -107,3 +107,21 @@
   and the Android emulator were run, against a test TURN server (not coturn) and a signaling
   server on the same machine: no real home router, carrier NAT, mobile network, IPv6 relay or
   real phone. Who learns what: [VIDEO_PRIVACY.md](VIDEO_PRIVACY.md).
+- **Group calls (Phase 4).** Without a group-call server, at most **4 people** (everyone sends to
+  everyone; a warning with the upload cost past 3; a fifth is refused, with a button to move the
+  call to the server when one is set). With your own server (`tetherlink-signal --sfu`), at most
+  **8**: the tested maximum is 8 installs at once **on one computer over loopback**, with
+  synthetic pictures and sound; not across real networks. Through a server every frame is
+  encrypted end to end (frame encryption in LiveKit's layout, a key per call, replaced when
+  anyone leaves or is removed); the server sees who, when and how much, not the content.
+  **Phones cannot join calls through a server**: the Android app has no frame encryption yet, so
+  a phone declines such a call and leaves one that moves there, and says so. Windows and macOS
+  (the window's own WebRTC) have **no group calls at all**. When the host leaves a mesh call, the
+  others keep talking but nobody can be added, removed or let in ("The host left"); through a
+  server, the call ends for everyone when the host leaves. Nobody takes over as host. Invite links open nothing by themselves
+  (there is no `tetherlink://` handler yet): paste the link in Video calls > Join with a link, or
+  scan its QR code with the phone. On the phone the host's own picture appears when the first
+  person connects; tiles scrolled off the screen ask that person to pause sending their camera;
+  the share tile takes the screen when space is short. Chat is not stored unless you save
+  it, and only the computer can save it. Through a server, chat passes through the host's
+  device. Only Linux and the phone listed in [TESTING.md](TESTING.md) §10 were run.

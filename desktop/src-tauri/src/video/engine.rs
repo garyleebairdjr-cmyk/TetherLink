@@ -718,6 +718,10 @@ mod tests {
     }
 
     /// Waits until `f` holds, polling.
+    /// The tests that run many installs at once take turns, so they do not starve each other's
+    /// media threads on a small machine.
+    static HEAVY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     async fn eventually(what: &str, f: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end {
@@ -740,6 +744,7 @@ mod tests {
     /// removes one: its legs end everywhere and it receives nothing more.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn four_in_a_group_call_get_everyones_media_and_a_removed_one_gets_nothing_more() {
+        let _turn = HEAVY.lock().await;
         let h = side("Host laptop").await;
         let mut others = vec![side("Laptop A").await, side("Laptop B").await, side("Laptop C").await];
         for o in &others {
@@ -868,7 +873,8 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Frames still queued on a busy machine arrive a little later.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
     }
 
     /// Acceptance test (Phase 4, group-call server): three installs through the SFU with frame
@@ -879,6 +885,7 @@ mod tests {
     /// open with the key they had.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn three_through_the_group_call_server_and_the_server_cannot_read_the_frames() {
+        let _turn = HEAVY.lock().await;
         let secret = b"CHANGE_ME-not-a-real-secret-only-for-tests";
         let (all, sfu) = sfu_call(3, secret).await;
         let (rec_tx, rec) = std::sync::mpsc::channel();
@@ -945,10 +952,9 @@ mod tests {
 
     /// The tested maximum (docs/LIMITS.md): eight installs, every seat of the server taken, all
     /// sending pictures and sound at once on this one computer; a ninth is refused by the room.
-    /// Heavy, so not in the default run: `cargo test -- --ignored eight_`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-    #[ignore]
     async fn eight_through_the_group_call_server_is_the_most_and_a_ninth_is_refused() {
+        let _turn = HEAVY.lock().await;
         let (all, sfu) = sfu_call(8, b"CHANGE_ME-not-a-real-secret-only-for-tests").await;
         let sides: Vec<&Side> = all.iter().collect();
         for s in &sides { while s.frames.try_recv().is_ok() {} }
@@ -961,6 +967,10 @@ mod tests {
             for (j, fp) in fps.iter().enumerate().filter(|(j, _)| *j != i) {
                 let from: Vec<u8> = got.iter().filter(|f| u32::from_be_bytes(f[1..5].try_into().unwrap()) == legs[fp]).map(|f| f[24]).collect();
                 assert!(from.iter().all(|&x| x / 10 == j as u8 + 1));
+                if from.len() < 25 {
+                    let by_leg: std::collections::BTreeMap<u32, usize> = got.iter().fold(Default::default(), |mut m, f| { *m.entry(u32::from_be_bytes(f[1..5].try_into().unwrap())).or_default() += 1; m });
+                    eprintln!("install {i} got {} of 25 from install {j} (its leg {}; frames by leg {by_leg:?})", from.len(), legs[fp]);
+                }
                 least = least.min(from.len());
             }
             // (A few packets may come on the leg to the host before the server takes over.)

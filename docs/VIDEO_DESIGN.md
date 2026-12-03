@@ -82,6 +82,44 @@ travel as `video.share` (`asking`, `on`, `cancelled`, `off`, `paused`); see docs
 - Not done: ICE restart on a network change; TURN over TCP/TLS; time-limited TURN credentials;
   opening firewall ports for calls (proposed, not applied).
 
+## Phase 4 status (group calls)
+
+- **Mesh, up to 4** (`core/src/conf.rs`, `Conf.kt`): a group call is a set of ordinary 1:1 legs,
+  one per pair, each with its own handshake and DTLS binding; the room (roster with certificates,
+  key, lock, waiting room, invites) is kept by the host, and only the host's messages change it,
+  checked by every receiver. The member who joined later dials; members who are not contacts
+  reach each other through the host (`conf.fwd`), still end to end. Warning with the upload cost
+  past 3; a fifth is refused.
+- **Invites**: one tap for paired contacts (it rings like a call); links and QR codes for anyone
+  (fragment only: room, invite id and secret, host key, expiry, signaling server, host addresses,
+  tag). Guests knock with an AEAD message under the invite's key, wait in the waiting room (on by
+  default), appear as "guest". The host lets in or refuses, removes anyone (a new key; the
+  removed cannot knock again), locks, ends for all, mutes all, revokes links.
+- **Desktop engine**: one str0m session per leg, one microphone and speaker for the whole call
+  (a jitter buffer and decoder per person, per-person volume on this computer only), every frame
+  to the window tagged with its leg. **Window**: adaptive grid, active speaker (loudest level),
+  speaker view, pin, full-screen share, raise hand, chat (not stored unless saved), people panel
+  with the host's controls, join and leave chimes (can be turned off), keyboard M, V, S, H.
+- **Android**: one PeerConnection per leg sharing the local camera, microphone and screen tracks;
+  a grid of at most 2 × 2 or a stage with a strip; tiles off the screen ask the sender to pause
+  their camera (`video.view`, which the desktop honours too); the share tile takes the stage when
+  space is short; the foreground service adds `mediaProjection` while sharing.
+- **Group-call server** (`tetherlink-signal --sfu`, `tools/tetherlink-signal/src/sfu.rs`, about 300
+  lines on str0m): the recommendation in §8, built. One UDP port, ICE-lite, a fixed offer layout
+  of 8 seats so nothing is renegotiated, frame forwarding with keyframe requests passed to the
+  sender. Join tokens are made by the host from the server's secret (Settings, a 0600 file) for
+  each member's own key, valid 10 minutes; the host can kick. **Frame encryption**
+  (`core/src/sframe.rs`): LiveKit's frame layout and key derivation (PBKDF2 with
+  "LKFrameEncryptionKey"), so libwebrtc's FrameCryptor could interoperate later; key per call and
+  epoch, replaced on leave or remove; nothing is sent before a key is known. In server mode
+  members keep only their leg to the host, which passes chat, hands and share notices on.
+- **Not done**: Android in server calls (it declines and says why; FrameCryptor in
+  `io.github.webrtc-sdk:android` is the way to add it); Windows and macOS group calls; simulcast
+  (everyone gets the sender's one quality, so the slowest link limits nobody but itself, but a
+  slow receiver gets frames it cannot keep up with); a `tetherlink://` link handler; handing the
+  host role over.
+- Tests and what was run: docs/TESTING.md §10. Who learns what: docs/VIDEO_PRIVACY.md.
+
 ## 1. What the spikes found
 
 | Question | Result | Evidence |

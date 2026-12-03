@@ -207,6 +207,17 @@ impl Media {
         self.seats(&room);
     }
 
+    /// One packet from the socket to the connection it belongs to; false when none came.
+    fn receive(&mut self, buf: &mut Vec<u8>) -> bool {
+        buf.resize(2000, 0);
+        let Ok((n, source)) = self.sock.recv_from(buf) else { return false };
+        if let Ok(contents) = buf[..n].try_into() {
+            let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: self.addr, contents });
+            if let Some(c) = self.clients.iter_mut().find(|c| c.rtc.accepts(&input)) { let _ = c.rtc.handle_input(input); }
+        }
+        true
+    }
+
     fn run(mut self, rx: mpsc::Receiver<Cmd>) {
         let mut buf = vec![0u8; 2000];
         loop {
@@ -269,11 +280,14 @@ impl Media {
             }
             let wait = next.saturating_duration_since(Instant::now()).clamp(Duration::from_micros(500), Duration::from_millis(5));
             let _ = self.sock.set_read_timeout(Some(wait));
-            buf.resize(2000, 0);
-            if let Ok((n, source)) = self.sock.recv_from(&mut buf) {
-                let Ok(contents) = buf[..n].try_into() else { continue };
-                let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: self.addr, contents });
-                if let Some(c) = self.clients.iter_mut().find(|c| c.rtc.accepts(&input)) { let _ = c.rtc.handle_input(input); }
+            // The first packet is waited for; then everything already queued is read in one go,
+            // so a busy machine does not let the socket's buffer overflow.
+            if self.receive(&mut buf) {
+                let _ = self.sock.set_nonblocking(true);
+                for _ in 0..512 {
+                    if !self.receive(&mut buf) { break }
+                }
+                let _ = self.sock.set_nonblocking(false);
             }
             // Timers run whether or not packets arrive.
             let t = Instant::now();

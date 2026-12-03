@@ -192,3 +192,73 @@ when the contact is not on the server either, the call ends with `offline` ("not
 **Path words.** After connecting, each side reads its selected ICE candidate pair and shows how
 the call goes: "Connected over your Wi-Fi" (the other end's address is local), "Connected over
 the internet", or "Connected through a relay" (either end is a TURN relay candidate).
+
+## Group calls
+
+Source: `core/src/conf.rs`, `core/src/vlink.rs`; on the phone, `Conf.kt` and `PeerLink.kt`.
+Both sides are tested against each other (`ConfInteropTest`).
+
+**Legs.** A group call is made of ordinary two-person calls ("legs"): each has its own `vc.hello`
+handshake, envelopes and DTLS binding. Without a server every two people have a leg (a mesh,
+4 people at most); the one who joined later dials. Members who are not each other's contacts
+reach each other with `conf.fwd {to, m}` through the host, who passes on only `vc.hello`,
+`vc.hello2` and `vc.env` between two members, and only as the member it says it is from.
+
+**Room messages** go inside a leg's envelopes (`body` of `vc.env`). Only the **host** may send
+`conf.roster`, `conf.key`, `conf.remove`, `conf.lock`, `conf.end`, `conf.muteall`, `conf.mode`
+and `conf.token`; every member checks that they arrived on its leg with the host and ignores
+them otherwise, whatever the sender's window shows.
+
+| Message | Meaning |
+| --- | --- |
+| `conf.roster {conf, host, mode, locked, sfu, members: [{fp, cert, name, guest, addrs, order}]}` | who is in; the certificates let members who are not contacts check each other |
+| `conf.key {conf, epoch, key}` | the room's key; a new epoch after anyone leaves or is removed; keys only move forward |
+| `conf.remove {conf, fp}` / `conf.lock {on}` / `conf.end` / `conf.muteall` | host controls |
+| `conf.mode {conf, mode: "sfu", sfu}` | the call moves to a group-call server at `sfu` |
+| `conf.token {conf, token}` | this member's join token for that server |
+| `conf.chat {text, id}` / `conf.hand {up}` | anyone; chat is not stored |
+| `conf.relay {from, m}` | through a server members have a leg only to the host, which passes on `conf.chat`, `conf.hand`, `video.share` and `video.state` this way |
+| `video.view {cam}` | on one leg: stop or resume sending me your camera (its tile is off my screen) |
+| `video.ring {…, conf: {id, host, mode, count, names}}` | a ring that invites to a group call, or a leg of one |
+
+**Invite links.** `tetherlink://join#v=1&c=ROOM&i=INVITE&k=SECRET&h=HOST&x=EXPIRES&s=SIGNAL&a=ADDRS&t=TAG`:
+the room id, the invite id, a 32-byte invite secret, the host's fingerprint, the expiry (seconds
+since 1970), the signaling server and the host's local addresses (both percent-encoded), and an
+HMAC-SHA256 tag (first 16 bytes) over all of it, keyed with the secret. Everything is in the fragment
+(after `#`), which is not sent anywhere when a link is opened. A changed link is refused as
+damaged, an expired one as expired, a revoked one by the host. The link does **not** carry the
+room's media key: a guest gets that only after the host lets them in.
+
+**Knocks.** A guest sends `vc.knock {v:1, room, conf, inv, from, to, ts, n, ct}` to the host, at
+the link's addresses or through its signaling server: `ct` is AES-256-GCM under
+HKDF-SHA256(secret, salt room id, info "tl-conf-knock-v1\0" + invite id), with every clear field as additional data, and holds
+the guest's chosen name and certificate. The host answers `vc.knock2` the same way: wait, refused
+(with words), or let in with the host's certificate. A replayed knock is not answered. Then the
+host rings the guest as a leg. The waiting room is on by default; with it off, a valid knock is
+let in at once.
+
+**Group-call server (SFU).** `tetherlink-signal --sfu`, on the signaling server's TLS port: a
+connection whose first message starts with `sfu.` goes to it.
+
+- `sfu.join {token, sdp}` → `sfu.answer {sdp, seat}`, then `sfu.seats {seats: {fp: seat}}`
+  whenever someone comes or goes; `sfu.error {words}`; `sfu.kick {fp}` (the host's token only) →
+  `sfu.kicked` to the one removed; `sfu.leave`; `sfu.check {token}` → `sfu.ok {seats}` (the
+  Settings test).
+- The token is `base64url(json {r: room, f: fingerprint, x: expiry ms, h: host}) . base64url(tag)`,
+  the tag HMAC-SHA256("tl-sfu-token-v1\0" + first part) with the server's secret. The server
+  accepts it only from the TLS identity it names and before it expires (10 minutes after it was
+  made). Only the host holds the secret (Settings > Connection), and makes a token for each
+  member.
+- The offer has a fixed layout so nothing is ever renegotiated: the sender's own sound, camera
+  and screen (send only), then 8 groups of sound, camera and screen (receive only), one per seat.
+  The server forwards each frame from seat *n* to everyone else's group *n*. ICE-lite, one UDP
+  port for all calls.
+- **Every frame is encrypted end to end before it is sent** (`core/src/sframe.rs`), in LiveKit's
+  frame layout: `[clear codec header][AES-128-GCM ciphertext and tag][IV 12 bytes][12][key index]`.
+  The clear header is 10 bytes of a VP8 keyframe, 3 of other VP8 frames and 1 of Opus, and is
+  authenticated. The key is PBKDF2-HMAC-SHA256(HKDF-SHA256(room key, salt room id, info "tl-conf-media-v1\0" + epoch),
+  "LKFrameEncryptionKey", 100 000 rounds); the key index is the epoch modulo 256; the previous key
+  is kept for frames in flight. A frame that does not decrypt is dropped, and nothing is sent
+  before a key is known.
+- Phones do not take part yet: a phone declines a ring for a call through a server and leaves a
+  call that moves to one, saying why.

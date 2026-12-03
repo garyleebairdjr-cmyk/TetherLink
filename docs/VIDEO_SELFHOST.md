@@ -11,6 +11,7 @@ Three optional pieces, each with one job:
 | STUN server | tells a device its public address, so the other side can try to reach it directly | both devices are behind ordinary home routers |
 | TURN relay | carries the encrypted call when no direct path works | one side is behind a strict firewall or a carrier NAT; or you want "calls only through the relay" |
 | Signaling server (`tetherlink-signal`) | passes the signed, encrypted call setup between devices that cannot reach each other's Tether Link port | the devices are not on the same network and neither can open a port |
+| Group-call server (`tetherlink-signal --sfu`) | forwards group-call media it cannot read, so each person sends once instead of once per person | group calls of 5 to 8 people, or a weak upload with 4 |
 
 What each one can and cannot learn: [VIDEO_PRIVACY.md](VIDEO_PRIVACY.md).
 
@@ -134,13 +135,51 @@ a STUN-only server.
 The app can also fill in two **public** STUN servers in one click (Nextcloud's and Cloudflare's).
 It says who runs them and what they learn before it does; nothing is used until you choose that.
 
+## 1b. The group-call server (`tetherlink-signal --sfu`)
+
+The same binary, started with `--sfu`. Without it, a group call is a mesh: everyone sends their
+camera to everyone, which works up to 4 people. With it, up to **8** people, each sending once.
+
+    # a secret only you and the server know; at least 16 characters, kept outside any repository
+    install -m 600 /dev/null ~/.config/tetherlink-sfu.secret
+    head -c 32 /dev/urandom | base64 > ~/.config/tetherlink-sfu.secret
+    ./target/release/tetherlink-signal --listen 0.0.0.0:47300 --name sfu.example.com \
+        --key-dir ~/.local/share/tetherlink-signal \
+        --sfu --sfu-secret-file ~/.config/tetherlink-sfu.secret \
+        --sfu-udp 0.0.0.0:47400 --sfu-public 203.0.113.10
+
+It prints the same `HOST:PORT/FINGERPRINT` address and a line "Group-call server: media on UDP
+port 47400 (at most 8 people per call)". The server refuses to start with a secret shorter than
+16 characters or starting with `CHANGE_ME`, and warns when other users can read the file.
+
+- `--sfu-public` is the address devices reach the UDP port at (your public address, or the
+  machine's LAN address for a server at home). The server offers only that one address: it
+  must be reachable from every device in the call.
+- In the app (the host's computer only): **Settings > Connection > Video calls and the internet >
+  Group-call server**: paste the address and the content of the secret file, Save, then **Test**
+  ("…accepts this secret. It takes 8 people per call."). The secret is kept in a file only your
+  account can read, never in settings backups. Members need nothing: the host gives each one a
+  join token, valid for 10 minutes, for their own key and this call only.
+- In a call, the host moves it to the server from **People > Move to the group-call server**,
+  or from the notice shown when a fifth person is refused.
+- What it can see: who is in which call (keys and IP addresses), when, and how much each person
+  sends; the first few bytes of each frame (the codec header: frame sizes, keyframes). Not the
+  pictures, sound or shared screens: every frame is encrypted on the sender's computer with the
+  call's own key, which the server never gets, and replaced when anyone leaves or is removed
+  (docs/PROTOCOL.md, "Group calls"). There is no mode in which it sees the media.
+- **Phones cannot join calls through it yet**: the Android app does not encrypt frame by frame.
+  A phone in a call that moves to the server leaves it and says why; a phone invited to such a
+  call declines and says why.
+- Windows and macOS (the window's own WebRTC) have no group calls at all in this version.
+
 ## 4. Firewall ports
 
 On the **server** machine:
 
 | Port | Protocol | For |
 | --- | --- | --- |
-| 47300 (or your `--listen` port) | TCP | signaling server |
+| 47300 (or your `--listen` port) | TCP | signaling server (and group-call server joins) |
+| 47400 (or your `--sfu-udp` port) | UDP | group-call server media |
 | 3478 | UDP | STUN and TURN |
 | 49160–49200 (your `min-port`–`max-port`) | UDP | relayed calls |
 
@@ -167,6 +206,12 @@ Run on the developer's Linux laptop, December 2026:
   and a shared screen arrived both times.
 - The Android emulator reached the signaling server, the TURN relay and STUN through the
   Settings test buttons.
+
+- The group-call server, in process on this computer (loopback): three desktop installs
+  through it with frame encryption, and every frame it forwarded checked unreadable without the
+  call's key; eight installs (every seat) at once. The `tetherlink-signal --sfu` binary itself
+  was started and answered the Settings test; a call through it between separate computers,
+  or across the internet, was not run.
 
 Not tested:
 
