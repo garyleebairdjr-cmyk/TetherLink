@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-fn pactl(args: &[&str]) -> Result<String, String> {
+pub(crate) fn pactl(args: &[&str]) -> Result<String, String> {
     let o = Command::new("pactl").args(args).output().map_err(|_| "The sound system could not be reached".to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
@@ -342,7 +342,7 @@ fn node_spec(kind: &str, name: &str) -> String {
 }
 /// True when this sink is a headphone or headset jack, so the speaker cannot reach the microphone.
 /// A hands-free or speakerphone device is left on the canceller: that is where echo happens.
-fn is_headphones(name: &str) -> bool {
+pub(crate) fn is_headphones(name: &str) -> bool {
     let Some(s) = list("sinks").into_iter().find(|v| v["name"] == name) else { return false };
     let form = prop(&s, "device.form_factor");
     if matches!(form, "headphone" | "headset") { return true }
@@ -756,7 +756,7 @@ fn track(floor: &mut f32, power: f32) {
 }
 
 #[cfg(target_os = "linux")]
-mod pulse {
+pub(crate) mod pulse {
     use super::FRAME;
     use std::ffi::{c_char, c_int, CString};
 

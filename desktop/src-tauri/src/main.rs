@@ -12,6 +12,7 @@ mod net;
 mod notify;
 mod patterns;
 mod voice;
+mod video;
 mod photos;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
