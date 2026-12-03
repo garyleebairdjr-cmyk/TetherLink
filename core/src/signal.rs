@@ -75,7 +75,12 @@ impl std::fmt::Display for SignalUrl {
 pub async fn connect(id: &Identity, url: &SignalUrl) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let tcp = timeout(Duration::from_secs(5), TcpStream::connect(&url.addr)).await
         .map_err(|_| proto("The signaling server did not answer."))?
-        .map_err(|e| proto(format!("The signaling server could not be reached ({}).", e.kind())))?;
+        .map_err(|e| proto(match e.kind() {
+            std::io::ErrorKind::ConnectionRefused => "The signaling server could not be reached: nothing answers at that address and port.".to_string(),
+            std::io::ErrorKind::NotFound => "The signaling server's name was not found.".to_string(),
+            _ if e.to_string().contains("lookup") || e.to_string().contains("resolve") || e.to_string().contains("not known") => "The signaling server's name was not found.".to_string(),
+            _ => "The signaling server could not be reached from this network.".to_string(),
+        }))?;
     let _ = tcp.set_nodelay(true);
     let c = timeout(Duration::from_secs(10), TlsConnector::from(tls::client_config(id, Some(url.fp))?).connect("x".try_into().expect("name"), tcp))
         .await.map_err(|_| proto("The signaling server did not finish the secure connection."))?

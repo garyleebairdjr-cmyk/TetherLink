@@ -48,7 +48,8 @@ async fn main() {
     let l = tokio::net::TcpListener::bind(&listen).await.unwrap_or_else(|e| { eprintln!("cannot listen on {listen}: {e}"); exit(1) });
     let server = Server::new(id, ServerOptions::default());
     let port = l.local_addr().map(|a| a.port()).unwrap_or(DEFAULT_SIGNAL_PORT);
-    println!("tetherlink-signal {} listening on {listen} (TCP)", env!("CARGO_PKG_VERSION"));
+    // No address in the log, not even our own: only the port.
+    println!("tetherlink-signal {} listening on TCP port {port}", env!("CARGO_PKG_VERSION"));
     println!("Address for clients: {}:{port}/{}", name.as_deref().unwrap_or("HOST"), b64(&server.fingerprint()));
     if key_dir.is_none() {
         println!("(a new key for this run only; use --key-dir to keep it)");
@@ -66,9 +67,11 @@ async fn main() {
         });
     }
     tokio::select! {
-        _ = server.run(l) => {}
+        _ = server.clone().run(l) => {}
         _ = tokio::signal::ctrl_c() => {}
         _ = async { if let Ok(mut t) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) { t.recv().await; } else { std::future::pending::<()>().await } } => {}
     }
-    println!("stopped");
+    let c = &server.counters;
+    println!("stopped after {} connections and {} messages relayed ({} refused, {} slowed down)",
+        c.connections.load(Ordering::Relaxed), c.relayed.load(Ordering::Relaxed), c.refused.load(Ordering::Relaxed), c.limited.load(Ordering::Relaxed));
 }

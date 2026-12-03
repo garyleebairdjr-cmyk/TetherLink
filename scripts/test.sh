@@ -10,8 +10,12 @@ cargo build -p tetherlink-core --example interop_server --example vpeer
 export TETHERLINK_INTEROP="$PWD/target/debug/examples/interop_server"
 # Video-call signaling: the phone's Kotlin against the desktop's Rust.
 export TETHERLINK_VPEER="$PWD/target/debug/examples/vpeer"
-# Two copies of the desktop app call and share a synthetic screen through the real encoder,
-# signaling and decoder, in a hidden nested display. Skipped without Xephyr or a desktop session.
-r=0; scripts/video-loopback.sh || r=$?
-if [ "$r" = 2 ]; then echo "video loopback: skipped"; elif [ "$r" != 0 ]; then exit "$r"; fi
+# Two copies of the desktop app find each other nearby, call and share a synthetic screen through
+# the real encoder, signaling and decoder, in a hidden nested display; then again set up only
+# through a local signaling server and sent only through a local TURN relay. Skipped without
+# Xephyr or a desktop session. Nothing leaves this computer.
+for mode in "" --internet; do
+  r=0; scripts/video-loopback.sh $mode || r=$?
+  if [ "$r" = 2 ]; then echo "video loopback $mode: skipped"; elif [ "$r" != 0 ]; then exit "$r"; fi
+done
 cd android && ./gradlew --console=plain :protocol:test

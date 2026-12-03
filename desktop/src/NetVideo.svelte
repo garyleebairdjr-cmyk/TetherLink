@@ -6,20 +6,29 @@
   import Toggle from './Toggle.svelte'
   import { PUBLIC_STUN, splitServers } from './netvideo.js'
   const c = $derived(app.settings?.config)
-  let stun = $state(''), turn = $state(''), turnUser = $state(''), turnPass = $state(''), hasPass = $state(false), signal = $state(''), lo = $state(''), hi = $state('')
-  let sig = $state({ state: 'off' }), result = $state({}), busy = $state('')
+  let stun = $state('')
+  let turn = $state('')
+  let turnUser = $state('')
+  let turnPass = $state('')
+  let hasPass = $state(false)
+  let signal = $state('')
+  let lo = $state('')
+  let hi = $state('')
+  let sig = $state({ state: 'off' })
+  let result = $state({})
+  let busy = $state('')
   $effect(() => {
     if (!c) return
     stun = (c.stun_servers ?? []).join('\n'); turn = c.turn_server ?? ''; signal = c.signal_server ?? ''
     lo = String(c.ice_port_min ?? 47200); hi = String(c.ice_port_max ?? 47299)
   })
-  async function state() {
+  async function refresh() {
     const s = await invoke('vc_net_state').catch(() => null)
     if (!s) return
     sig = s.signal; hasPass = s.turnPass
     if (!turnUser) turnUser = s.turnUser
   }
-  $effect(() => { state(); const id = setInterval(state, 2000); return () => clearInterval(id) })
+  $effect(() => { refresh(); const id = setInterval(refresh, 2000); return () => clearInterval(id) })
   async function save(change, what) {
     result = { ...result, [what]: (await saveConfig(change)) ? { ok: true, text: 'Saved.' } : { ok: false, text: 'Not saved.' } }
   }
@@ -34,7 +43,7 @@
       await invoke('vc_turn_login', { user: turnUser.trim(), pass: turnPass ? turnPass : null })
       turnPass = ''
       await save({ turn_server: turn.trim(), relay_only: turn.trim() ? c.relay_only : false }, 'turn')
-      state()
+      refresh()
     } catch (e) { result = { ...result, turn: { ok: false, text: String(e) } } }
   }
   async function usePublic() {

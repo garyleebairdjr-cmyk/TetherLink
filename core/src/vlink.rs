@@ -489,8 +489,11 @@ impl Peers {
             let wait = if server.is_some() { Duration::from_secs(3) } else { Duration::from_secs(8) };
             let first = timeout(wait, async {
                 while let Some(r) = set.join_next().await {
-                    if let Ok(Ok((s, cert))) = r {
-                        if cert == c.cert { return Some(s) }
+                    match r {
+                        Ok(Ok((s, cert))) if cert == c.cert => return Some(s),
+                        Ok(Ok(_)) => eprintln!("video: a contact's old address now answers with another key"),
+                        Ok(Err(e)) => eprintln!("video: a contact's address did not answer: {e}"),
+                        Err(_) => {}
                     }
                 }
                 None

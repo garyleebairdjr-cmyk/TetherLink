@@ -908,7 +908,7 @@ pub(crate) fn video_config(app: &AppHandle, c: &config::Config) {
     v.peers.log_unknown.store(c.log_unknown_callers, Ordering::SeqCst);
     v.peers.lan_only.store(c.lan_only, Ordering::SeqCst);
     // Tests only: calls set up through the signaling server even when a direct way exists.
-    if video::cmds::selftest().is_some() && std::env::var_os("TETHERLINK_SIGNAL_ONLY").is_some() {
+    if video::cmds::selftest().is_some() && std::env::var("TETHERLINK_SIGNAL_ONLY").is_ok_and(|v| v == "1") {
         v.peers.signal_only.store(true, Ordering::SeqCst);
     }
     // The signaling server: reconnect only when it changed.

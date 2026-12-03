@@ -137,3 +137,15 @@ async fn too_many_messages_are_slowed_down_and_big_ones_refused() {
     let r = timeout(Duration::from_secs(3), tetherlink_core::frame::read(&mut c)).await.unwrap();
     assert!(r.is_err(), "a message over 64 KiB closes the connection");
 }
+
+#[tokio::test]
+async fn the_test_button_says_plainly_what_is_wrong() {
+    let me = Identity::generate().unwrap();
+    let (_srv, url) = server(ServerOptions::default()).await;
+    let closed = SignalUrl { addr: "127.0.0.1:9".into(), fp: url.fp };
+    assert!(probe(&me, &closed).await.unwrap_err().to_string().contains("nothing answers at that address"));
+    let other = SignalUrl { fp: [9; 32], ..url.clone() };
+    assert!(probe(&me, &other).await.unwrap_err().to_string().contains("different certificate"));
+    let unknown = SignalUrl { addr: "signal.invalid:47300".into(), fp: url.fp };
+    assert!(probe(&me, &unknown).await.unwrap_err().to_string().contains("name was not found"));
+}

@@ -611,15 +611,28 @@ export async function selftest() {
     // Says yes to the code and answers the first call, as a person would.
     setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true); if (vc.incoming) acceptCall(false) }, 200)
     await until(() => vc.call?.phase === 'connected', 300_000)
+    await until(() => vc.call?.path, 5000)
+    const path = vc.call?.path
     // callee-share: also shares the fictional screen for 20 seconds, for a phone to view.
     if (mode === 'callee-share') { await wait(5000); await toggleShare(); await wait(20_000); endShare() }
     await until(() => !vc.call, 600_000)
-    report({ role: 'callee', sent: counts.sent, shown: counts.shown, delays: summary(counts.delays),
+    report({ role: 'callee', path, sent: counts.sent, shown: counts.shown, delays: summary(counts.delays),
       share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
   }
-  const addr = mode.slice('caller:'.length)
+  let addr = mode.slice('caller:'.length), found = 'address'
   await wait(2000)
+  if (addr === 'nearby') {
+    // Find the other copy the way a person would: Add contact > Nearby (mDNS on this network).
+    found = 'nearby'; addr = ''
+    const end = Date.now() + 30_000
+    while (!addr && Date.now() < end) {
+      const list = await invoke('vc_nearby').catch(() => [])
+      addr = list.find((d) => d.name.startsWith('Test copy'))?.addr ?? ''
+      if (!addr) await wait(500)
+    }
+    if (!addr) return report({ role: 'caller', error: 'no other copy was found nearby' })
+  }
   const confirmer = setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true) }, 200)
   await pairWith('code', addr)
   clearInterval(confirmer)
@@ -629,6 +642,7 @@ export async function selftest() {
   const t0 = performance.now()
   await startCall(c, 'video')
   const up = await until(() => vc.call?.phase === 'connected', 20_000)
+  const how = { phase: vc.call?.phase ?? 'none', words: vc.call?.words ?? '', contact: c.name }
   const setup = Math.round(performance.now() - t0)
   const firstAt = performance.now()
   const pic = await until(() => counts.shown > 0, 10_000)
@@ -637,7 +651,7 @@ export async function selftest() {
   const s0 = counts.shown, e0 = counts.sent
   await wait(10_000)
   const fps = (counts.shown - s0) / 10, sentFps = (counts.sent - e0) / 10
-  const st = vc.call?.stats
+  const st = vc.call?.stats, path = vc.call?.path
   // Screen sharing: a cancelled system picker first, then two shares with a stop between. The
   // callee measures what arrives.
   const before = counts.shareSent
@@ -657,7 +671,7 @@ export async function selftest() {
   endShare()
   await wait(1500)
   hangUp()
-  report({ role: 'caller', connected: up, picture: pic, setupMs: setup, firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0),
+  report({ role: 'caller', found, path, how, connected: up, picture: pic, setupMs: setup, firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0),
     share: { cancelled, sentFps: shareSentFps, secondShare: again } })
 }
 function summary(d) {
