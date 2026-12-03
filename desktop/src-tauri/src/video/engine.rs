@@ -31,6 +31,8 @@ struct Live {
     /// When the first picture or sound arrived, for the setup time in the report.
     first_media: Option<Duration>,
     up: bool,
+    /** The other side does not show our camera now ("video.view"): send it no camera frames. */
+    cam_paused: bool,
 }
 /// The call's sound, shared by every leg: started with the first leg, stopped with the last.
 #[derive(Default)]
@@ -99,6 +101,14 @@ impl Engine {
                 }
             }
             ("vcall.ended", Some(room)) => self.stop(&room),
+            ("vcall.view", Some(room)) => {
+                let on = v["cam"] != false;
+                if let Some(l) = lock(&self.live).get_mut(&room) {
+                    l.cam_paused = !on;
+                    // Resuming needs a keyframe there.
+                    if on { (self.ui)(json!({"t":"vcall.keyframe","room":v["room"],"screen":false,"leg":l.leg})); }
+                }
+            }
             _ => {}
         }
     }
@@ -131,7 +141,7 @@ impl Engine {
         let cfg = lock(&self.net).clone();
         let net = rtc::start(&cfg, tx)?;
         let leg = self.next_leg.fetch_add(1, Ordering::Relaxed);
-        l.insert(room, Live { leg, net, started: Instant::now(), first_media: None, up: false });
+        l.insert(room, Live { leg, net, started: Instant::now(), first_media: None, up: false, cam_paused: false });
         drop(l);
         (self.ui)(json!({"t":"vcall.leg.id","room":b64(&room),"leg":leg}));
         let me = self.clone();
@@ -288,7 +298,7 @@ impl Engine {
     /// One encoded frame from the webview's camera or screen encoder: to every leg that is up.
     pub fn frame(&self, data: Vec<u8>, ts_us: u64, screen: bool) {
         let l = lock(&self.live);
-        for live in l.values().filter(|l| l.up) {
+        for live in l.values().filter(|l| l.up && (screen || !l.cam_paused)) {
             let _ = live.net.tx.send(rtc::Cmd::Video { data: data.clone(), ts_us, screen });
         }
     }

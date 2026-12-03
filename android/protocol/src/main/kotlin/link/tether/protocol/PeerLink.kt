@@ -650,9 +650,10 @@ class Peers(
         }
         if (!sendBody(room, body)) throw ProtocolException("connection lost")
     }
-    /** Camera, microphone and sharing state ("video.state", "video.share") and trickled candidates ("video.ice"). */
+    /** Camera, microphone and sharing state ("video.state", "video.share"), "video.view" (pause or resume
+     * sending me your camera) and trickled candidates ("video.ice"). */
     fun sendExtra(room: String, body: JsonObject): Boolean =
-        body.type in setOf("video.ice", "video.state", "video.share") && sendBody(room, body)
+        body.type in setOf("video.ice", "video.state", "video.share", "video.view") && sendBody(room, body)
     fun mediaUp(room: String) = synchronized(lock) {
         calls[room]?.let { if (it.phase == Phase.CONNECTING) { it.phase = Phase.ACTIVE; if (it.answered == 0L) it.answered = System.currentTimeMillis() } }
     }
@@ -751,7 +752,7 @@ class Peers(
                     ev(if (role == 0) "vcall.offer" else "vcall.answer", "room" to room, "sdp" to sdp)
                 } catch (e: Exception) { log("video: refused the ${b.type}: ${e.message}"); end(room, "verify", true) }
             }
-            else -> if (b.type.startsWith("conf.")) onConfBody(fp, room, b) else if (b.type in setOf("video.ice", "video.state", "video.share")) emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(room))))
+            else -> if (b.type.startsWith("conf.")) onConfBody(fp, room, b) else if (b.type in setOf("video.ice", "video.state", "video.share", "video.view")) emit(JsonObject(b + ("t" to JsonPrimitive("vcall." + b.type.removePrefix("video."))) + ("room" to JsonPrimitive(room))))
         }
     }
 
@@ -771,6 +772,8 @@ class Peers(
     /** The room's id, key number and media key (frame encryption with a group-call server). */
     fun confKey(): Triple<ByteArray, Int, ByteArray>? = synchronized(lock) { conf?.let { c -> c.key?.let { Triple(c.id, c.epoch, it) } } }
     fun inGroup() = synchronized(lock) { conf != null }
+    /** Whether [room] is a leg of a group call (or rings for one). */
+    fun isConfLeg(room: String) = synchronized(lock) { calls[room]?.conf != null }
     private fun ringInfo(id: ByteArray): JsonObject? = synchronized(lock) {
         val c = conf?.takeIf { it.id.contentEquals(id) } ?: return null
         buildJsonObject {

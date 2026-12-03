@@ -81,6 +81,7 @@ private fun Contacts(a: VideoActivity) {
                 Button({ adding = true }) { Text("Add contact") }
             }
             if (Video.listenError.isNotEmpty()) Text(Video.listenError, color = MaterialTheme.colorScheme.error)
+            GroupStart(a)
             if (Video.contacts.isEmpty()) Text("No video contacts yet. Add someone who uses Tether Link on their computer or Android phone: you pair once, then you can call each other directly on the same network.")
             Video.contacts.forEach { c ->
                 Card(Modifier.fillMaxWidth()) {
@@ -290,4 +291,40 @@ private fun Internet(a: VideoActivity, close: () -> Unit) {
             ". A STUN server learns this phone's public IP address and the time each call starts, and its operator may keep that. It never sees or hears the call.") },
         confirmButton = { TextButton({ askPublic = false; stun = NetVideo.PUBLIC_STUN.joinToString("\n") { it.first }; save("stun") }) { Text("Use them") } },
         dismissButton = { TextButton({ askPublic = false }) { Text("Cancel") } })
+}
+
+/** Start a group call, or join one with an invite link (pasted, or read from its QR code). */
+@Composable
+private fun GroupStart(a: VideoActivity) {
+    var link by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(a.getSharedPreferences("video", 0).getString("joinName", "") ?: "") }
+    val joining by Video.joining
+    fun open() = a.startActivity(Intent(a, VideoCallActivity::class.java))
+    fun join(l: String) {
+        a.getSharedPreferences("video", 0).edit().putString("joinName", name.trim()).apply()
+        Video.joinWithLink(l, name.trim())
+    }
+    val perms = rememberLauncherForActivityResult(RequestMultiplePermissions()) { r ->
+        if (r[Manifest.permission.RECORD_AUDIO] == true) { Video.startGroup(); open() } else Video.say("A call needs the microphone. You can allow it in App info.")
+    }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { link = it; join(it) } }
+    LaunchedEffect(joining) { if (joining?.first == "admitted") open() }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Group calls", style = MaterialTheme.typography.titleMedium)
+            Button({
+                if (callPermissions("video").all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) { Video.startGroup(); open() } else perms.launch(callPermissions("video"))
+            }, enabled = Video.call.value == null, modifier = Modifier.heightIn(min = 48.dp)) { Text("Start a group call") }
+            OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Invite link") }, singleLine = true)
+            OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Your name in the call") }, singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ join(link) }, enabled = link.isNotBlank() && Video.call.value == null, modifier = Modifier.heightIn(min = 48.dp)) { Text("Join") }
+                OutlinedButton({ scan.launch(ScanOptions().setPrompt("Scan the invite's QR code").setBeepEnabled(false).setOrientationLocked(false)) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Scan invite") }
+            }
+            joining?.let { (st, words) ->
+                Text(words, color = if (st == "refused") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                if (st == "knocking" || st == "waiting") TextButton({ Thread { Video.peers?.confLeave() }.start(); Video.joining.value = null }) { Text("Cancel") }
+            }
+        }
+    }
 }

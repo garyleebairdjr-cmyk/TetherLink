@@ -74,6 +74,7 @@ private fun Screen(a: VideoCallActivity) {
     LaunchedEffect(incoming, call) { if (incoming == null && call == null) { delay(800); if (Video.incoming.value == null && Video.call.value == null) a.finish() } }
     Box(Modifier.fillMaxSize().background(Color(0xFF10131D))) {
         when {
+            call != null && call!!.group -> GroupCallScreen(call!!) { sink, mirror, m, top -> Renderer(sink, mirror, m, top) }
             call != null -> InCall(call!!)
             incoming != null -> Ringing(incoming!!, ::answer)
             else -> Text("Call ended", Modifier.align(Alignment.Center), color = Color.White)
@@ -89,7 +90,11 @@ private fun Ringing(i: VCall, answer: (Boolean) -> Unit) {
     Column(Modifier.fillMaxSize().background(if (on) Color(0xFF2F3F9A) else Color(0xFF1B2033)).safeDrawingPadding().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(i.name, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
-        Text(if (i.kind == "audio") "Audio call · Tether Link contact" else "Video call · Tether Link contact", color = Color.White.copy(alpha = .85f))
+        val conf = i.conf
+        if (conf != null) {
+            val names = (conf["names"] as? kotlinx.serialization.json.JsonArray)?.map { (it as kotlinx.serialization.json.JsonPrimitive).content } ?: emptyList()
+            Text("Invites you to a group call" + (if (names.isNotEmpty()) ": " + names.joinToString(", ") else ""), color = Color.White.copy(alpha = .85f))
+        } else Text(if (i.kind == "audio") "Audio call · Tether Link contact" else "Video call · Tether Link contact", color = Color.White.copy(alpha = .85f))
         Spacer(Modifier.height(48.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Big("Decline", Color(0xFFD33F3F)) { Video.decline() }
@@ -199,6 +204,7 @@ private fun InCall(c: VCall) {
             if (video && cam) Ctl("Flip", false) { CallEngine.switchCamera(); front = !front }
             Ctl(if (speaker) "Speaker" else "Earpiece", false) { speaker = !speaker; CallEngine.speaker(speaker) }
             Ctl(when (c.share) { "on" -> "Stop sharing"; "asking" -> "Choosing…"; else -> "Share" }, c.share == "on", enabled = c.phase == "connected" && c.share != "asking") { share() }
+            Ctl("Add people", false, enabled = c.phase == "connected") { Video.startGroup(c.room) }
             Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Hang up") }
         }
         }

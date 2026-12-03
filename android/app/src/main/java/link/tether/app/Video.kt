@@ -76,7 +76,15 @@ data class VCall(
     val remoteShare: String = "none",
     /** What to say about the other side's share, and since when. */
     val shareNote: String = "", val noteAt: Long = 0,
+    /** A group call (several legs, one per other person). */
+    val group: Boolean = false,
+    /** For a ring: the group call it invites to (its "conf" object). */
+    val conf: JsonObject? = null,
 )
+/** One other person in a group call, as the tiles show them. */
+data class GLeg(val room: String, val fp: String, val connected: Boolean = false, val cam: Boolean = true, val mic: Boolean = true,
+                val share: String = "none", val shareNote: String = "", val noteAt: Long = 0)
+data class ChatLine(val from: String, val name: String, val text: String, val ts: Long, val mine: Boolean)
 
 /** What the viewer says about the other side's share (the desktop says the same, desktop/src/share.js). */
 fun shareWords(state: String, name: String) = when (state) {
@@ -105,6 +113,16 @@ object Video {
     val incoming = mutableStateOf<VCall?>(null)
     val pairCode = mutableStateOf<Pair<String, String>?>(null)
     val message = mutableStateOf("")
+    /** The group call this phone is in, as the protocol reports it (no keys). */
+    val conf = mutableStateOf<JsonObject?>(null)
+    /** Each other person's leg, by room. */
+    val legs = androidx.compose.runtime.mutableStateMapOf<String, GLeg>()
+    /** This call's chat; never written anywhere. */
+    val chat = mutableStateListOf<ChatLine>()
+    val unread = mutableStateOf(0)
+    val hands = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Joining with a link: state and words. */
+    val joining = mutableStateOf<Pair<String, String>?>(null)
     private val listeners = CopyOnWriteArrayList<(JsonObject) -> Unit>()
     private var nsdReg: NsdManager.RegistrationListener? = null
     @Volatile var listenError = ""
@@ -214,7 +232,8 @@ object Video {
         val i = incoming.value ?: return false
         stopRinging()
         incoming.value = null
-        call.value = i.copy(phase = "answering", words = "Connecting…", kind = if (audioOnly) "audio" else i.kind, outgoing = false)
+        call.value = i.copy(phase = "answering", words = "Connecting…", kind = if (audioOnly) "audio" else i.kind, outgoing = false,
+            group = i.conf != null, name = if (i.conf != null) "Group call" else i.name)
         watchPhone(true)
         thread { if (peers?.accept(i.room, audioOnly) != true) { call.value = null; say("The call is no longer there.") } }
         return true
@@ -230,8 +249,12 @@ object Video {
         consent = null
         watchPhone(false)
         CallEngine.stop()
-        if (c != null && c.room.isNotEmpty()) thread { peers?.hangup(c.room) }
+        val group = c?.group == true || conf.value != null
+        clearGroup()
+        if (group) thread { peers?.confLeave() }
+        else if (c != null && c.room.isNotEmpty()) thread { peers?.hangup(c.room) }
     }
+    private fun clearGroup() { conf.value = null; legs.clear(); chat.clear(); unread.value = 0; hands.clear() }
     fun say(m: String) { message.value = m }
     fun phoneCall(state: String) {
         // A phone call makes new video calls hear "busy", and holds the one in progress.
@@ -248,8 +271,9 @@ object Video {
     }
 
     private fun event(e: JsonObject) {
+        if (groupEvent(e)) { listeners.forEach { it(e) }; return }
         val c = call.value
-        val mine = c != null && (c.room.isEmpty() || c.room == e.str("room"))
+        val mine = c != null && !c.group && (c.room.isEmpty() || c.room == e.str("room"))
         when (e.type) {
             "vcontacts" -> refreshContacts()
             "vpair.code" -> pairCode.value = e.str("name") to e.str("code")
@@ -257,7 +281,7 @@ object Video {
             "vpair.ended" -> { pairCode.value = null; say("Pairing did not finish.") }
             "vcall.progress" -> if (mine) call.value = c!!.copy(room = e.str("room"), phase = e.str("state"), words = if (e.str("state") == "ringing") "Ringing…" else "Connecting…")
             "vcall.incoming" -> if (call.value == null && incoming.value == null) {
-                incoming.value = VCall(e.str("room"), e.str("fp"), e.str("name"), e.str("kind"), false, "ringing", "Incoming call")
+                incoming.value = VCall(e.str("room"), e.str("fp"), e.str("name"), e.str("kind"), false, "ringing", "Incoming call", conf = e["conf"] as? JsonObject)
                 ring(incoming.value!!)
             }
             "vcall.accepted" -> if (mine) {
@@ -265,7 +289,7 @@ object Video {
                 CallEngine.offer(app, call.value!!)
             }
             "vcall.offer" -> if (mine) CallEngine.answer(app, c!!, e.str("sdp"))
-            "vcall.answer" -> if (mine) CallEngine.remoteAnswer(e.str("sdp"))
+            "vcall.answer" -> if (mine) CallEngine.remoteAnswer(e.str("sdp"), e.str("room"))
             "vcall.share" -> if (mine) {
                 val st = e.str("state")
                 call.value = c!!.copy(remoteShare = st, shareNote = shareWords(st, c.name), noteAt = System.currentTimeMillis())
@@ -278,6 +302,23 @@ object Video {
             }
         }
         listeners.forEach { it(e) }
+    }
+    /** The engine says media flows on a leg. */
+    fun legUp(room: String, path: String?) {
+        val l = legs[room]
+        if (l != null) {
+            legs[room] = l.copy(connected = true)
+            val c = call.value ?: return
+            if (c.phase != "connected") call.value = c.copy(phase = "connected", words = "Connected", since = System.currentTimeMillis())
+            thread { peers?.mediaUp(room); peers?.sendExtra(room, buildJsonObject { put("t", "video.state"); put("camera", CallEngine.camOn); put("mic", CallEngine.micOn) }) }
+            return
+        }
+        connected(path)
+    }
+    /** A leg could not connect or lost its connection: in a group call only that person goes. */
+    fun legFailed(room: String, words: String) {
+        if (legs.containsKey(room) || call.value?.group == true) { CallEngine.stopLeg(room); thread { peers?.hangup(room) }; return }
+        say(words); hangUp()
     }
     /** The engine says media flows. */
     fun connected(path: String?) {
@@ -315,9 +356,11 @@ object Video {
     /** The system's consent, held only until the service has started as a media-projection service. */
     @Volatile var consent: Intent? = null; private set
     const val SHARE_FPS = 15
-    private fun sendShare(state: String) {
+    private fun sendShare(state: String) = sendAll(buildJsonObject { put("t", "video.share"); put("state", state) })
+    /** To every leg in a group call, or the one call. */
+    private fun sendAll(body: JsonObject) {
         val c = call.value ?: return
-        thread { peers?.sendExtra(c.room, buildJsonObject { put("t", "video.share"); put("state", state) }) }
+        thread { if (c.group) peers?.sendExtraAll(body) else peers?.sendExtra(c.room, body) }
     }
     /** Share was pressed: the consent sheet opens now. */
     fun askShare() {
@@ -366,9 +409,88 @@ object Video {
     private fun refreshService() {
         if (call.value != null) runCatching { app.startForegroundService(Intent(app, VideoCallService::class.java)) }
     }
-    fun sendState(cam: Boolean, mic: Boolean) {
-        val c = call.value ?: return
-        thread { peers?.sendExtra(c.room, buildJsonObject { put("t", "video.state"); put("camera", cam); put("mic", mic) }) }
+    fun sendState(cam: Boolean, mic: Boolean) = sendAll(buildJsonObject { put("t", "video.state"); put("camera", cam); put("mic", mic) })
+
+    // ---- group calls ----
+    private fun main(f: () -> Unit) = android.os.Handler(android.os.Looper.getMainLooper()).post(f)
+    private fun bg(f: () -> Unit) = thread { try { f() } catch (e: Exception) { say(e.message ?: "That did not work.") } }
+    fun nameOf(fp: String): String = (conf.value?.get("members") as? JsonArray)?.map { it.jsonObject }?.firstOrNull { it.str("fp") == fp }?.str("name")
+        ?: contacts.firstOrNull { it.str("fp") == fp }?.str("name") ?: "Someone"
+    fun members(): List<JsonObject> = (conf.value?.get("members") as? JsonArray)?.map { it.jsonObject } ?: emptyList()
+    fun waiting(): List<JsonObject> = (conf.value?.get("waiting") as? JsonArray)?.map { it.jsonObject } ?: emptyList()
+    fun isHost() = (conf.value?.get("isHost") as? JsonPrimitive)?.booleanOrNull == true
+    fun startGroup(fromRoom: String? = null) = bg { peers?.confStart(fromRoom); watchPhone(true) }
+    fun invite(fp: String) = bg { peers?.confInvite(Crypto.unb64x32(fp)) }
+    fun inviteLink(minutes: Int, done: (String?) -> Unit) = thread { val l = runCatching { peers?.confLink(minutes) }.getOrElse { say(it.message ?: ""); null }; main { done(l) } }
+    fun revokeLinks() = bg { peers?.confRevoke(null) }
+    fun admit(fp: String, yes: Boolean) = bg { if (yes) peers?.confAdmit(Crypto.unb64x32(fp)) else peers?.confRefuse(Crypto.unb64x32(fp)) }
+    fun removeMember(fp: String) = bg { peers?.confRemove(Crypto.unb64x32(fp)) }
+    fun lockRoom(on: Boolean) = bg { peers?.confLock(on) }
+    fun waitingRoom(on: Boolean) = bg { peers?.confWaitingRoom(on) }
+    fun muteAll() = bg { peers?.confMuteAll(); say("Everyone was asked to mute. They can unmute themselves.") }
+    fun endForAll() { bg { peers?.confEnd() }; CallEngine.stop(); call.value = null; clearGroup(); watchPhone(false) }
+    fun sendChat(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        chat.add(ChatLine(conf.value?.str("me") ?: "", "You", t, System.currentTimeMillis(), true))
+        bg { peers?.chat(t) }
+    }
+    fun raiseHand(up: Boolean) { conf.value?.str("me")?.let { hands[it] = up }; bg { peers?.confHand(up) } }
+    fun joinWithLink(link: String, name: String) {
+        joining.value = "knocking" to "Reaching the host…"
+        thread {
+            try { peers?.confJoin(link.trim(), name) } catch (e: Exception) { joining.value = "refused" to (e.message ?: "The link did not work.") }
+        }
+    }
+    /** Pause drawing (and ask to stop sending) the camera of someone whose tile is off screen. */
+    fun viewCam(room: String, on: Boolean) {
+        CallEngine.viewCam(room, on)
+        thread { peers?.sendExtra(room, buildJsonObject { put("t", "video.view"); put("cam", on) }) }
+    }
+    private fun applyConf(st: JsonObject?) {
+        if (st == null) { if (call.value?.group == true) { CallEngine.stop(); call.value = null; watchPhone(false) }; clearGroup(); return }
+        conf.value = st
+        joining.value = null
+        val ls = (st["legs"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content } ?: emptyMap()
+        for ((fp, room) in ls) if (!legs.containsKey(room)) {
+            val c = call.value
+            // A two-person call that became a group call keeps its leg.
+            legs[room] = if (c != null && !c.group && c.room == room) GLeg(room, fp, c.phase == "connected", c.remoteCam, c.remoteMic) else GLeg(room, fp)
+        }
+        for (r in legs.keys.toList()) if (r !in ls.values) { legs.remove(r); CallEngine.stopLeg(r) }
+        val c = call.value
+        if (c == null) call.value = VCall("", "", "Group call", "video", true, "connecting", "Connecting…", group = true)
+        else if (!c.group) call.value = c.copy(group = true, name = "Group call")
+    }
+    /** Events of a group call; true when handled. */
+    private fun groupEvent(e: JsonObject): Boolean {
+        val room = e.str("room")
+        when (e.type) {
+            "vconf" -> { val st = e["state"] as? JsonObject; main { applyConf(st) }; return true }
+            "vconf.ended" -> { main { if (call.value?.group == true || conf.value != null) { CallEngine.stop(); call.value = null; clearGroup(); watchPhone(false) }; say(e.str("words")) }; return true }
+            "vconf.chat" -> { main { chat.add(ChatLine(e.str("from"), e.str("name"), e.str("text"), e.long("ts"), false)); unread.value++ }; return true }
+            "vconf.hand" -> { main { hands[e.str("from")] = (e["up"] as? JsonPrimitive)?.booleanOrNull == true }; return true }
+            "vconf.muteall" -> { CallEngine.mute(true); main { say(e.str("words")) }; return true }
+            "vconf.knock" -> { say("${e.str("name")} is waiting to join. Open People to let them in."); return true }
+            "vconf.note" -> { say(e.str("words")); return true }
+            "vconf.join" -> { main { if (joining.value != null || e.str("state") != "cancelled") joining.value = e.str("state") to e.str("words") }; return true }
+        }
+        if (e.type == "vcall.incoming" || room.isEmpty()) return false
+        val isLeg = legs.containsKey(room) || e.str("conf").isNotEmpty() || peers?.isConfLeg(room) == true
+        // A two-person call stays a two-person call until the room arrives.
+        if (!isLeg || (call.value?.group != true && conf.value == null && !legs.containsKey(room) && e.type != "vcall.ended")) return false
+        // The room's state may still be on its way to the screen: the call exists already.
+        val c = call.value ?: if (e.type == "vcall.ended") return true else VCall("", "", "Group call", "video", true, "connecting", "Connecting…", group = true).also { call.value = it; watchPhone(true) }
+        when (e.type) {
+            "vcall.accepted" -> CallEngine.offer(app, c, room)
+            "vcall.offer" -> CallEngine.answer(app, c, e.str("sdp"), room)
+            "vcall.answer" -> CallEngine.remoteAnswer(e.str("sdp"), room)
+            "vcall.state" -> main { legs[room]?.let { legs[room] = it.copy(cam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, mic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false) } }
+            "vcall.share" -> main { legs[room]?.let { val st = e.str("state"); legs[room] = it.copy(share = st, shareNote = shareWords(st, nameOf(it.fp)), noteAt = System.currentTimeMillis()) } }
+            "vcall.view" -> CallEngine.sendCam(room, (e["cam"] as? JsonPrimitive)?.booleanOrNull != false)
+            "vcall.ended" -> { CallEngine.stopLeg(room); main { legs.remove(room) } }
+        }
+        return true
     }
 
     // ---- ringing: a full-screen notification over the lock screen ----

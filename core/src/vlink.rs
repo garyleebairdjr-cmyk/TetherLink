@@ -868,10 +868,11 @@ impl Peers {
         };
         if self.send_body(room, body) { Ok(()) } else { Err(proto("connection lost")) }
     }
-    /// Trickled ICE candidates and media state ("video.ice", "video.state", "video.share").
+    /// Trickled ICE candidates and media state ("video.ice", "video.state", "video.share"), and
+    /// "video.view": pause or resume sending this leg our camera (its tile is off the other screen).
     pub fn send_extra(&self, room: &Room, mut body: Value) -> bool {
         let t = body["t"].as_str().unwrap_or("");
-        if !["video.ice", "video.state", "video.share"].contains(&t) { return false }
+        if !["video.ice", "video.state", "video.share", "video.view"].contains(&t) { return false }
         body["t"] = json!(t);
         self.send_body(room, body)
     }
@@ -1023,7 +1024,7 @@ impl Peers {
                 }
             }
             t if t.starts_with("conf.") => self.on_conf_body(fp, room, &b),
-            "video.ice" | "video.state" | "video.share" => {
+            "video.ice" | "video.state" | "video.share" | "video.view" => {
                 let mut e = b.clone();
                 e["t"] = json!(format!("vcall.{}", &b["t"].as_str().unwrap_or("")[6..]));
                 e["room"] = json!(r);
