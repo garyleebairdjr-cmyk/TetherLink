@@ -44,6 +44,7 @@ async fn main() {
                     let sdp = String::from_utf8(STANDARD.decode(arg(2)).unwrap()).unwrap();
                     say(match p.send_sdp(&room_from(&arg(1)).unwrap(), &sdp) { Ok(()) => "SDP sent".into(), Err(e) => format!("ERR {e}") });
                 }
+                "share" => say(format!("SHARE {}", p.send_extra(&room_from(&arg(1)).unwrap(), serde_json::json!({"t":"video.share","state":arg(2)})))),
                 "contacts" => say(format!("CONTACTS {}", p.contacts())),
                 _ => std::process::exit(0),
             }

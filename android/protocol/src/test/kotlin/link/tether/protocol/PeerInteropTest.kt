@@ -127,6 +127,15 @@ class PeerInteropTest {
         cmd("sdp $room " + Base64.getEncoder().encodeToString(sdp(0xCD).toByteArray()))
         assertTrue("CD:CD:CD" in phoneEvent("vcall.answer").str("sdp"), "the phone checked the desktop's binding")
         phone.mediaUp(room)
+        // Screen sharing states cross both ways, inside the call's encrypted envelopes.
+        for (st in listOf("asking", "cancelled", "asking", "on", "off")) {
+            assertTrue(phone.sendExtra(room, buildJsonObject { put("t", "video.share"); put("state", st) }))
+            assertEquals(st, rustEvent("vcall.share").str("state"))
+        }
+        for (st in listOf("asking", "on", "paused")) {
+            cmd("share $room $st")
+            assertEquals(st, phoneEvent("vcall.share").str("state"))
+        }
         phone.hangup(room)
         assertEquals("hangup", rustEvent("vcall.ended").str("reason"))
         assertEquals("out video answered", store.calls.single())
