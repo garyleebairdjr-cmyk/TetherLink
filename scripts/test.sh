@@ -7,6 +7,8 @@ node --test desktop/src/lib.test.js desktop/src/share.test.js desktop/src/netvid
 # Demo mode's fictional data must pass the same check as the screenshots.
 python3 scripts/scrub-check.py demo/fixture.json
 cargo build -p tetherlink-core --example interop_server --example vpeer
+cargo build -p tetherlink-signal
+export TETHERLINK_SIGNAL="$PWD/target/debug/tetherlink-signal"
 export TETHERLINK_INTEROP="$PWD/target/debug/examples/interop_server"
 # Video-call signaling: the phone's Kotlin against the desktop's Rust.
 export TETHERLINK_VPEER="$PWD/target/debug/examples/vpeer"

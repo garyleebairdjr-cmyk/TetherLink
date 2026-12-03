@@ -1,6 +1,7 @@
 //! Test helper for the Kotlin video-call interop test: a real core::vlink on a loopback port.
 //! Prints PORT, FP, then EVENT lines. Commands on stdin, one per line:
-//! link | yes | no | pairlink <text> | paircode <addr> | call <fp> <kind> | accept <room> | hangup <room> | sdp <room> <base64 sdp> | contacts | quit
+//! link | yes | no | pairlink <text> | paircode <addr> | call <fp> <kind> | accept <room> | hangup <room> | sdp <room> <base64 sdp> |
+//! share <room> <state> | contacts | signal <HOST:PORT/FP> | signalonly | quit
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, Write};
 use tetherlink_core::{hub::Hub, pairing::{b64, unb64_32}, vlink::{room_from, Peers}};
@@ -46,6 +47,8 @@ async fn main() {
                 }
                 "share" => say(format!("SHARE {}", p.send_extra(&room_from(&arg(1)).unwrap(), serde_json::json!({"t":"video.share","state":arg(2)})))),
                 "contacts" => say(format!("CONTACTS {}", p.contacts())),
+                "signal" => { let u = tetherlink_core::signal::SignalUrl::parse(&arg(1)).ok(); let _g = rt.enter(); p.set_signal(u); }
+                "signalonly" => p.signal_only.store(true, std::sync::atomic::Ordering::SeqCst),
                 _ => std::process::exit(0),
             }
         }

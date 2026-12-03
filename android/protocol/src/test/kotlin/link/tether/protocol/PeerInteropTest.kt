@@ -65,7 +65,71 @@ class PeerInteropTest {
         phone.listen(0)
         phone.addrs = listOf("127.0.0.1:${phone.port}")
     }
-    @AfterTest fun stop() { if (::proc.isInitialized) proc.destroyForcibly(); if (::phone.isInitialized) phone.close() }
+    @AfterTest fun stop() {
+        if (::proc.isInitialized) proc.destroyForcibly()
+        if (::phone.isInitialized) { phone.setSignal(null); phone.close() }
+        signalProc?.destroyForcibly()
+    }
+
+    // ---- through the real signaling server (tools/tetherlink-signal) ----
+    private var signalProc: Process? = null
+    /** Starts the server on a free port and puts both sides on it; returns its address. */
+    private fun bothOnServer(): String {
+        val bin = System.getenv("TETHERLINK_SIGNAL")
+        assumeTrue(bin != null, "TETHERLINK_SIGNAL not set")
+        val p = ProcessBuilder(bin, "--listen", "127.0.0.1:0").redirectErrorStream(true).start()
+        signalProc = p
+        val out = LinkedBlockingQueue<String>()
+        thread(isDaemon = true) { p.inputStream.bufferedReader().forEachLine(out::add) }
+        var url = ""
+        while (url.isEmpty()) { val l = out.poll(15, TimeUnit.SECONDS) ?: fail("the signaling server did not start"); if (l.startsWith("Address for clients: ")) url = l.removePrefix("Address for clients: ").replace("HOST", "127.0.0.1") }
+        phone.setSignal(SignalUrl.parse(url))
+        cmd("signal $url")
+        while (phoneEvent("vsignal").str("state") != "connected") {}
+        while (rustEvent("vsignal").str("state") != "connected") {}
+        assertTrue(Peers.probeSignal(testKey(), SignalUrl.parse(url)) < 5000, "the test button reaches it")
+        return url
+    }
+
+    @Test fun a_call_from_the_phone_goes_through_the_signaling_server_only() {
+        pairByDesktopLink()
+        bothOnServer()
+        phone.signalOnly = true
+        store.setAddrs(Crypto.unb64x32(rustFp), listOf("127.0.0.1:9")) // no direct way
+        val room = phone.call(Crypto.unb64x32(rustFp), "video")
+        assertEquals(room, rustEvent("vcall.incoming").str("room"))
+        cmd("accept $room")
+        phoneEvent("vcall.accepted")
+        phone.sendSdp(room, sdp(0xAB))
+        assertTrue("AB:AB:AB" in rustEvent("vcall.offer").str("sdp"))
+        cmd("sdp $room " + Base64.getEncoder().encodeToString(sdp(0xCD).toByteArray()))
+        assertTrue("CD:CD:CD" in phoneEvent("vcall.answer").str("sdp"))
+        assertTrue(phone.sendExtra(room, buildJsonObject { put("t", "video.share"); put("state", "on") }))
+        assertEquals("on", rustEvent("vcall.share").str("state"))
+        phone.hangup(room)
+        assertEquals("hangup", rustEvent("vcall.ended").str("reason"))
+    }
+
+    @Test fun a_call_from_the_desktop_reaches_the_phone_through_the_signaling_server() {
+        pairByDesktopLink()
+        bothOnServer()
+        cmd("signalonly")
+        cmd("call ${Crypto.b64(phone.key.fingerprint)} audio")
+        val inc = phoneEvent("vcall.incoming")
+        assertEquals("audio", inc.str("kind"))
+        phone.decline(inc.str("room"))
+        assertEquals("declined", rustEvent("vcall.ended").str("reason"))
+    }
+
+    @Test fun a_contact_not_on_the_server_is_not_online() {
+        pairByDesktopLink()
+        bothOnServer()
+        cmd("signal none") // the desktop leaves the server
+        phone.signalOnly = true
+        Thread.sleep(300)
+        val e = assertFailsWith<ProtocolException> { phone.call(Crypto.unb64x32(rustFp), "video") }
+        assertEquals("not online", e.message)
+    }
 
     private fun cmd(s: String) { proc.outputStream.write("$s\n".toByteArray()); proc.outputStream.flush() }
     private fun wait(has: String): String {

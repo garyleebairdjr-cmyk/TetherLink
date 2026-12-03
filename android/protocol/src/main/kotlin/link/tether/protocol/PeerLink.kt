@@ -13,6 +13,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -85,6 +87,42 @@ class PeerQr(val fp: ByteArray, val secret: ByteArray, val name: String, val add
     }
 }
 
+/**
+ * A signaling server and the certificate it must show: `host:port/FINGERPRINT`, as it prints at
+ * start (core/src/signal.rs, the same rules).
+ */
+data class SignalUrl(val host: String, val port: Int, val fp: ByteArray) {
+    override fun equals(other: Any?) = other is SignalUrl && host == other.host && port == other.port && fp.contentEquals(other.fp)
+    override fun hashCode() = host.hashCode() * 31 + port
+    override fun toString() = "$host:$port/${Crypto.b64(fp)}"
+    companion object {
+        const val DEFAULT_PORT = 47300
+        fun parse(text: String): SignalUrl {
+            val t = text.trim().removePrefix("tls://").removePrefix("tetherlink-signal://")
+            val i = t.lastIndexOf('/')
+            if (i < 0) throw ProtocolException("The address must end with /, then the server's fingerprint (shown when it starts).")
+            val fp = try { Crypto.unb64x32(t.substring(i + 1).trim()) } catch (_: Exception) { throw ProtocolException("The server's fingerprint after / is not valid.") }
+            val addr = t.substring(0, i).trim()
+            if (addr.isEmpty() || addr.any { it.isWhitespace() }) throw ProtocolException("The server address is empty.")
+            val c = addr.lastIndexOf(':')
+            val port = if (c > 0 && !addr.endsWith("]")) addr.substring(c + 1).toIntOrNull() else null
+            return if (port != null && port in 1..65535) SignalUrl(addr.substring(0, c).trim('[', ']'), port, fp) else SignalUrl(addr.trim('[', ']'), DEFAULT_PORT, fp)
+        }
+    }
+}
+
+/** host:port on a local network: private, loopback, link-local or carrier-grade NAT (literal addresses only). */
+fun isLocalAddr(a: String): Boolean {
+    val host = a.substringBeforeLast(':').trim('[', ']')
+    val literal = Regex("^[0-9]{1,3}([.][0-9]{1,3}){3}$").matches(host) || (host.contains(':') && Regex("^[0-9a-fA-F:.]+$").matches(host))
+    if (!literal) return false
+    val ip = try { java.net.InetAddress.getByName(host) } catch (_: Exception) { return false }
+    val b = ip.address
+    return ip.isSiteLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress ||
+        (b.size == 4 && b[0] == 100.toByte() && (b[1].toInt() and 0xc0) == 64) ||
+        (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc)
+}
+
 fun reasonWords(r: String) = when (r) {
     "declined" -> "Declined"; "busy" -> "Busy"; "no-answer" -> "No answer"; "hangup" -> "Call ended"; "offline" -> "Not online"
     "lost" -> "Connection lost"; "verify" -> "This call could not be verified, so it was ended."; "cancelled" -> "Cancelled"; else -> "Call ended"
@@ -103,9 +141,31 @@ class Peers(
     private class Window(val secret: ByteArray, val opened: Long, var wrong: Int = 0, var codeUsed: Boolean = false) {
         fun open() = wrong < 3 && System.currentTimeMillis() - opened < WINDOW_MS
     }
-    private inner class Link(val fp: ByteArray, val tls: TlsStream, val sock: Socket, val gen: Long) {
+    private abstract inner class Link(val fp: ByteArray, val gen: Long) {
+        abstract val viaSignal: Boolean
+        abstract fun send(v: JsonObject): Boolean
+        abstract fun close()
+    }
+    /** A direct, pinned TLS connection to a contact. */
+    private inner class TlsLink(fp: ByteArray, val tls: TlsStream, val sock: Socket, gen: Long) : Link(fp, gen) {
+        override val viaSignal = false
         private val out = LinkedBlockingQueue<JsonObject>(64)
         private val writer = thread(isDaemon = true, name = "tl-peer-w") {
+            try { while (true) Frame.write(tls.output, out.take()) } catch (_: Exception) { close() }
+        }
+        override fun send(v: JsonObject) = out.offer(v)
+        override fun close() { try { sock.close() } catch (_: Exception) {}; writer.interrupt() }
+    }
+    /** Through the signaling server: only call setup, never this device's addresses or keep-alives. */
+    private inner class ServerLink(fp: ByteArray, gen: Long, val conn: SignalConn) : Link(fp, gen) {
+        override val viaSignal = true
+        override fun send(v: JsonObject): Boolean =
+            if (v.type !in RELAYED) true else conn.send(buildJsonObject { put("t", "sig.to"); put("to", b64(fp)); put("m", v) })
+        override fun close() {}
+    }
+    private inner class SignalConn(val sock: Socket, val tls: TlsStream) {
+        private val out = LinkedBlockingQueue<JsonObject>(128)
+        private val writer = thread(isDaemon = true, name = "tl-signal-w") {
             try { while (true) Frame.write(tls.output, out.take()) } catch (_: Exception) { close() }
         }
         fun send(v: JsonObject) = out.offer(v)
@@ -131,6 +191,15 @@ class Peers(
     @Volatile var busyElsewhere = false
     @Volatile var logUnknown = true
     @Volatile var ringForMs = 45_000L
+    /** Dial contacts only at local-network addresses. */
+    @Volatile var lanOnly = false
+    /** Tests only: never dial a contact directly, always use the signaling server. */
+    @Volatile var signalOnly = false
+    @Volatile private var signal: SignalConn? = null
+    @Volatile private var signalUrl: SignalUrl? = null
+    private var signalThread: Thread? = null
+    @Volatile private var signalStatus: JsonObject = buildJsonObject { put("state", "off") }
+    private val asks = ConcurrentHashMap<String, LinkedBlockingQueue<Boolean>>()
 
     private fun b64(b: ByteArray) = Crypto.b64(b)
     private fun ev(t: String, vararg kv: Pair<String, Any?>) = emit(buildJsonObject {
@@ -319,23 +388,141 @@ class Peers(
             if (!linked) try { sock.close() } catch (_: Exception) {}
         }
     }
-    /** Makes sure there is a connection to this contact, trying its last known addresses. */
+    /**
+     * Makes sure there is a connection to this contact: directly to its last known addresses (all
+     * at once), else through the signaling server when one is set and the contact is on it.
+     */
     fun connect(fp: ByteArray) {
-        if (links.containsKey(b64(fp))) return
+        val k = b64(fp)
+        if (links.containsKey(k)) return
         val c = store.contact(fp) ?: throw ProtocolException("not a contact")
-        for (a in c.addrs) {
-            val (t, s, cert) = try { dial(a, fp) } catch (_: Exception) { continue }
-            if (!cert.contentEquals(c.cert)) { s.close(); continue }
-            val ready = SynchronousQueue<Unit>()
-            thread(isDaemon = true, name = "tl-peer-link") { try { link(fp, t, s, null, ready) } catch (_: Exception) {} }
-            ready.poll(5, TimeUnit.SECONDS)
-            return
+        val conn = signal
+        val addrs = c.addrs.filter { !lanOnly || isLocalAddr(it) }
+        if (!signalOnly && addrs.isNotEmpty()) {
+            val got = LinkedBlockingQueue<Any>()
+            val left = AtomicInteger(addrs.size)
+            val taken = AtomicBoolean(false)
+            for (a in addrs) thread(isDaemon = true, name = "tl-peer-dial") {
+                try {
+                    val (t, s, cert) = dial(a, fp)
+                    if (cert.contentEquals(c.cert) && taken.compareAndSet(false, true)) got.add(t to s) else s.close()
+                } catch (_: Exception) {}
+                if (left.decrementAndGet() == 0) got.add(Unit)
+            }
+            // With a server to fall back on, do not wait long for addresses that lead nowhere.
+            val r = got.poll(if (conn != null) 3000 else 8000, TimeUnit.MILLISECONDS)
+            taken.set(true) // a dial that finishes later closes its connection
+            @Suppress("UNCHECKED_CAST")
+            (r as? Pair<TlsStream, Socket>)?.let { (t, s) ->
+                val ready = SynchronousQueue<Unit>()
+                thread(isDaemon = true, name = "tl-peer-link") { try { link(fp, t, s, null, ready) } catch (_: Exception) {} }
+                ready.poll(5, TimeUnit.SECONDS)
+                return
+            }
+        }
+        if (conn != null) {
+            val q = LinkedBlockingQueue<Boolean>()
+            asks[k] = q
+            if (conn.send(buildJsonObject { put("t", "sig.ask"); put("fp", k) }) && q.poll(5, TimeUnit.SECONDS) == true) {
+                viaServer(fp, conn)
+                return
+            }
         }
         throw ProtocolException("offline")
     }
+
+    // ---- the signaling server ----
+    /** Uses this signaling server from now on (null: none); keeps a connection and reconnects. */
+    @Synchronized fun setSignal(url: SignalUrl?) {
+        if (url == signalUrl) return
+        signalUrl = url
+        signalThread?.interrupt()
+        signal?.close()
+        signalDown()
+        if (url == null) { signalState("off", null); return }
+        signalThread = thread(isDaemon = true, name = "tl-signal") {
+            var wait = 2000L
+            while (signalUrl == url) {
+                signalState("connecting", null)
+                var replaced = false
+                try {
+                    val (t, s) = signalDial(key, url)
+                    wait = 2000L
+                    signalState("connected", "Signaling server reachable")
+                    replaced = signalSession(t, s)
+                } catch (e: Exception) {
+                    if (signalUrl == url) signalState("error", e.message ?: "The signaling server could not be reached.")
+                } finally { signalDown() }
+                if (signalUrl != url) break
+                if (replaced) signalState("error", "Another copy of Tether Link with the same identity uses this signaling server.")
+                try { Thread.sleep(if (replaced) 300_000 else wait) } catch (_: InterruptedException) { break }
+                wait = minOf(wait * 2, 60_000L)
+            }
+        }
+    }
+    /** `state` off, connecting, connected or error, and `words`. */
+    fun signalState(): JsonObject = signalStatus
+    private fun signalState(state: String, words: String?) {
+        signalStatus = buildJsonObject { put("state", state); words?.let { put("words", it) } }
+        emit(JsonObject(signalStatus + ("t" to JsonPrimitive("vsignal"))))
+    }
+    /** The server is gone: so are the links through it, and calls still being set up over them. */
+    private fun signalDown() {
+        signal = null
+        asks.values.forEach { it.offer(false) }
+        asks.clear()
+        val gone = links.entries.filter { it.value.viaSignal }.mapNotNull { e -> if (links.remove(e.key, e.value)) e.value.fp else null }
+        if (gone.isEmpty()) return
+        ev("vcontacts")
+        val rooms = synchronized(lock) { calls.filterValues { c -> gone.any { it.contentEquals(c.peer) } && c.phase != Phase.ACTIVE }.keys.toList() }
+        rooms.forEach { end(it, "lost", false) }
+    }
+    private fun viaServer(fp: ByteArray, conn: SignalConn) {
+        if (links.putIfAbsent(b64(fp), ServerLink(fp, gen.incrementAndGet(), conn)) == null) ev("vcontacts")
+    }
+    /** Reads from the server until it goes away; true when another copy with our key replaced us. */
+    private fun signalSession(t: TlsStream, s: Socket): Boolean {
+        val conn = SignalConn(s, t)
+        signal = conn
+        try {
+            s.soTimeout = 20_000
+            var last = System.currentTimeMillis()
+            while (true) {
+                val v = try { Frame.read(t.input, SIGNAL_MAX) } catch (e: SocketTimeoutException) {
+                    if (System.currentTimeMillis() - last > 60_000) throw ProtocolException("The signaling server stopped answering.")
+                    conn.send(buildJsonObject { put("t", "ping") }); continue
+                }
+                last = System.currentTimeMillis()
+                when (v.type) {
+                    "sig.from" -> {
+                        val fp = try { Crypto.unb64x32(v.str("from")) } catch (_: Exception) { continue }
+                        val m = v["m"] as? JsonObject ?: continue
+                        if (m.type !in RELAYED) continue
+                        if (certOf(fp) == null) {
+                            if (logUnknown) log("video: unknown caller through the signaling server, ignored")
+                            ev("vcall.unknown"); continue
+                        }
+                        viaServer(fp, conn)
+                        handle(fp, m)
+                    }
+                    "sig.here" -> asks.remove(v.str("fp"))?.offer((v["on"] as? JsonPrimitive)?.booleanOrNull == true)
+                    "sig.gone" -> {
+                        val k = v.str("to")
+                        val l = links[k]
+                        if (l != null && l.viaSignal && links.remove(k, l)) {
+                            val rooms = synchronized(lock) { calls.filterValues { it.peer.contentEquals(l.fp) && it.phase != Phase.ACTIVE }.keys.toList() }
+                            rooms.forEach { end(it, "offline", false) }
+                        }
+                    }
+                    "sig.refused" -> log("video: the signaling server refused a message: ${v.str("why")}")
+                    "sig.replaced" -> return true
+                }
+            }
+        } finally { conn.close() }
+    }
     private fun link(fp: ByteArray, t: TlsStream, sock: Socket, first: JsonObject?, ready: SynchronousQueue<Unit>? = null) {
         val k = b64(fp)
-        val l = Link(fp, t, sock, gen.incrementAndGet())
+        val l = TlsLink(fp, t, sock, gen.incrementAndGet())
         links.put(k, l)?.close()
         l.send(buildJsonObject { put("t", "peer.hello"); put("v", 1); put("addrs", addrsJson()) })
         ready?.offer(Unit, 1, TimeUnit.SECONDS)
@@ -507,6 +694,40 @@ class Peers(
     }
 
     companion object {
+        /** Only call setup goes through a signaling server. */
+        val RELAYED = setOf("vc.hello", "vc.hello2", "vc.env")
+        const val SIGNAL_MAX = 64 * 1024
+
+        /** Opens a pinned TLS connection to a signaling server as [key]; errors in plain words. */
+        fun signalDial(key: DeviceKey, url: SignalUrl): Pair<TlsStream, Socket> {
+            val to = InetSocketAddress(url.host, url.port)
+            if (to.isUnresolved) throw ProtocolException("The signaling server's name was not found.")
+            val sock = Socket()
+            try {
+                sock.connect(to, 5000)
+            } catch (e: java.net.ConnectException) { sock.close(); throw ProtocolException("The signaling server could not be reached: nothing answers at that address and port.")
+            } catch (e: Exception) { sock.close(); throw ProtocolException("The signaling server could not be reached from this network.") }
+            sock.tcpNoDelay = true
+            sock.soTimeout = STEP_MS
+            val t = TlsStream(sock.getInputStream(), sock.getOutputStream(), key, url.fp)
+            try { t.handshake() } catch (e: Exception) {
+                sock.close()
+                throw ProtocolException(if ((e.message ?: "").contains("ertificate")) "The signaling server showed a different certificate than its fingerprint says." else "The secure connection to the signaling server failed.")
+            }
+            return t to sock
+        }
+        /** For the Settings test button: connects, pings, and returns the time it took. */
+        fun probeSignal(key: DeviceKey, url: SignalUrl): Long {
+            val t0 = System.currentTimeMillis()
+            val (t, s) = signalDial(key, url)
+            s.use {
+                Frame.write(t.output, buildJsonObject { put("t", "ping") })
+                s.soTimeout = 5000
+                if (Frame.read(t.input, SIGNAL_MAX).type != "pong") throw ProtocolException("That is not a Tether Link signaling server.")
+            }
+            return System.currentTimeMillis() - t0
+        }
+
         const val STEP_MS = 10_000
         const val PRE_AUTH = 16 * 1024
         const val FRAME = 128 * 1024
