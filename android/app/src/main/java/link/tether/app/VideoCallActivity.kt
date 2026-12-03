@@ -1,7 +1,9 @@
 package link.tether.app
 
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -9,8 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -18,6 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -94,16 +103,24 @@ private fun Ringing(i: VCall, answer: (Boolean) -> Unit) {
 private fun Big(label: String, color: Color, go: () -> Unit) =
     Button(go, Modifier.sizeIn(minWidth = 96.dp, minHeight = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = color), shape = RoundedCornerShape(22.dp)) { Text(label, fontSize = 16.sp) }
 
+/** Draws one incoming or local track. [onTop]: a small tile over another picture (SurfaceViews
+ *  need to be told, or the one below can hide it). [size] hears the picture's size. */
 @Composable
-private fun Renderer(sink: CallEngine.Sink, mirror: Boolean, modifier: Modifier) {
+private fun Renderer(sink: CallEngine.Sink, mirror: Boolean, modifier: Modifier, onTop: Boolean = false, size: ((Int, Int) -> Unit)? = null) {
     val egl = CallEngine.egl ?: return Box(modifier)
     AndroidView(
         factory = { c -> SurfaceViewRenderer(c).apply {
-            init(egl.eglBaseContext, null); setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT); setMirror(mirror); setEnableHardwareScaler(true)
+            val events = size?.let { f -> object : RendererCommon.RendererEvents {
+                override fun onFirstFrameRendered() {}
+                override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) { post { if (rot % 180 == 0) f(w, h) else f(h, w) } }
+            } }
+            init(egl.eglBaseContext, events); setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT); setMirror(mirror); setEnableHardwareScaler(true)
+            if (onTop) setZOrderMediaOverlay(true)
             sink.to = this
         } },
         update = { it.setMirror(mirror) },
-        onRelease = { sink.to = null; it.release() },
+        // Another view may already draw this track (the camera moving into a tile): leave it alone.
+        onRelease = { if (sink.to === it) sink.to = null; it.release() },
         modifier = modifier,
     )
 }
@@ -118,13 +135,38 @@ private fun InCall(c: VCall) {
     var offset by remember { mutableStateOf(IntOffset(0, 0)) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val video = c.kind == "video"
+    val ctx = LocalContext.current
+    var viewing by remember { mutableStateOf(true) }
+    LaunchedEffect(c.remoteShare) { if (c.remoteShare == "on") viewing = true }
+    val showShare = c.remoteShare == "on" && viewing
+    // Fit to screen (1) or Fit to width (2), pressed below; the viewer zooms to it.
+    val shareFit = remember { mutableIntStateOf(0) }
+    // The system's consent sheet: nothing is captured unless it says yes.
+    val consent = rememberLauncherForActivityResult(StartActivityForResult()) { r -> Video.shareConsent(if (r.resultCode == Activity.RESULT_OK) r.data else null) }
+    fun share() {
+        when (c.share) {
+            "on" -> Video.stopShare()
+            "off" -> { Video.askShare(); consent.launch(ctx.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()) }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
-        if (video && c.remoteCam && c.phase == "connected") Renderer(CallEngine.remoteSink, false, Modifier.fillMaxSize().semantics { contentDescription = "${c.name}'s camera" })
+        if (showShare) ShareViewer(c, shareFit)
+        else if (video && c.remoteCam && c.phase == "connected") Renderer(CallEngine.remoteSink, false, Modifier.fillMaxSize().semantics { contentDescription = "${c.name}'s camera" })
         else Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(c.name, color = Color.White, fontSize = 30.sp)
             Text(if (c.phase != "connected") c.words else if (!c.remoteCam && video) "${c.name}'s camera is off" else "", color = Color.White.copy(alpha = .8f))
         }
+        // While their screen fills this one, their camera is a small tile with their name.
+        if (showShare && video && c.remoteCam) Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(top = 72.dp, start = 16.dp).size(120.dp, 90.dp).clip(RoundedCornerShape(10.dp))) {
+            Renderer(CallEngine.remoteSink, false, Modifier.fillMaxSize().semantics { contentDescription = "${c.name}'s camera" }, onTop = true)
+            Text(c.name, color = Color.White, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA000000)).padding(horizontal = 4.dp))
+        }
         Column(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(16.dp)) {
+            if (c.share == "on") Row(Modifier.background(Color(0xFFC62828), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("You are sharing your screen", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                TextButton({ Video.stopShare() }) { Text("Stop", color = Color.White) }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("🔒 Encrypted", color = Color.White, modifier = Modifier.background(Color(0x33FFFFFF), RoundedCornerShape(99.dp)).padding(horizontal = 10.dp, vertical = 3.dp)
                     .semantics { contentDescription = "Encrypted end to end with keys only your two devices have" })
@@ -133,20 +175,32 @@ private fun InCall(c: VCall) {
             val secs = if (c.since > 0) (now - c.since) / 1000 else 0
             Text(if (c.phase == "connected" && !c.hold && c.words == "Connected") "%d:%02d".format(secs / 60, secs % 60) else c.words, color = Color.White)
             if (!c.remoteMic && c.phase == "connected") Text("${c.name} is muted", color = Color.White.copy(alpha = .8f))
+            if (c.shareNote.isNotEmpty() && (c.remoteShare == "asking" || now - c.noteAt < 6000)) Text(c.shareNote, color = Color.White,
+                modifier = Modifier.padding(top = 6.dp).background(Color(0xCC000000), RoundedCornerShape(99.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
+            if (c.remoteShare == "on" && !viewing) FilledTonalButton({ viewing = true }, Modifier.padding(top = 6.dp)) { Text("${c.name} is sharing their screen · View") }
         }
         if (video && cam) Box(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(16.dp).offset { offset }
             .size(110.dp, 160.dp).clip(RoundedCornerShape(12.dp))
             .pointerInput(Unit) { detectDragGestures { ch, d -> ch.consume(); offset = IntOffset((offset.x + d.x).roundToInt(), (offset.y + d.y).roundToInt()) } }) {
-            Renderer(CallEngine.localSink, front, Modifier.fillMaxSize().semantics { contentDescription = "Your camera, drag to move" })
+            Renderer(CallEngine.localSink, front, Modifier.fillMaxSize().semantics { contentDescription = "Your camera, drag to move" }, onTop = true)
         }
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000)).navigationBarsPadding().padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000)).navigationBarsPadding().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showShare) Text("${c.name}'s screen", color = Color.White, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        if (showShare) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton({ shareFit.value = 1 }) { Text("Fit to screen", fontSize = 12.sp, color = Color.White) }
+            OutlinedButton({ shareFit.value = 2 }) { Text("Fit to width", fontSize = 12.sp, color = Color.White) }
+            Button({ viewing = false }) { Text("Stop viewing", fontSize = 12.sp) }
+        }
+        // Wraps onto a second line on narrow screens, so Hang up is always there.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Ctl(if (mic) "Mute" else "Unmute", !mic) { mic = !mic; CallEngine.mute(!mic); Video.sendState(cam, mic) }
             if (video) Ctl(if (cam) "Camera off" else "Camera on", !cam) { cam = !cam; CallEngine.camera(cam); Video.sendState(cam, mic) }
             if (video && cam) Ctl("Flip", false) { CallEngine.switchCamera(); front = !front }
             Ctl(if (speaker) "Speaker" else "Earpiece", false) { speaker = !speaker; CallEngine.speaker(speaker) }
-            Ctl("Share", false, enabled = false) {}
+            Ctl(when (c.share) { "on" -> "Stop sharing"; "asking" -> "Choosing…"; else -> "Share" }, c.share == "on", enabled = c.phase == "connected" && c.share != "asking") { share() }
             Button({ Video.hangUp() }, Modifier.sizeIn(minWidth = 72.dp, minHeight = 56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD33F3F))) { Text("Hang up") }
+        }
         }
     }
 }
@@ -157,3 +211,39 @@ private fun Ctl(label: String, on: Boolean, enabled: Boolean = true, go: () -> U
         colors = if (on) ButtonDefaults.filledTonalButtonColors(containerColor = Color.White, contentColor = Color(0xFF10131D)) else ButtonDefaults.filledTonalButtonColors()) {
         Text(label, fontSize = 12.sp)
     }
+
+/**
+ * The other side's shared screen: pinch to zoom (up to 5×), drag to pan, double-tap to switch
+ * between the whole picture and its width. [fit] is set by the Fit buttons (1 screen, 2 width).
+ * The view is sized to the picture's own shape, because a SurfaceViewRenderer fills (and crops)
+ * whatever size it is given.
+ */
+@Composable
+private fun ShareViewer(c: VCall, fit: MutableIntState) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var off by remember { mutableStateOf(Offset.Zero) }
+    var frame by remember { mutableStateOf(16 to 9) }
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).clipToBounds(), contentAlignment = Alignment.Center) {
+        val cw = constraints.maxWidth.toFloat(); val ch = constraints.maxHeight.toFloat()
+        val fa = frame.first.toFloat() / frame.second.coerceAtLeast(1)
+        // The whole picture on screen, keeping its shape.
+        val (bw, bh) = if (fa > cw / ch) cw to cw / fa else ch * fa to ch
+        val widthScale = maxOf(1f, cw / bw)
+        val w = bw * scale; val h = bh * scale
+        fun clamp(o: Offset, s: Float) = Offset(
+            o.x.coerceIn(-maxOf(0f, bw * s - cw) / 2, maxOf(0f, bw * s - cw) / 2),
+            o.y.coerceIn(-maxOf(0f, bh * s - ch) / 2, maxOf(0f, bh * s - ch) / 2))
+        fun zoomTo(s: Float) { scale = s; off = clamp(Offset(0f, Float.MAX_VALUE), s) } // from the top of the picture
+        LaunchedEffect(fit.intValue) { when (fit.intValue) { 1 -> zoomTo(1f); 2 -> zoomTo(widthScale) }; fit.intValue = 0 }
+        Box(Modifier.fillMaxSize()
+            .pointerInput(cw, ch, bw, bh) { detectTransformGestures { _, pan, zoom, _ -> val s = (scale * zoom).coerceIn(1f, 5f); scale = s; off = clamp(off + pan, s) } }
+            .pointerInput(widthScale) { detectTapGestures(onDoubleTap = { zoomTo(if (scale == 1f) (if (widthScale > 1.01f) widthScale else 2f) else 1f) }) },
+            contentAlignment = Alignment.Center) {
+            with(density) {
+                Renderer(CallEngine.screenSink, false, Modifier.requiredSize(w.toDp(), h.toDp()).offset { IntOffset(off.x.roundToInt(), off.y.roundToInt()) }
+                    .semantics { contentDescription = "${c.name}'s screen. Pinch to zoom, double-tap to switch between the whole screen and its width." }, size = { fw, fh -> frame = fw to fh })
+            }
+        }
+    }
+}

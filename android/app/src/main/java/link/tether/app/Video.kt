@@ -12,6 +12,9 @@ import android.media.RingtoneManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,7 +70,22 @@ data class VCall(
     val room: String, val fp: String, val name: String, val kind: String, val outgoing: Boolean,
     val phase: String, val words: String, val since: Long = 0, val path: String = "",
     val remoteCam: Boolean = true, val remoteMic: Boolean = true, val hold: Boolean = false,
+    /** This phone's share: "off", "asking" (the system's consent sheet is open) or "on". */
+    val share: String = "off",
+    /** The other side's share: "none", "asking", "on", "cancelled", "off" or "paused". */
+    val remoteShare: String = "none",
+    /** What to say about the other side's share, and since when. */
+    val shareNote: String = "", val noteAt: Long = 0,
 )
+
+/** What the viewer says about the other side's share (the desktop says the same, desktop/src/share.js). */
+fun shareWords(state: String, name: String) = when (state) {
+    "asking" -> "$name is choosing what to share…"
+    "cancelled" -> "$name cancelled sharing"
+    "off" -> "$name stopped sharing"
+    "paused" -> "$name stopped sharing for a phone call"
+    else -> ""
+}
 
 /**
  * Video calls with other Tether Link installs: one listener for the whole app, the contact list,
@@ -184,6 +202,7 @@ object Video {
         val p = peers ?: return done("Video calls are not ready yet.")
         if (call.value != null) return done("You are already in a call.")
         call.value = VCall("", fp, name, kind, true, "connecting", "Connecting…")
+        watchPhone(true)
         thread {
             try { val room = p.call(Crypto.unb64x32(fp), kind); call.value = call.value?.copy(room = room); done(null) }
             catch (e: Exception) { call.value = null; done(e.message ?: "Could not call") }
@@ -194,6 +213,7 @@ object Video {
         stopRinging()
         incoming.value = null
         call.value = i.copy(phase = "answering", words = "Connecting…", kind = if (audioOnly) "audio" else i.kind, outgoing = false)
+        watchPhone(true)
         thread { if (peers?.accept(i.room, audioOnly) != true) { call.value = null; say("The call is no longer there.") } }
         return true
     }
@@ -205,6 +225,8 @@ object Video {
     fun hangUp() {
         val c = call.value
         call.value = null
+        consent = null
+        watchPhone(false)
         CallEngine.stop()
         if (c != null && c.room.isNotEmpty()) thread { peers?.hangup(c.room) }
     }
@@ -212,6 +234,9 @@ object Video {
     fun phoneCall(state: String) {
         // A phone call makes new video calls hear "busy", and holds the one in progress.
         peers?.busyElsewhere = state == "ringing" || state == "active"
+        // The phone's own call screen (with the caller's number) must never be shared.
+        if ((state == "ringing" || state == "active") && call.value?.share != "off")
+            stopShare("paused", "Screen sharing stopped for the phone call, so its screen is not shared. Share again after the call.")
         val c = call.value ?: return
         val hold = state == "active"
         if (c.hold != hold) {
@@ -239,10 +264,14 @@ object Video {
             }
             "vcall.offer" -> if (mine) CallEngine.answer(app, c!!, e.str("sdp"))
             "vcall.answer" -> if (mine) CallEngine.remoteAnswer(e.str("sdp"))
+            "vcall.share" -> if (mine) {
+                val st = e.str("state")
+                call.value = c!!.copy(remoteShare = st, shareNote = shareWords(st, c.name), noteAt = System.currentTimeMillis())
+            }
             "vcall.state" -> if (mine) call.value = c!!.copy(remoteCam = (e["camera"] as? JsonPrimitive)?.booleanOrNull != false, remoteMic = (e["mic"] as? JsonPrimitive)?.booleanOrNull != false)
             "vcall.ended" -> {
                 if (incoming.value?.room == e.str("room")) { stopRinging(); incoming.value = null; missed(e) }
-                if (mine) { CallEngine.stop(); call.value = null; say(e.str("words")) }
+                if (mine) { consent = null; watchPhone(false); CallEngine.stop(); call.value = null; say(e.str("words")) }
                 app.stopService(Intent(app, VideoCallService::class.java))
             }
         }
@@ -254,6 +283,85 @@ object Video {
         if (c.phase != "connected") { call.value = c.copy(phase = "connected", words = "Connected", since = System.currentTimeMillis(), path = path); thread { peers?.mediaUp(c.room) } }
     }
     fun reconnecting(yes: Boolean) { call.value?.let { call.value = it.copy(words = if (yes) "Reconnecting…" else "Connected") } }
+    // ---- the phone's own calls during a video call ----
+    // LinkService reports phone calls only while paired with a computer; a video call watches by
+    // itself too (when allowed to read the phone's state), so a ringing call always stops a share.
+    private var phoneWatch: Any? = null
+    @Suppress("DEPRECATION")
+    @Synchronized private fun watchPhone(on: Boolean) {
+        val tm = app.getSystemService(TelephonyManager::class.java) ?: return
+        phoneWatch?.let { w ->
+            runCatching { if (Build.VERSION.SDK_INT >= 31 && w is TelephonyCallback) tm.unregisterTelephonyCallback(w) else if (w is PhoneStateListener) tm.listen(w, PhoneStateListener.LISTEN_NONE) }
+        }
+        phoneWatch = null
+        if (!on || app.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        fun state(s: Int) = phoneCall(when (s) { TelephonyManager.CALL_STATE_RINGING -> "ringing"; TelephonyManager.CALL_STATE_OFFHOOK -> "active"; else -> "idle" })
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener { override fun onCallStateChanged(s: Int) = state(s) }
+                tm.registerTelephonyCallback(app.mainExecutor, cb); phoneWatch = cb
+            } else {
+                val l = object : PhoneStateListener() { override fun onCallStateChanged(s: Int, n: String?) = state(s) }
+                tm.listen(l, PhoneStateListener.LISTEN_CALL_STATE); phoneWatch = l
+            }
+        }
+    }
+
+    // ---- sharing this phone's screen ----
+    /** The system's consent, held only until the service has started as a media-projection service. */
+    @Volatile var consent: Intent? = null; private set
+    const val SHARE_FPS = 15
+    private fun sendShare(state: String) {
+        val c = call.value ?: return
+        thread { peers?.sendExtra(c.room, buildJsonObject { put("t", "video.share"); put("state", state) }) }
+    }
+    /** Share was pressed: the consent sheet opens now. */
+    fun askShare() {
+        val c = call.value ?: return
+        if (c.share != "off") return
+        call.value = c.copy(share = "asking")
+        sendShare("asking")
+    }
+    /** The consent sheet's answer. Nothing is captured without it. */
+    fun shareConsent(data: Intent?) {
+        val c = call.value ?: return
+        if (data == null) {
+            call.value = c.copy(share = "off")
+            sendShare("cancelled")
+            say("Screen sharing was cancelled. Nothing was shared.")
+            return
+        }
+        consent = data
+        // The service first becomes a media-projection service, then starts the capture.
+        app.startForegroundService(Intent(app, VideoCallService::class.java).setAction(VideoCallService.SHARE))
+    }
+    /** Called by the service once it may project: start capturing. */
+    fun beginShare(c: Context) {
+        val data = consent ?: return
+        consent = null
+        CallEngine.startShare(c, data, SHARE_FPS) { ok ->
+            val now = call.value ?: return@startShare
+            if (ok) { call.value = now.copy(share = "on"); sendShare("on") }
+            else { call.value = now.copy(share = "off"); sendShare("cancelled"); say("Screen sharing could not start.") }
+            refreshService()
+        }
+    }
+    /** Stop sharing (the call screen, the notification, the system, or a phone call). */
+    fun stopShare(state: String = "off", words: String = "") {
+        val c = call.value
+        consent = null
+        CallEngine.stopShare(app)
+        if (c != null && c.share != "off") {
+            call.value = c.copy(share = "off")
+            sendShare(state)
+            if (words.isNotEmpty()) say(words)
+        }
+        refreshService()
+    }
+    /** The call's notification and service types follow whether we share. */
+    private fun refreshService() {
+        if (call.value != null) runCatching { app.startForegroundService(Intent(app, VideoCallService::class.java)) }
+    }
     fun sendState(cam: Boolean, mic: Boolean) {
         val c = call.value ?: return
         thread { peers?.sendExtra(c.room, buildJsonObject { put("t", "video.state"); put("camera", cam); put("mic", mic) }) }
