@@ -173,7 +173,6 @@ async fn strangers_are_never_shown_as_calls() {
 #[tokio::test]
 async fn a_dead_address_next_to_a_live_one_does_not_hold_up_a_call() {
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr_a;
     {
         let a = Peers::new(Hub::new(da.path(), "Laptop A").unwrap());
         let b = Peers::new(Hub::new(db.path(), "Laptop B").unwrap());
@@ -186,7 +185,7 @@ async fn a_dead_address_next_to_a_live_one_does_not_hold_up_a_call() {
     let a = Peers::new(Hub::new(da.path(), "Laptop A").unwrap());
     let b = Peers::new(Hub::new(db.path(), "Laptop B").unwrap());
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    addr_a = l.local_addr().unwrap().to_string();
+    let addr_a = l.local_addr().unwrap().to_string();
     tokio::spawn(a.clone().run(l));
     b.hub.store().vcontact_addrs(&fp(&a), &["192.0.2.1:47111".into(), addr_a]).unwrap();
     let mut ea = a.events();
