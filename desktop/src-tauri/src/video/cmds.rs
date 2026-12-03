@@ -14,6 +14,8 @@ pub struct Video {
     pub mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
     pub port: Mutex<u16>,
     pub listen_error: Mutex<String>,
+    /// The signaling server in use, to reconnect only when Settings change it.
+    pub signal_url: Mutex<Option<tetherlink_core::signal::SignalUrl>>,
 }
 type V<'a> = State<'a, Video>;
 type Res<T> = Result<T, String>;
@@ -53,6 +55,80 @@ pub fn vc_info(v: V, s: State<crate::Settings>) -> Value {
            "camera": c.video_camera, "maxRes": c.video_max_res, "fakeMedia": fake_media(), "selftest": selftest(),
            "share": {"fps": c.share_fps, "maxRes": c.share_max_res, "cursor": c.share_cursor}, "session": session_type()})
 }
+// ---- video calls and the internet ----
+
+/// The TURN user name and password, kept apart from the settings (and so from settings backups)
+/// in turn-credentials.json, readable by this user only.
+pub fn turn_login(dir: &std::path::Path) -> (String, String) {
+    let v: Value = std::fs::read(dir.join("turn-credentials.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    (v["user"].as_str().unwrap_or("").to_string(), v["pass"].as_str().unwrap_or("").to_string())
+}
+#[tauri::command]
+pub fn vc_net_state(v: V, s: State<crate::Settings>) -> Value {
+    let (user, pass) = turn_login(&s.dir);
+    json!({"signal": v.peers.signal_state(), "turnUser": user, "turnPass": !pass.is_empty()})
+}
+/// What the window's own WebRTC (Windows, macOS) needs: the internet settings and the TURN login.
+#[tauri::command]
+pub fn vc_ice(s: State<crate::Settings>) -> Value {
+    let c = s.cfg.borrow().clone();
+    let (user, pass) = turn_login(&s.dir);
+    json!({"config": {"stun_servers": c.stun_servers, "turn_server": c.turn_server, "relay_only": c.relay_only, "lan_only": c.lan_only}, "login": {"user": user, "pass": pass}})
+}
+/// Saves the TURN user name and password (`pass` None keeps the saved one) and uses them at once.
+#[tauri::command]
+pub fn vc_turn_login(app: AppHandle, s: State<crate::Settings>, user: String, pass: Option<String>) -> Res<()> {
+    if user.len() > 200 || pass.as_ref().is_some_and(|p| p.len() > 200) || user.chars().any(char::is_control) {
+        return Err("User name or password too long".into());
+    }
+    let pass = pass.unwrap_or_else(|| turn_login(&s.dir).1);
+    let body = serde_json::to_vec(&json!({"user": user, "pass": pass})).map_err(|e| e.to_string())?;
+    tetherlink_core::identity::write_private(&s.dir.join("turn-credentials.json"), &body).map_err(|e| e.to_string())?;
+    let c = s.cfg.borrow().clone();
+    crate::video_config(&app, &c);
+    Ok(())
+}
+/// The Settings test buttons: "stun", "turn" or "signal", with the saved settings. Says plainly
+/// what worked and what did not.
+#[tauri::command]
+pub async fn vc_net_test(v: V<'_>, s: State<'_, crate::Settings>, what: String) -> Res<String> {
+    let c = s.cfg.borrow().clone();
+    match what.as_str() {
+        "signal" => {
+            if c.signal_server.is_empty() { return Err("No signaling server is set.".into()) }
+            let url = tetherlink_core::signal::SignalUrl::parse(&c.signal_server).map_err(|e| e.to_string().trim_start_matches("protocol: ").to_string())?;
+            let t = tetherlink_core::signal::probe(&v.peers.hub.identity, &url).await.map_err(|e| e.to_string().trim_start_matches("protocol: ").to_string())?;
+            Ok(format!("Signaling server reachable ({} ms).", t.as_millis()))
+        }
+        #[cfg(target_os = "linux")]
+        "stun" | "turn" => {
+            use super::turn::{gather, NetCfg, TurnCfg};
+            let (user, pass) = turn_login(&s.dir);
+            let cfg = if what == "stun" {
+                if c.stun_servers.is_empty() { return Err("No STUN server is set.".into()) }
+                NetCfg { stun: c.stun_servers.clone(), ..Default::default() }
+            } else {
+                if c.turn_server.is_empty() { return Err("No TURN server is set.".into()) }
+                NetCfg { turn: Some(TurnCfg { server: c.turn_server.clone(), user, pass }), ..Default::default() }
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                let sock = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+                let mut g = gather(&sock, &cfg, std::time::Duration::from_secs(3));
+                let mut ok = vec![];
+                if !g.stun_ok.is_empty() { ok.push(format!("STUN reached: {}.", g.stun_ok.join(", "))) }
+                if let Some(r) = g.relay.as_mut() {
+                    ok.push("TURN relay allocated.".to_string());
+                    r.close(&sock);
+                }
+                let mut words = ok.join(" ");
+                if !g.problems.is_empty() { words = format!("{words} {}.", g.problems.join("; ")).trim().to_string() }
+                if ok.is_empty() { Err(words) } else { Ok(words) }
+            }).await.map_err(|e| e.to_string())?
+        }
+        _ => Err("Not available on this system: the call window's own WebRTC uses these settings.".into()),
+    }
+}
+
 /// Two copies on one computer and tests use a test pattern and a tone, never the camera or microphone.
 pub fn fake_media() -> bool {
     std::env::var_os("TETHERLINK_FAKE_MEDIA").is_some_and(|v| v == "1")

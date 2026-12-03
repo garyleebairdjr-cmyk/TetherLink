@@ -5,6 +5,7 @@
 import { invoke, demo } from './backend.js'
 import { say, confirm, call } from './state.svelte.js'
 import { startShare, stopShare, fitShare, shareWords, drawFakeScreen } from './share.js'
+import { iceServers, pathOf, PATH_WORDS } from './netvideo.js'
 
 export const vc = $state({
   info: null, contacts: [], log: [], loaded: false,
@@ -185,6 +186,8 @@ export function videoEvent(e) {
       break
     case 'vcall.media': if (mine(e)) { vc.call.phase = 'connected'; vc.call.words = 'Connected'; vc.call.since = Date.now(); vc.call.connectMs = e.connectMs; media.connected() } break
     case 'vcall.path': if (mine(e)) vc.call.path = e.words; break
+    // A STUN or TURN server that did not work; the call may still connect another way.
+    case 'vcall.note': if (mine(e)) say(e.words); break
     case 'vcall.net': if (mine(e)) { vc.call.words = e.words; vc.call.phase = e.words.startsWith('Reconnecting') ? 'reconnecting' : vc.call.phase } break
     case 'vcall.stats': if (mine(e)) { vc.call.stats = e; if (vc.call.phase === 'reconnecting' && e.rttMs != null) { vc.call.phase = 'connected'; vc.call.words = 'Connected' } } break
     case 'vcall.keyframe': media.keyframe(!!e.screen); break
@@ -502,7 +505,9 @@ function browserMedia() {
   })
   async function make(c) {
     room = c.room
-    pc = new RTCPeerConnection({ iceServers: [] })
+    // STUN, TURN and relay-only from Settings (empty unless the user set them).
+    const ice = await invoke('vc_ice').catch(() => null)
+    pc = new RTCPeerConnection(iceServers(ice?.config, ice?.login))
     local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: c.cam ? { deviceId: vc.devices.cam || undefined } : false }).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }))
     if (surfaces.selfVideo) surfaces.selfVideo.srcObject = local
     pc.ontrack = (ev) => {
@@ -512,7 +517,17 @@ function browserMedia() {
       if (el) el.srcObject = new MediaStream([ev.track])
     }
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') invoke('vc_media_up', { room }).then(() => videoEvent({ t: 'vcall.media', room, connectMs: null }))
+      if (pc.connectionState === 'connected') {
+        invoke('vc_media_up', { room }).then(() => videoEvent({ t: 'vcall.media', room, connectMs: null }))
+        // Over what: the chosen pair's candidate types, as the Linux engine reports it.
+        pc.getStats().then((st) => {
+          const all = [...st.values()], pair = all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded')
+          if (!pair) return
+          const l = st.get(pair.localCandidateId), r = st.get(pair.remoteCandidateId)
+          const p = pathOf(l?.candidateType, r?.candidateType, r?.address)
+          videoEvent({ t: 'vcall.path', room, path: p, words: PATH_WORDS[p] })
+        }).catch(() => {})
+      }
       if (pc.connectionState === 'disconnected') videoEvent({ t: 'vcall.net', room, words: 'Reconnecting…' })
       if (pc.connectionState === 'failed') { say('The call could not connect.'); hangUp() }
     }

@@ -67,6 +67,20 @@ pub struct Config {
     pub share_max_res: u32,
     /// Screen sharing: show the mouse pointer in the shared picture.
     pub share_cursor: bool,
+    // ---- video calls and the internet (empty by default: no server is used unless chosen) ----
+    /// STUN servers, host or host:port. Each one learns this computer's public address and when
+    /// calls start.
+    pub stun_servers: Vec<String>,
+    /// A TURN relay, host or host:port (UDP). Its user name and password are kept apart, in
+    /// turn-credentials.json (mode 0600), never here, so they never reach a settings backup.
+    pub turn_server: String,
+    /// The self-hosted signaling server, HOST:PORT/FINGERPRINT as it prints at start.
+    pub signal_server: String,
+    /// Video calls only on the local network: no STUN, TURN or signaling server is used, and
+    /// contacts are only dialled at local addresses.
+    pub lan_only: bool,
+    /// Calls only through the TURN relay; the other side never learns this computer's address.
+    pub relay_only: bool,
 }
 
 /// Clears matching phone notifications. The most specific rule wins: app and kind, then app, then kind.
@@ -92,6 +106,7 @@ impl Default for Config {
             peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),
             video_start_camera: true, video_max_res: 720, video_e2ee: true, log_unknown_callers: true,
             share_fps: 15, share_max_res: 1080, share_cursor: true,
+            stun_servers: vec![], turn_server: String::new(), signal_server: String::new(), lan_only: false, relay_only: false,
         }
     }
 }
@@ -147,6 +162,20 @@ impl Config {
         }
         if !(5..=30).contains(&self.share_fps) {
             return Err("Choose 5 to 30 pictures per second for screen sharing".into());
+        }
+        let server_ok = |h: &str| h.len() <= 255 && !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]_".contains(c));
+        let bare = |h: &str| h.trim().trim_start_matches("stun:").trim_start_matches("turn:").to_string();
+        if self.stun_servers.len() > 5 || self.stun_servers.iter().any(|h| !server_ok(&bare(h))) {
+            return Err("STUN servers: at most 5, each a host name or address with an optional :port".into());
+        }
+        if !self.turn_server.is_empty() && !server_ok(&bare(&self.turn_server)) {
+            return Err("TURN server: a host name or address with an optional :port".into());
+        }
+        if !self.signal_server.is_empty() && tetherlink_core::signal::SignalUrl::parse(&self.signal_server).is_err() {
+            return Err("Signaling server: paste the address the server printed, HOST:PORT/FINGERPRINT".into());
+        }
+        if self.relay_only && (self.turn_server.is_empty() || self.lan_only) {
+            return Err("Calls only through a relay need a TURN server, and do not go with local network only".into());
         }
         if self.auto_dismiss.len() > 300 {
             return Err("Too many auto-dismiss rules".into());
@@ -259,9 +288,14 @@ mod tests {
         let v = Config::load(&[sys.clone(), w("video", r#"{"video_max_res": 1080, "video_camera": "Front Camera (2)", "ice_port_min": 50100, "ice_port_max": 50199}"#)]);
         assert_eq!((v.video_max_res, v.video_camera.as_str(), v.peer_port, v.video_e2ee, v.video_start_camera), (1080, "Front Camera (2)", 47111, true, true));
         assert_eq!((v.share_fps, v.share_max_res, v.share_cursor), (15, 1080, true));
+        assert!(v.stun_servers.is_empty() && v.turn_server.is_empty() && v.signal_server.is_empty(), "no server unless chosen");
+        let n = Config::load(&[sys.clone(), w("net", r#"{"stun_servers": ["stun.example.test", "198.51.100.7:3478"], "turn_server": "turn:turn.example.test:3478", "relay_only": true}"#)]);
+        assert_eq!((n.stun_servers.len(), n.relay_only), (2, true));
         for bad in [r#"{"peer_port": 50000}"#, r#"{"peer_port": 22}"#, r#"{"video_max_res": 4320}"#, r#"{"ice_port_min": 47300, "ice_port_max": 47200}"#,
                     r#"{"ice_port_min": 2000, "ice_port_max": 9000}"#, r#"{"video_camera": "a\nb"}"#,
-                    r#"{"share_fps": 60}"#, r#"{"share_fps": 2}"#, r#"{"share_max_res": 2160}"#] {
+                    r#"{"share_fps": 60}"#, r#"{"share_fps": 2}"#, r#"{"share_max_res": 2160}"#,
+                    r#"{"stun_servers": ["a b"]}"#, r#"{"turn_server": "turn.example.test; rm"}"#, r#"{"signal_server": "signal.example.test:47300"}"#,
+                    r#"{"relay_only": true}"#] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).video_max_res, 720, "{bad}");
         }
         c.save(&d).unwrap();

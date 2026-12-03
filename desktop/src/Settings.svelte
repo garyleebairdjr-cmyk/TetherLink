@@ -7,6 +7,7 @@
   import Backup from './Backup.svelte'
   import BtCalls from './BtCalls.svelte'
   import MicTest from './MicTest.svelte'
+  import NetVideo from './NetVideo.svelte'
   let tab = $state('connection'), port = $state('')
   const c = $derived(app.settings?.config)
   const tabs = [['connection', 'Connection'], ['calls', 'Calls'], ['notifications', 'Notifications'], ['general', 'General'], ['backup', 'Backup'], ['keyboard', 'Keyboard'], ['about', 'About']]
@@ -74,6 +75,7 @@
         {#if c.bluetooth && app.settings.bluetoothSupported}
           <div class="acts"><button onclick={() => pair('btready')}>Set up Bluetooth…</button></div>
         {/if}</div>
+      <NetVideo />
     {:else if tab === 'calls'}
       <div class="card"><h2>When a call comes in</h2>
         <div class="radios" role="radiogroup" aria-label="Answer with">{#each ANSWER as [k, t, n]}<label><input type="radio" name="answerwith" checked={(c.answer_with ?? 'ask') === k} onchange={() => saveConfig({ answer_with: k })} /><span><b>{t}</b><small>{n}</small></span></label>{/each}</div>

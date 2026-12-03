@@ -180,6 +180,8 @@ pub struct Peers {
     /// Tests and the self-test only: never dial a contact directly, always use the server.
     #[doc(hidden)]
     pub signal_only: AtomicBool,
+    /// Dial contacts only at local-network addresses (Settings: local network only).
+    pub lan_only: AtomicBool,
 }
 
 /// Why a call ended, in words for the user.
@@ -218,6 +220,7 @@ impl Peers {
             signal_state: Mutex::new(json!({"state":"off"})),
             asks: Default::default(),
             signal_only: AtomicBool::new(false),
+            lan_only: AtomicBool::new(false),
         })
     }
     pub fn events(&self) -> broadcast::Receiver<Value> {
@@ -473,9 +476,11 @@ impl Peers {
         }
         let c = self.hub.store().vcontact(fp)?.ok_or_else(|| proto("not a contact"))?;
         let server = lock(&self.signal).as_ref().map(|s| s.tx.clone());
-        if !self.signal_only.load(Ordering::Relaxed) && !c.addrs.is_empty() {
+        let lan_only = self.lan_only.load(Ordering::Relaxed);
+        let addrs: Vec<String> = c.addrs.iter().filter(|a| !lan_only || is_local_addr(a)).cloned().collect();
+        if !self.signal_only.load(Ordering::Relaxed) && !addrs.is_empty() {
             let mut set = JoinSet::new();
-            for a in c.addrs.clone() {
+            for a in addrs {
                 let me = self.clone();
                 let fp = *fp;
                 set.spawn(async move { me.dial(&a, Some(fp)).await });
@@ -927,6 +932,16 @@ impl Peers {
     }
 }
 
+/// host:port on a local network: private, loopback, link-local or carrier-grade NAT addresses.
+pub fn is_local_addr(a: &str) -> bool {
+    use std::net::{IpAddr, SocketAddr};
+    match a.parse::<SocketAddr>().map(|s| s.ip()) {
+        Ok(IpAddr::V4(v)) => v.is_private() || v.is_loopback() || v.is_link_local() || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64),
+        Ok(IpAddr::V6(v)) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => false,
+    }
+}
+
 fn base64_room(v: &Value) -> Option<Room> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
     B64.decode(v.as_str()?).ok()?.try_into().ok()
@@ -949,6 +964,11 @@ mod tests {
         assert_eq!(pair_proof(&s, "tl1-peer-a", &fa, &fb), g("proofA"));
         assert_eq!(pair_commit(&g("nonceB")), g("commitB"));
         assert_eq!(pair_code(&fa, &fb, &g("nonceA"), &g("nonceB")), p["code"].as_str().unwrap());
+    }
+    #[test]
+    fn local_addresses() {
+        for a in ["192.168.1.4:47111", "10.0.0.2:1", "127.0.0.1:5", "100.64.1.1:9", "[fe80::1]:4", "[fd00::2]:4"] { assert!(is_local_addr(a), "{a}"); }
+        for a in ["203.0.113.4:47111", "[2001:db8::1]:4", "laptop.example.test:47111"] { assert!(!is_local_addr(a), "{a}"); }
     }
     #[test]
     fn qr_round_trip_and_bad_codes() {

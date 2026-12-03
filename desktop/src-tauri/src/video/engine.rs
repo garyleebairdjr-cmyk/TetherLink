@@ -36,16 +36,26 @@ pub struct Engine {
     ui: Ui,
     sink: Mutex<Option<Sink>>,
     live: Arc<Mutex<Option<Live>>>,
-    pub ports: Mutex<(u16, u16)>,
+    /// Ports, STUN, TURN and the relay-only policy for the next call (from Settings).
+    pub net: Mutex<rtc::NetCfg>,
     pub sound: Mutex<Sound>,
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What the call window says about the path: "lan", "internet" or "relay".
+pub fn path_words(path: &str) -> &'static str {
+    match path {
+        "lan" => "Connected over your Wi-Fi",
+        "relay" => "Connected through a relay",
+        _ => "Connected over the internet",
+    }
+}
+
 impl Engine {
     pub fn new(peers: Arc<Peers>, ui: Ui) -> Arc<Self> {
-        Arc::new(Self { peers, ui, sink: Mutex::new(None), live: Arc::new(Mutex::new(None)), ports: Mutex::new((47200, 47299)), sound: Mutex::new(Sound::None) })
+        Arc::new(Self { peers, ui, sink: Mutex::new(None), live: Arc::new(Mutex::new(None)), net: Mutex::new(rtc::NetCfg { ports: (47200, 47299), ..Default::default() }), sound: Mutex::new(Sound::None) })
     }
     pub fn set_sink(&self, s: Option<Sink>) {
         *lock(&self.sink) = s;
@@ -105,7 +115,8 @@ impl Engine {
             return Ok(());
         }
         let (tx, rx) = mpsc::channel();
-        let net = rtc::start(*lock(&self.ports), tx)?;
+        let cfg = lock(&self.net).clone();
+        let net = rtc::start(&cfg, tx)?;
         *l = Some(Live { room, net, audio: None, tone: None, started: Instant::now(), first_media: None });
         drop(l);
         let me = self.clone();
@@ -132,7 +143,7 @@ impl Engine {
                     }
                     if !p.is_empty() && p != path {
                         path = p;
-                        (self.ui)(json!({"t":"vcall.path","room":r,"words":format!("Connected directly over {path}")}));
+                        (self.ui)(json!({"t":"vcall.path","room":r,"path":path,"words":path_words(&path)}));
                     }
                 }
                 rtc::Ev::Video { data, key, ts90, screen } => {
@@ -173,6 +184,7 @@ impl Engine {
                     s["room"] = json!(r);
                     (self.ui)(s);
                 }
+                rtc::Ev::Note(w) => (self.ui)(json!({"t":"vcall.note","room":r,"words":w})),
                 rtc::Ev::State(s) => {
                     match s.as_str() {
                         "disconnected" | "reconnecting" => { lost.get_or_insert_with(Instant::now); }
@@ -305,7 +317,7 @@ mod tests {
         let ui_tx = Mutex::new(ui_tx);
         let engine = Engine::new(peers.clone(), Arc::new(move |v| { let _ = lock(&ui_tx).send(v); }));
         *lock(&engine.sound) = Sound::Synthetic;
-        *lock(&engine.ports) = (47280, 47299);
+        lock(&engine.net).ports = (47280, 47299);
         let (f_tx, frames) = mpsc::channel();
         let f_tx = Mutex::new(f_tx);
         engine.set_sink(Some(Arc::new(move |f| { let _ = lock(&f_tx).send(f); })));
@@ -451,9 +463,9 @@ mod tests {
     fn dtls_refuses_a_certificate_that_is_not_the_one_in_the_offer() {
         let (ea_tx, _ea) = mpsc::channel();
         let (eb_tx, eb) = mpsc::channel();
-        let a = rtc::start((47280, 47299), ea_tx).unwrap();
-        let c = rtc::start((47280, 47299), mpsc::channel().0).unwrap(); // someone else's certificate
-        let b = rtc::start((47280, 47299), eb_tx).unwrap();
+        let a = rtc::start(&rtc::NetCfg { ports: (47280, 47299), ..Default::default() }, ea_tx).unwrap();
+        let c = rtc::start(&rtc::NetCfg { ports: (47280, 47299), ..Default::default() }, mpsc::channel().0).unwrap(); // someone else's certificate
+        let b = rtc::start(&rtc::NetCfg { ports: (47280, 47299), ..Default::default() }, eb_tx).unwrap();
         let ask = |s: &rtc::Session, f: &dyn Fn(mpsc::Sender<Result<String, String>>) -> rtc::Cmd| { let (t, r) = mpsc::channel(); s.tx.send(f(t)).unwrap(); r.recv_timeout(Duration::from_secs(3)).unwrap() };
         let offer = ask(&a, &|t| rtc::Cmd::Offer(t)).unwrap();
         let other = ask(&c, &|t| rtc::Cmd::Offer(t)).unwrap();

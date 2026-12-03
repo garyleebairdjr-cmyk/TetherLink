@@ -20,6 +20,8 @@ use str0m::{
     rtp::Extension,
     Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
 };
+use super::turn::{self, Relay};
+pub use super::turn::{NetCfg, TurnCfg};
 
 pub enum Cmd {
     /// Caller: make the offer.
@@ -38,8 +40,10 @@ pub enum Cmd {
     Stop,
 }
 pub enum Ev {
-    /// ICE and DTLS are up; the words say over what ("Wi-Fi" or "internet").
+    /// ICE and DTLS are up; then, once known, the path: "lan", "internet" or "relay".
     Connected(String),
+    /// Something about STUN or TURN that did not work, in words (the call may still connect).
+    Note(String),
     Video { data: Vec<u8>, key: bool, ts90: u64, screen: bool },
     Audio { data: Vec<u8>, ts48: u64 },
     /// The other side lost a frame of the camera (false) or the screen (true): send a keyframe.
@@ -63,8 +67,10 @@ impl Drop for Session {
     }
 }
 
-/// Binds a UDP port in `range` (inclusive) and starts the call's network thread.
-pub fn start(range: (u16, u16), events: Sender<Ev>) -> Result<Session, String> {
+/// Binds a UDP port from `cfg.ports`, asks the STUN and TURN servers (at most 2.5 s, blocking),
+/// and starts the call's network thread.
+pub fn start(cfg: &NetCfg, events: Sender<Ev>) -> Result<Session, String> {
+    let range = cfg.ports;
     let sock = (range.0..=range.1.max(range.0))
         .find_map(|p| UdpSocket::bind(("0.0.0.0", p)).ok())
         .or_else(|| UdpSocket::bind(("0.0.0.0", 0)).ok())
@@ -83,25 +89,41 @@ pub fn start(range: (u16, u16), events: Sender<Ev>) -> Result<Session, String> {
         .set_extension(4, Extension::RtpMid)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
+    let g = if cfg.stun.is_empty() && cfg.turn.is_none() { turn::Gathered::default() } else { turn::gather(&sock, cfg, Duration::from_millis(2500)) };
+    for p in &g.problems {
+        eprintln!("video: {p}");
+        let _ = events.send(Ev::Note(p.clone()));
+    }
     let mut n = 0;
-    for ip in local_ips() {
-        if let Ok(c) = Candidate::host(SocketAddr::new(ip, port), "udp") {
-            if rtc.add_local_candidate(c).is_some() {
-                n += 1;
+    if !cfg.relay_only {
+        for ip in local_ips() {
+            if let Ok(c) = Candidate::host(SocketAddr::new(ip, port), "udp") {
+                if rtc.add_local_candidate(c).is_some() { n += 1; }
+            }
+        }
+        if let Some((mapped, base)) = g.mapped {
+            if let Ok(c) = Candidate::server_reflexive(mapped, base, "udp") {
+                if rtc.add_local_candidate(c).is_some() { n += 1; }
             }
         }
     }
+    let relay = g.relay;
+    if let Some(r) = &relay {
+        if let Ok(c) = Candidate::relayed(r.addr, r.local, "udp") {
+            if rtc.add_local_candidate(c).is_some() { n += 1; }
+        }
+    }
     if n == 0 {
-        return Err("this computer has no network address".into());
+        return Err(if cfg.relay_only { "no relay: the TURN server could not be used".into() } else { "this computer has no network address".into() });
     }
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("tl-video-net".into()).spawn(move || run(rtc, sock, rx, events)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new().name("tl-video-net".into()).spawn(move || run(rtc, sock, relay, rx, events)).map_err(|e| e.to_string())?;
     Ok(Session { tx, port })
 }
 
 /// Addresses to offer: every IPv4 and IPv6 address of an interface that is up, except loopback and
 /// IPv6 link-local. Loopback only when there is nothing else (two copies on one computer, offline).
-fn local_ips() -> Vec<IpAddr> {
+pub fn local_ips() -> Vec<IpAddr> {
     let mut v: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
         // Container and VM bridges lead nowhere the other side can reach.
         .filter(|i| !["docker", "br-", "veth", "virbr", "vmnet", "lxc"].iter().any(|p| i.name.starts_with(p)))
@@ -114,13 +136,25 @@ fn local_ips() -> Vec<IpAddr> {
     v.truncate(6);
     v
 }
-/// "Wi-Fi" when the other side's address is private, else "internet".
-pub fn path_words(remote: IpAddr) -> &'static str {
-    let private = match remote {
+/// A local-network address: private, loopback, link-local or carrier-grade NAT.
+pub fn is_local(ip: IpAddr) -> bool {
+    match ip {
         IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local() || (a.octets()[0] == 100 && (a.octets()[1] & 0xc0) == 64),
         IpAddr::V6(a) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00 || (a.segments()[0] & 0xffc0) == 0xfe80,
-    };
-    if private { "your Wi-Fi" } else { "the internet" }
+    }
+}
+/// The path of the chosen pair: "relay" when either side uses a relay, "lan" when the other side's
+/// address is local, else "internet".
+fn path_of(local: SocketAddr, remote: SocketAddr, relay: Option<SocketAddr>, remote_relays: &[SocketAddr]) -> &'static str {
+    if Some(local) == relay || remote_relays.contains(&remote) { "relay" } else if is_local(remote.ip()) { "lan" } else { "internet" }
+}
+/// The other side's relayed candidates, from its description.
+fn relays_in(sdp: &str) -> Vec<SocketAddr> {
+    sdp.lines().filter(|l| l.contains(" typ relay")).filter_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let ip: IpAddr = f.get(4)?.parse().ok()?;
+        Some(SocketAddr::new(ip, f.get(5)?.parse().ok()?))
+    }).collect()
 }
 
 #[derive(Default)]
@@ -156,8 +190,9 @@ impl Mids {
     }
 }
 
-fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
+fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd>, ev: Sender<Ev>) {
     let local = sock.local_addr().ok();
+    let mut remote_relays: Vec<SocketAddr> = vec![];
     let mut buf = vec![0u8; 2000];
     let mut mids = Mids::default();
     let mut pending: Option<SdpPendingOffer> = None;
@@ -182,12 +217,14 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                 }
                 Ok(Cmd::Answer(sdp, reply)) => {
                     mids = Mids::from_offer(&sdp);
+                    remote_relays = relays_in(&sdp);
                     let r = SdpOffer::from_sdp_string(&sdp).map_err(|e| format!("the other side's offer is not valid: {e}"))
                         .and_then(|o| rtc.sdp_api().accept_offer(o).map_err(|e| e.to_string()))
                         .map(|a| a.to_sdp_string());
                     let _ = reply.send(r);
                 }
                 Ok(Cmd::Remote(sdp, reply)) => {
+                    remote_relays = relays_in(&sdp);
                     let r = match (pending.take(), SdpAnswer::from_sdp_string(&sdp)) {
                         (Some(p), Ok(a)) => rtc.sdp_api().accept_answer(p, a).map_err(|e| e.to_string()),
                         (None, _) => Err("no offer is waiting for an answer".into()),
@@ -220,7 +257,13 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
         }
         let timeout = match rtc.poll_output() {
             Ok(Output::Timeout(t)) => t,
-            Ok(Output::Transmit(t)) => { let _ = sock.send_to(&t.contents, t.destination); continue; }
+            Ok(Output::Transmit(t)) => {
+                match relay.as_mut() {
+                    Some(r) if t.source == r.addr => r.send(&sock, t.destination, &t.contents),
+                    _ => { let _ = sock.send_to(&t.contents, t.destination); }
+                }
+                continue;
+            }
             Ok(Output::Event(e)) => {
                 match e {
                     Event::IceConnectionStateChange(s) => {
@@ -254,7 +297,7 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                         let _ = ev.send(Ev::Bitrate(estimate.as_u64()));
                     }
                     Event::PeerStats(s) => {
-                        let path = s.selected_candidate_pair.as_ref().map(|p| path_words(p.remote.addr.ip()));
+                        let path = s.selected_candidate_pair.as_ref().map(|p| path_of(p.local.addr, p.remote.addr, relay.as_ref().map(|r| r.addr), &remote_relays));
                         if let Some(p) = path { let _ = ev.send(Ev::Connected(p.into())); }
                         let _ = ev.send(Ev::Stats(json!({
                             "rttMs": s.rtt.map(|d| d.as_millis() as u64), "lossIn": s.ingress_loss_fraction, "lossOut": s.egress_loss_fraction,
@@ -268,6 +311,7 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
             }
             Err(e) => { reason = format!("network error: {e}"); break; }
         };
+        if let Some(r) = relay.as_mut() { r.tick(&sock); }
         let wait = timeout.saturating_duration_since(Instant::now());
         if wait.is_zero() {
             if rtc.handle_input(Input::Timeout(Instant::now())).is_err() { reason = "network error".into(); break; }
@@ -279,6 +323,13 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
         let input = match sock.recv_from(&mut buf) {
             Ok((n, source)) => {
                 buf.truncate(n);
+                if let Some(r) = relay.as_mut().filter(|r| r.server == source) {
+                    // From the TURN server: the other side's packet, or an answer to our requests.
+                    let Some((peer, data)) = r.receive(&sock, &buf) else { continue };
+                    let Ok(contents) = data.as_slice().try_into() else { continue };
+                    let _ = rtc.handle_input(Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source: peer, destination: r.addr, contents }));
+                    continue;
+                }
                 let Some(dest) = local else { continue };
                 match buf.as_slice().try_into() {
                     Ok(contents) => Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: SocketAddr::new(dest_ip(&rtc_hint(&source), dest), dest.port()), contents }),
@@ -293,6 +344,7 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
             continue;
         }
     }
+    if let Some(r) = relay.as_mut() { r.close(&sock); }
     let _ = ev.send(Ev::Closed(reason));
 }
 
@@ -320,13 +372,106 @@ mod tests {
     fn wait<T>(rx: &Receiver<T>) -> T {
         rx.recv_timeout(Duration::from_secs(5)).expect("timeout")
     }
+    /// A TURN server for tests (webrtc-rs's, independent of ours) on 127.0.0.1, on its own thread.
+    pub(crate) fn test_turn_server(port: u16) -> TurnCfg {
+        use ::turn::{auth::{generate_auth_key, AuthHandler}, relay::relay_static::RelayAddressGeneratorStatic, server::{config::{ConnConfig, ServerConfig}, Server}};
+        struct Users(Vec<u8>);
+        impl AuthHandler for Users {
+            fn auth_handle(&self, u: &str, _: &str, _: SocketAddr) -> Result<Vec<u8>, ::turn::Error> {
+                if u == "test" { Ok(self.0.clone()) } else { Err(::turn::Error::ErrFakeErr) }
+            }
+        }
+        // On an address the other side offers as a candidate, as a real relay's would be reachable.
+        let ip = local_ips().into_iter().find(|i| i.is_ipv4()).unwrap();
+        let (ready_tx, ready) = mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let conn = std::sync::Arc::new(tokio::net::UdpSocket::bind((ip, port)).await.unwrap());
+                let _server = Server::new(ServerConfig {
+                    conn_configs: vec![ConnConfig { conn, relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
+                        relay_address: ip, address: ip.to_string(), net: std::sync::Arc::new(webrtc_util::vnet::net::Net::new(None)) }) }],
+                    realm: "example.test".into(),
+                    auth_handler: std::sync::Arc::new(Users(generate_auth_key("test", "example.test", "CHANGE_ME"))),
+                    channel_bind_timeout: Duration::from_secs(0),
+                    alloc_close_notify: None,
+                }).await.unwrap();
+                ready_tx.send(()).unwrap();
+                std::future::pending::<()>().await;
+            });
+        });
+        ready.recv().unwrap();
+        TurnCfg { server: SocketAddr::new(ip, port).to_string(), user: "test".into(), pass: "CHANGE_ME".into() }
+    }
+
+    /// Offer, answer, and the events of both sides until both are connected; returns the paths.
+    fn connect_pair(a: &Session, b: &Session, ea: &Receiver<Ev>, eb: &Receiver<Ev>) -> (String, String) {
+        let (r, rr) = mpsc::channel();
+        a.tx.send(Cmd::Offer(r)).unwrap();
+        let offer = wait(&rr).unwrap();
+        let (r, rr) = mpsc::channel();
+        b.tx.send(Cmd::Answer(offer, r)).unwrap();
+        let answer = wait(&rr).unwrap();
+        let (r, rr) = mpsc::channel();
+        a.tx.send(Cmd::Remote(answer, r)).unwrap();
+        wait(&rr).unwrap();
+        // The path comes with the first statistics after connecting.
+        let path = |rx: &Receiver<Ev>| loop { match wait(rx) { Ev::Connected(p) if !p.is_empty() => break p, Ev::Closed(w) => panic!("closed: {w}"), Ev::Note(w) => eprintln!("note: {w}"), Ev::State(s) => eprintln!("state: {s}"), _ => {} } };
+        (path(ea), path(eb))
+    }
+
+    /// Forced relay: one side may only use the TURN relay. The call connects through it, says so,
+    /// and carries camera and screen frames both ways. A wrong password says so in words.
+    #[test]
+    fn a_call_forced_through_a_turn_relay() {
+        let turn = test_turn_server(47311);
+        let (ea_tx, ea) = mpsc::channel();
+        let (eb_tx, eb) = mpsc::channel();
+        let a = start(&NetCfg { ports: (47280, 47289), stun: vec![turn.server.clone()], turn: Some(turn.clone()), relay_only: true }, ea_tx).unwrap();
+        let b = start(&NetCfg { ports: (47280, 47289), ..Default::default() }, eb_tx).unwrap();
+        let (pa, pb) = connect_pair(&a, &b, &ea, &eb);
+        assert_eq!((pa.as_str(), pb.as_str()), ("relay", "relay"), "both sides see the relay");
+        let frame = |n: u8| { let mut f = vec![0x10, 0, 0, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00]; f.extend(std::iter::repeat_n(n, 1200)); f };
+        let (mut got_b, mut got_a) = (0, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut n = 0u8;
+        while (got_b < 3 || got_a < 3) && Instant::now() < deadline {
+            n = n.wrapping_add(1);
+            a.tx.send(Cmd::Video { data: frame(n), ts_us: n as u64 * 66_000, screen: true }).unwrap();
+            b.tx.send(Cmd::Video { data: frame(n), ts_us: n as u64 * 66_000, screen: false }).unwrap();
+            std::thread::sleep(Duration::from_millis(66));
+            while let Ok(e) = eb.try_recv() { if let Ev::Video { screen: true, .. } = e { got_b += 1 } }
+            while let Ok(e) = ea.try_recv() { if let Ev::Video { screen: false, .. } = e { got_a += 1 } }
+        }
+        assert!(got_b >= 3 && got_a >= 3, "through the relay: screen {got_b}, camera {got_a}");
+
+        let (e_tx, e) = mpsc::channel();
+        let bad = TurnCfg { pass: "wrong".into(), ..turn };
+        let r = start(&NetCfg { ports: (47280, 47289), stun: vec![], turn: Some(bad), relay_only: true }, e_tx);
+        assert!(r.is_err(), "no relay, no call");
+        let note = e.try_iter().find_map(|e| if let Ev::Note(w) = e { Some(w) } else { None }).unwrap();
+        assert!(note.contains("password was not accepted"), "{note}");
+    }
+
+    #[test]
+    fn stun_finds_the_mapped_address_and_says_when_a_server_does_not_answer() {
+        let turn = test_turn_server(47312);
+        let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
+        let g = turn::gather(&sock, &NetCfg { stun: vec![turn.server.clone(), "127.0.0.1:9".into()], ..Default::default() }, Duration::from_millis(1500));
+        let ip: SocketAddr = turn.server.parse().unwrap();
+        assert_eq!(g.mapped.map(|m| m.0), Some(SocketAddr::new(ip.ip(), sock.local_addr().unwrap().port())), "on this computer the mapped address is the socket's own");
+        assert_eq!(g.stun_ok, vec![turn.server.clone()]);
+        assert_eq!(g.problems, vec!["STUN server 127.0.0.1:9: no answer".to_string()]);
+    }
+
     /// Two sessions on this computer: offer, answer, connect, and numbered fake frames both ways.
     #[test]
     fn two_sessions_connect_and_carry_frames() {
         let (ea_tx, ea) = mpsc::channel();
         let (eb_tx, eb) = mpsc::channel();
-        let a = start((47290, 47299), ea_tx).unwrap();
-        let b = start((47290, 47299), eb_tx).unwrap();
+        let cfg = NetCfg { ports: (47290, 47299), ..Default::default() };
+        let a = start(&cfg, ea_tx).unwrap();
+        let b = start(&cfg, eb_tx).unwrap();
         assert_ne!(a.port, b.port);
         let (r, rr) = mpsc::channel();
         a.tx.send(Cmd::Offer(r)).unwrap();

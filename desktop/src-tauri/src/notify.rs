@@ -215,24 +215,6 @@ fn sound(n: &mut Notification, name: Option<&str>) {
     { let _ = (n, name); }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mute_keeps_every_alert_quiet() {
-        assert_eq!(alert_sound(true, "message"), None);
-        assert_eq!(alert_sound(true, "ringing"), None);
-    }
-
-    #[test]
-    fn sounds_match_the_kind_of_alert() {
-        assert_eq!(alert_sound(false, "message"), Some("message-new-instant"));
-        assert_eq!(alert_sound(false, "ringing"), Some("phone-incoming-call"));
-        assert_eq!(alert_sound(false, "ended"), None);
-    }
-}
-
 static SHARE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// While this computer shares its screen: a notification that stays, with Stop sharing. Linux only.
 pub fn sharing(app: &AppHandle, on: bool) {
@@ -264,4 +246,22 @@ pub fn sharing(app: &AppHandle, on: bool) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (app, on);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mute_keeps_every_alert_quiet() {
+        assert_eq!(alert_sound(true, "message"), None);
+        assert_eq!(alert_sound(true, "ringing"), None);
+    }
+
+    #[test]
+    fn sounds_match_the_kind_of_alert() {
+        assert_eq!(alert_sound(false, "message"), Some("message-new-instant"));
+        assert_eq!(alert_sound(false, "ringing"), Some("phone-incoming-call"));
+        assert_eq!(alert_sound(false, "ended"), None);
+    }
 }

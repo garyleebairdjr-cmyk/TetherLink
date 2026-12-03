@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo test --workspace
-node --test desktop/src/lib.test.js desktop/src/share.test.js desktop/src/demo/demo.test.js
+node --test desktop/src/lib.test.js desktop/src/share.test.js desktop/src/netvideo.test.js desktop/src/demo/demo.test.js
 # Demo mode's fictional data must pass the same check as the screenshots.
 python3 scripts/scrub-check.py demo/fixture.json
 cargo build -p tetherlink-core --example interop_server --example vpeer

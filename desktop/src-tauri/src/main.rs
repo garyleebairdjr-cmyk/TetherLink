@@ -863,6 +863,7 @@ fn start_video(app: &AppHandle, hub: &Arc<Hub>) {
         mdns: Default::default(),
         port: Default::default(),
         listen_error: Default::default(),
+        signal_url: Default::default(),
     });
     video_config(app, &cfg);
     // A second copy on this computer takes the port after the usual one unless told otherwise.
@@ -871,13 +872,24 @@ fn start_video(app: &AppHandle, hub: &Arc<Hub>) {
     video::cmds::start(app, peers.clone(), port);
     let handle = app.clone();
     let mut events = peers.events();
+    // The engine may wait for the network (STUN and TURN take up to 2.5 s), so it follows the
+    // signaling on its own thread, in order, and never holds up the async runtime.
+    #[cfg(target_os = "linux")]
+    let to_engine = {
+        let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+        let h = app.clone();
+        let _ = std::thread::Builder::new().name("tl-video-sig".into()).spawn(move || {
+            while let Ok(v) = rx.recv() { h.state::<video::cmds::Video>().engine.on_event(&v); }
+        });
+        tx
+    };
     tauri::async_runtime::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
         loop {
             match events.recv().await {
                 Ok(v) => {
                     #[cfg(target_os = "linux")]
-                    handle.state::<video::cmds::Video>().engine.on_event(&v);
+                    let _ = to_engine.send(v.clone());
                     if v["t"] == "vcall.incoming" {
                         show(&handle);
                     }
@@ -891,12 +903,34 @@ fn start_video(app: &AppHandle, hub: &Arc<Hub>) {
     });
 }
 /// Settings that the running video-call side follows at once.
-fn video_config(app: &AppHandle, c: &config::Config) {
+pub(crate) fn video_config(app: &AppHandle, c: &config::Config) {
     let Some(v) = app.try_state::<video::cmds::Video>() else { return };
     v.peers.log_unknown.store(c.log_unknown_callers, Ordering::SeqCst);
+    v.peers.lan_only.store(c.lan_only, Ordering::SeqCst);
+    // Tests only: calls set up through the signaling server even when a direct way exists.
+    if video::cmds::selftest().is_some() && std::env::var_os("TETHERLINK_SIGNAL_ONLY").is_some() {
+        v.peers.signal_only.store(true, Ordering::SeqCst);
+    }
+    // The signaling server: reconnect only when it changed.
+    let url = if c.lan_only { None } else { tetherlink_core::signal::SignalUrl::parse(&c.signal_server).ok() };
+    {
+        let mut cur = v.signal_url.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur != url {
+            *cur = url.clone();
+            let p = v.peers.clone();
+            tauri::async_runtime::spawn(async move { p.set_signal(url) });
+        }
+    }
     #[cfg(target_os = "linux")]
     {
-        *v.engine.ports.lock().unwrap_or_else(|e| e.into_inner()) = (c.ice_port_min, c.ice_port_max);
+        let dir = app.state::<Settings>().dir.clone();
+        let (user, pass) = video::cmds::turn_login(&dir);
+        let mut n = v.engine.net.lock().unwrap_or_else(|e| e.into_inner());
+        n.ports = (c.ice_port_min, c.ice_port_max);
+        n.stun = if c.lan_only { vec![] } else { c.stun_servers.clone() };
+        n.turn = (!c.lan_only && !c.turn_server.is_empty()).then(|| video::rtc::TurnCfg { server: c.turn_server.clone(), user, pass });
+        n.relay_only = c.relay_only && n.turn.is_some();
+        drop(n);
         *v.engine.sound.lock().unwrap_or_else(|e| e.into_inner()) =
             if video::cmds::fake_media() { video::engine::Sound::Synthetic } else { video::engine::Sound::Real(call_opts(c)) };
     }
@@ -971,7 +1005,8 @@ fn main() {
             video::cmds::vc_pair_open, video::cmds::vc_pair_close, video::cmds::vc_pair_answer, video::cmds::vc_pair_link, video::cmds::vc_pair_code,
             video::cmds::vc_nearby, video::cmds::vc_call, video::cmds::vc_accept, video::cmds::vc_decline, video::cmds::vc_hangup, video::cmds::vc_sdp,
             video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe, video::cmds::vc_share_asking, video::cmds::vc_sharing, video::cmds::vc_share_stop,
-            video::cmds::vc_subscribe, video::cmds::vc_sound_again, video::cmds::vc_selftest_report
+            video::cmds::vc_subscribe, video::cmds::vc_sound_again, video::cmds::vc_selftest_report,
+            video::cmds::vc_net_state, video::cmds::vc_turn_login, video::cmds::vc_net_test, video::cmds::vc_ice
         ])
         .setup(|app| {
             // Asked to quit, but no copy was running: there is nothing to do.

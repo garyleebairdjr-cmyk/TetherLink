@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "tauri": "tauri",
-    "test": "node --test src/lib.test.js src/share.test.js src/demo/demo.test.js"
+    "test": "node --test src/lib.test.js src/share.test.js src/netvideo.test.js src/demo/demo.test.js"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.2",

@@ -151,6 +151,7 @@ const C = {
   vc_extra: () => {}, vc_media_up: () => {}, vc_mute: () => {}, vc_level: () => null, vc_frame: () => {}, vc_keyframe: () => {},
   vc_subscribe: () => {}, vc_sound_again: () => {}, vc_selftest_report: () => {},
   vc_share_asking: () => {}, vc_sharing: () => {}, vc_share_stop: () => {},
+  vc_net_state: () => ({ signal: { state: 'off' }, turnUser: '', turnPass: false }), vc_turn_login: () => {}, vc_net_test: () => 'STUN reached: stun.example.test.', vc_ice: () => ({ config: {}, login: {} }),
   // Call audio.
   audio_devices: () => ({ mics: [{ name: 'demo_mic_builtin', label: 'Built-in Microphone' }, { name: 'demo_mic_usb', label: 'USB Headset Microphone' }],
     speakers: [{ name: 'demo_spk_builtin', label: 'Built-in Speakers' }, { name: 'demo_spk_usb', label: 'USB Headset' }], phone: true,
