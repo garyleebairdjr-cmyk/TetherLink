@@ -1,5 +1,5 @@
 {
   "identifier": "main",
-  "windows": ["main"],
+  "windows": ["main", "sharebar"],
   "permissions": ["core:event:default", "core:app:default"]
 }

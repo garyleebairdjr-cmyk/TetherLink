@@ -17,7 +17,8 @@ pub enum Sound {
 }
 
 pub type Ui = Arc<dyn Fn(Value) + Send + Sync>;
-/// Encoded video for the webview: one byte (1 = keyframe), 8 bytes RTP time at 90 kHz, the frame.
+/// Encoded video for the webview: one byte of flags (1 = keyframe, 2 = shared screen rather than
+/// camera), 8 bytes RTP time at 90 kHz, the frame.
 pub type Sink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 
 struct Live {
@@ -132,11 +133,11 @@ impl Engine {
                         (self.ui)(json!({"t":"vcall.path","room":r,"words":format!("Connected directly over {path}")}));
                     }
                 }
-                rtc::Ev::Video { data, key, ts90 } => {
+                rtc::Ev::Video { data, key, ts90, screen } => {
                     self.first(&room);
                     if let Some(s) = lock(&self.sink).clone() {
                         let mut f = Vec::with_capacity(data.len() + 9);
-                        f.push(key as u8);
+                        f.push(key as u8 | (screen as u8) << 1);
                         f.extend_from_slice(&ts90.to_be_bytes());
                         f.extend_from_slice(&data);
                         s(f);
@@ -149,7 +150,7 @@ impl Engine {
                         if let Some(a) = &live.audio { a.received(ts48, data); } else if let Some(t) = &live.tone { t.received(ts48, data); }
                     }
                 }
-                rtc::Ev::KeyframeWanted => (self.ui)(json!({"t":"vcall.keyframe","room":r})),
+                rtc::Ev::KeyframeWanted(screen) => (self.ui)(json!({"t":"vcall.keyframe","room":r,"screen":screen})),
                 rtc::Ev::Bitrate(b) => (self.ui)(json!({"t":"vcall.bitrate","room":r,"bps":b})),
                 rtc::Ev::Stats(mut s) => {
                     if let Some(live) = lock(&self.live).as_ref() {
@@ -221,15 +222,15 @@ impl Engine {
         self.start(room)?;
         if self.peers.accept(&room, audio_only) { Ok(()) } else { self.stop(&room); Err("The call is no longer there.".into()) }
     }
-    /// One encoded frame from the webview's encoder.
-    pub fn frame(&self, data: Vec<u8>, ts_us: u64) {
+    /// One encoded frame from the webview's camera or screen encoder.
+    pub fn frame(&self, data: Vec<u8>, ts_us: u64, screen: bool) {
         if let Some(l) = lock(&self.live).as_ref() {
-            let _ = l.net.tx.send(rtc::Cmd::Video { data, ts_us });
+            let _ = l.net.tx.send(rtc::Cmd::Video { data, ts_us, screen });
         }
     }
-    pub fn want_keyframe(&self) {
+    pub fn want_keyframe(&self, screen: bool) {
         if let Some(l) = lock(&self.live).as_ref() {
-            let _ = l.net.tx.send(rtc::Cmd::WantKeyframe);
+            let _ = l.net.tx.send(rtc::Cmd::WantKeyframe(screen));
         }
     }
     pub fn mute(&self, on: bool) {
@@ -341,8 +342,8 @@ mod tests {
         ui_until(&b.ui, "vcall.media").await;
         let setup = t0.elapsed();
         for n in 1..=30u8 {
-            a.engine.frame(frame(n, n == 1), n as u64 * 33_333);
-            b.engine.frame(frame(100 + n, n == 1), n as u64 * 33_333);
+            a.engine.frame(frame(n, n == 1), n as u64 * 33_333, false);
+            b.engine.frame(frame(100 + n, n == 1), n as u64 * 33_333, false);
             tokio::time::sleep(Duration::from_millis(33)).await;
         }
         let got_b: Vec<Vec<u8>> = b.frames.try_iter().collect();
@@ -357,6 +358,56 @@ mod tests {
         until(&mut ea, "vcall.ended").await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!a.engine.in_call() && !b.engine.in_call(), "both sides let go of the network");
+    }
+
+    /// A shared screen (a synthetic pattern's frames, numbered) travels beside the camera on its own
+    /// track, ends when the sharer stops, and a second share can start in the same call.
+    #[tokio::test]
+    async fn a_shared_screen_arrives_apart_from_the_camera_stops_and_starts_again() {
+        let (a, b) = pair().await;
+        let (mut ea, mut eb) = (a.peers.events(), b.peers.events());
+        let fp_b = b.peers.hub.identity.fingerprint();
+        let room = room_from(&a.peers.call(&fp_b, "video").await.unwrap()).unwrap();
+        until(&mut eb, "vcall.incoming").await;
+        b.engine.accept(room, false).unwrap();
+        ui_until(&a.ui, "vcall.media").await;
+        ui_until(&b.ui, "vcall.media").await;
+        let flags = |f: &Vec<u8>| (f[0] & 1 == 1, f[0] & 2 == 2);
+        // Asking first, as the window does while the system picker is open.
+        assert!(a.peers.send_extra(&room, json!({"t":"video.share","state":"asking"})));
+        assert_eq!(until(&mut eb, "vcall.share").await["state"], "asking");
+        for round in 0..2u8 {
+            assert!(a.peers.send_extra(&room, json!({"t":"video.share","state":"on","w":1280,"h":720})));
+            assert_eq!(until(&mut eb, "vcall.share").await["state"], "on");
+            let base = 50 * round;
+            for n in 1..=20u8 {
+                a.engine.frame(frame(n, n % 10 == 1), n as u64 * 66_666, false);
+                a.engine.frame(frame(100 + base + n, n == 1), n as u64 * 66_666, true);
+                tokio::time::sleep(Duration::from_millis(33)).await;
+            }
+            // Everything sent, including what the pacer still holds, until 400 ms pass with nothing.
+            let mut got: Vec<Vec<u8>> = Vec::new();
+            let mut quiet = Instant::now();
+            while quiet.elapsed() < Duration::from_millis(400) {
+                let more: Vec<Vec<u8>> = b.frames.try_iter().collect();
+                if !more.is_empty() { quiet = Instant::now(); got.extend(more); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let screen: Vec<u8> = got.iter().filter(|f| flags(f).1).map(|f| f[20]).collect();
+            let camera: Vec<u8> = got.iter().filter(|f| !flags(f).1).map(|f| f[20]).collect();
+            assert!(screen.len() >= 15, "share {round}: screen frames arrived: {screen:?}");
+            assert_eq!(screen[0], 101 + base, "share {round} starts with its first frame");
+            assert!(flags(got.iter().find(|f| flags(f).1).unwrap()).0, "share {round} starts with a keyframe");
+            assert!(screen.windows(2).all(|w| w[1] > w[0]), "in order: {screen:?}");
+            assert!(camera.iter().all(|&n| n <= 20) && camera.len() >= 15, "the camera is separate: {camera:?}");
+            // Stop: the window stops sending and says so; nothing more arrives on the screen track.
+            assert!(a.peers.send_extra(&room, json!({"t":"video.share","state":"off"})));
+            assert_eq!(until(&mut eb, "vcall.share").await["state"], "off");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(b.frames.try_iter().all(|f| !flags(&f).1), "no screen frames after the stop");
+        }
+        a.peers.hangup(&room);
+        until(&mut ea, "vcall.ended").await;
     }
 
     #[tokio::test]

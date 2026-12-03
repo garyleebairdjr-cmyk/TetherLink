@@ -61,6 +61,12 @@ pub struct Config {
     pub video_e2ee: bool,
     /// Note "unknown caller, ignored" in the system log when a stranger tries to call.
     pub log_unknown_callers: bool,
+    /// Screen sharing: pictures per second (5 to 30).
+    pub share_fps: u32,
+    /// Screen sharing: largest picture sent, 720, 1080 or 1440 lines.
+    pub share_max_res: u32,
+    /// Screen sharing: show the mouse pointer in the shared picture.
+    pub share_cursor: bool,
 }
 
 /// Clears matching phone notifications. The most specific rule wins: app and kind, then app, then kind.
@@ -85,6 +91,7 @@ impl Default for Config {
             echo_reduce: "normal".into(), answer_with: "ask".into(), noise_level: "low".into(), mic_ducking: true, auto_gain: true, call_delay_ms: 40, auto_dismiss: vec![], learn_patterns: true,
             peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),
             video_start_camera: true, video_max_res: 720, video_e2ee: true, log_unknown_callers: true,
+            share_fps: 15, share_max_res: 1080, share_cursor: true,
         }
     }
 }
@@ -135,8 +142,11 @@ impl Config {
         if self.video_camera.chars().count() > 200 || self.video_camera.chars().any(char::is_control) {
             return Err("Unknown camera".into());
         }
-        if ![360, 540, 720, 1080].contains(&self.video_max_res) {
+        if ![360, 540, 720, 1080].contains(&self.video_max_res) || ![720, 1080, 1440].contains(&self.share_max_res) {
             return Err("Unknown picture size".into());
+        }
+        if !(5..=30).contains(&self.share_fps) {
+            return Err("Choose 5 to 30 pictures per second for screen sharing".into());
         }
         if self.auto_dismiss.len() > 300 {
             return Err("Too many auto-dismiss rules".into());
@@ -248,8 +258,10 @@ mod tests {
         }
         let v = Config::load(&[sys.clone(), w("video", r#"{"video_max_res": 1080, "video_camera": "Front Camera (2)", "ice_port_min": 50100, "ice_port_max": 50199}"#)]);
         assert_eq!((v.video_max_res, v.video_camera.as_str(), v.peer_port, v.video_e2ee, v.video_start_camera), (1080, "Front Camera (2)", 47111, true, true));
+        assert_eq!((v.share_fps, v.share_max_res, v.share_cursor), (15, 1080, true));
         for bad in [r#"{"peer_port": 50000}"#, r#"{"peer_port": 22}"#, r#"{"video_max_res": 4320}"#, r#"{"ice_port_min": 47300, "ice_port_max": 47200}"#,
-                    r#"{"ice_port_min": 2000, "ice_port_max": 9000}"#, r#"{"video_camera": "a\nb"}"#] {
+                    r#"{"ice_port_min": 2000, "ice_port_max": 9000}"#, r#"{"video_camera": "a\nb"}"#,
+                    r#"{"share_fps": 60}"#, r#"{"share_fps": 2}"#, r#"{"share_max_res": 2160}"#] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).video_max_res, 720, "{bad}");
         }
         c.save(&d).unwrap();

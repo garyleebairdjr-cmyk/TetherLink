@@ -2,7 +2,7 @@
 //! encoded frames between the webview and the call's network side.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tauri::{ipc::Request, AppHandle, Manager, State};
 use tetherlink_core::{pairing::unb64_32, peer, vlink::{room_from, Peers}};
 
@@ -27,6 +27,17 @@ fn parse_room(s: &str) -> Res<peer::Room> {
     room_from(s).ok_or_else(|| "Unknown call".to_string())
 }
 
+/// "wayland" or "x11" on Linux (screen sharing goes through the system's picker on both), else "".
+pub fn session_type() -> String {
+    if !cfg!(target_os = "linux") { return String::new() }
+    match std::env::var("XDG_SESSION_TYPE").unwrap_or_default().as_str() {
+        "wayland" => "wayland".into(),
+        "x11" => "x11".into(),
+        _ if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|w| !w.is_empty()) => "wayland".into(),
+        _ => "x11".into(),
+    }
+}
+
 /// "native" where the call's network side runs in Rust (Linux), "browser" where the webview's own
 /// WebRTC does it (Windows, macOS).
 pub fn engine_kind() -> &'static str {
@@ -39,7 +50,8 @@ pub fn vc_info(v: V, s: State<crate::Settings>) -> Value {
     let c = s.cfg.borrow().clone();
     json!({"engine": engine_kind(), "short": peer::short_fp(&me), "port": *lock(&v.port), "error": *lock(&v.listen_error),
            "addrs": *lock(&v.peers.addrs), "pairing": v.peers.pairing_open(), "e2ee": c.video_e2ee, "startCamera": c.video_start_camera,
-           "camera": c.video_camera, "maxRes": c.video_max_res, "fakeMedia": fake_media(), "selftest": selftest()})
+           "camera": c.video_camera, "maxRes": c.video_max_res, "fakeMedia": fake_media(), "selftest": selftest(),
+           "share": {"fps": c.share_fps, "maxRes": c.share_max_res, "cursor": c.share_cursor}, "session": session_type()})
 }
 /// Two copies on one computer and tests use a test pattern and a tone, never the camera or microphone.
 pub fn fake_media() -> bool {
@@ -55,6 +67,8 @@ pub fn selftest() -> Option<String> {
 pub fn vc_selftest_report(report: Value) {
     if selftest().is_some() {
         println!("SELFTEST {report}");
+        // The self-test is over: this copy quits by itself.
+        std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_millis(500)); std::process::exit(0) });
     }
 }
 #[tauri::command]
@@ -177,28 +191,86 @@ pub fn vc_level(_v: V) -> Option<f32> {
     #[cfg(not(target_os = "linux"))]
     None
 }
-/// One encoded VP8 frame from the webview, as raw bytes; header x-ts is its time in microseconds.
+/// One encoded VP8 frame from the webview, as raw bytes; header x-ts is its time in microseconds,
+/// x-screen is "1" for the shared screen.
 #[tauri::command]
 pub fn vc_frame(_v: V, request: Request) -> Res<()> {
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("expected raw bytes".into()) };
-    let _ts: u64 = request.headers().get("x-ts").and_then(|h| h.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let h = |k: &str| request.headers().get(k).and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
+    let _ts: u64 = h("x-ts").parse().unwrap_or(0);
+    let _screen = h("x-screen") == "1";
     #[cfg(target_os = "linux")]
-    _v.engine.frame(data.clone(), _ts);
+    _v.engine.frame(data.clone(), _ts, _screen);
     let _ = data;
     Ok(())
 }
 #[tauri::command]
-pub fn vc_keyframe(_v: V) {
+pub fn vc_keyframe(_v: V, screen: Option<bool>) {
     #[cfg(target_os = "linux")]
-    _v.engine.want_keyframe();
+    _v.engine.want_keyframe(screen.unwrap_or(false));
+    let _ = screen;
 }
-/// Where the other side's encoded frames go: 1 byte keyframe flag, 8 bytes RTP time (90 kHz), the frame.
+/// Where the other side's encoded frames go: 1 byte of flags (1 keyframe, 2 shared screen), 8 bytes
+/// RTP time (90 kHz), the frame.
 #[tauri::command]
 pub fn vc_subscribe(_v: V, channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) {
     #[cfg(target_os = "linux")]
     _v.engine.set_sink(Some(Arc::new(move |f| { let _ = channel.send(tauri::ipc::InvokeResponseBody::Raw(f)); })));
     #[cfg(not(target_os = "linux"))]
     let _ = channel;
+}
+
+/// Set just before the window asks for a screen share; the webview's permission check takes it, so
+/// a share can never start without the Share screen button (and then the system's picker).
+pub static SHARE_ASKED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn vc_share_asking() {
+    SHARE_ASKED.store(true, Ordering::SeqCst);
+}
+/// This computer started or stopped sharing: the "You are sharing" bar above other windows, a
+/// notification that stays, and Stop sharing in the tray. Each one stops the share.
+#[tauri::command(async)]
+pub fn vc_sharing(app: AppHandle, on: bool) {
+    if !on { SHARE_ASKED.store(false, Ordering::SeqCst); }
+    crate::notify::sharing(&app, on);
+    if let (Some(t), Ok(m)) = (app.tray_by_id("tray"), crate::tray_menu(&app, on)) {
+        let _ = t.set_menu(Some(m));
+    }
+    let bar = app.get_webview_window("sharebar");
+    match (on, bar) {
+        (true, None) => {
+            let b = tauri::WebviewWindowBuilder::new(&app, "sharebar", tauri::WebviewUrl::App("index.html".into()))
+                .initialization_script("window.__TETHERLINK_BAR__ = 'share'")
+                .title("You are sharing your screen")
+                .inner_size(360.0, 52.0)
+                .decorations(false)
+                .always_on_top(true)
+                .visible_on_all_workspaces(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .disable_drag_drop_handler()
+                .build();
+            match b {
+                Ok(w) => {
+                    if let Ok(Some(m)) = w.primary_monitor() {
+                        let (sz, sc) = (m.size(), m.scale_factor());
+                        let x = (sz.width as f64 / sc - 360.0) / 2.0;
+                        let _ = w.set_position(tauri::LogicalPosition::new(x.max(0.0), 36.0));
+                    }
+                }
+                Err(e) => eprintln!("video: no sharing bar: {e}"),
+            }
+        }
+        (false, Some(w)) => { let _ = w.close(); }
+        _ => {}
+    }
+}
+/// Stop sharing from the bar (the call window and the tray do the same).
+#[tauri::command]
+pub fn vc_share_stop(app: AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit("hub", json!({"t":"vcall.share.stop"}));
 }
 
 /// Starts listening for contacts and follows their events. Called once at startup.

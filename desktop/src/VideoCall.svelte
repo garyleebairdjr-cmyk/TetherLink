@@ -1,17 +1,21 @@
 <script>
   // The incoming-call screen and the call screen for video and audio calls with contacts.
   import { app, saveConfig, call } from './state.svelte.js'
-  import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration } from './video.svelte.js'
+  import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration, toggleShare, endShare } from './video.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
-  let remote = $state(), self = $state(), remoteVideo = $state(), selfVideo = $state(), stage = $state()
+  let remote = $state(), self = $state(), remoteVideo = $state(), selfVideo = $state(), stage = $state(), shareCanvas = $state(), shareVideo = $state()
   let full = $state(false), devices = $state(null), menu = $state(false)
   let pos = $state({ right: 16, bottom: 96 }), drag = null
   const c = $derived(vc.call)
   const i = $derived(vc.incoming)
   const secs = $derived(c?.since ? Math.floor((app.now - c.since) / 1000) : 0)
   const browser = $derived(vc.info?.engine === 'browser')
-  $effect(() => { surfaces.remote = remote ?? null; surfaces.self = self ?? null; surfaces.remoteVideo = remoteVideo ?? null; surfaces.selfVideo = selfVideo ?? null })
+  $effect(() => { surfaces.remote = remote ?? null; surfaces.self = self ?? null; surfaces.remoteVideo = remoteVideo ?? null; surfaces.selfVideo = selfVideo ?? null; surfaces.share = shareCanvas ?? null; surfaces.shareVideo = shareVideo ?? null })
+  const sh = $derived(c?.share)
+  // The other side's share fills the call; their camera becomes a small tile with their name.
+  const showShare = $derived(sh?.remote === 'on' && sh.viewing)
+  const shareNote = $derived(sh && sh.note && (sh.remote === 'asking' || app.now - sh.noteAt < 6000) ? sh.note : '')
   $effect(() => { if (!c) { full = false; menu = false } })
   async function openMenu() {
     menu = !menu
@@ -42,6 +46,7 @@
     if (k === 'm') setMic(!c.mic)
     else if (k === 'v' && !c.audioOnly) setCam(!c.cam)
     else if (k === 'f') toggleFull()
+    else if (k === 's' && c.phase === 'connected') toggleShare()
     else if (e.ctrlKey && e.shiftKey && k === 'h') hangUp()
     else return
     e.preventDefault()
@@ -64,17 +69,34 @@
 {/if}
 {#if c}
   <div class="call" class:full bind:this={stage} role="region" aria-label={`Call with ${c.name}`}>
+    {#if sh.mine === 'on'}
+      <div class="sharing" role="status"><span class="dot" aria-hidden="true"></span> You are sharing your screen with {c.name}<button onclick={endShare}>Stop sharing</button></div>
+    {:else if sh.mine === 'asking'}
+      <div class="sharing asking" role="status">Choose a window or screen in the system's window, or cancel there.</div>
+    {/if}
     <div class="top">
       <span class="lock" title="Encrypted end to end. The keys are bound to the identities you paired, and only your two devices have them."><Icon name="lock" size={16} /> Encrypted</span>
       <b>{c.name}</b>
       <span aria-live="polite">{c.since && c.phase === 'connected' && !c.hold ? duration(secs) : c.words}</span>
       {#if c.path && c.phase === 'connected'}<span class="dim">{c.path}</span>{/if}
     </div>
-    <div class="remote">
+    <div class="area">
+    {#if sh.remote === 'on'}
+      <div class="share" class:hide={!sh.viewing} role="img" aria-label={`${c.name}'s screen`}>
+        {#if browser}<video bind:this={shareVideo} autoplay playsinline muted></video>{:else}<canvas bind:this={shareCanvas}></canvas>{/if}
+        <span class="label">{c.name}’s screen</span>
+        <button class="viewbtn" onclick={() => (sh.viewing = false)} title="Hide the share here; {c.name} keeps sharing">Stop viewing</button>
+      </div>
+      {#if !sh.viewing}<button class="chip" onclick={() => (sh.viewing = true)}><Icon name="screen" size={16} /> {c.name} is sharing their screen · View</button>{/if}
+    {/if}
+    {#if shareNote}<div class="note" role="status" aria-live="polite">{shareNote}</div>{/if}
+    <div class="remote" class:tile={showShare}>
       {#if browser}<video bind:this={remoteVideo} autoplay playsinline class:hide={!c.remote.cam || c.audioOnly}></video>
       {:else}<canvas bind:this={remote} class:hide={!c.remote.cam || c.audioOnly || c.phase !== 'connected'} aria-label={`${c.name}'s camera`}></canvas>{/if}
-      {#if !c.remote.cam || c.audioOnly || c.phase !== 'connected'}<div class="still"><Avatar name={c.name} size={120} /><p>{c.phase !== 'connected' ? c.words : c.remote.cam ? '' : `${c.name}’s camera is off`}</p></div>{/if}
+      {#if !c.remote.cam || c.audioOnly || c.phase !== 'connected'}<div class="still"><Avatar name={c.name} size={showShare ? 48 : 120} />{#if !showShare}<p>{c.phase !== 'connected' ? c.words : c.remote.cam ? '' : `${c.name}’s camera is off`}</p>{/if}</div>{/if}
+      {#if showShare}<span class="label">{c.name}</span>{/if}
       {#if !c.remote.mic && c.phase === 'connected'}<span class="badge"><Icon name="micoff" size={16} /> {c.name} is muted</span>{/if}
+    </div>
     </div>
     {#if !c.audioOnly}
       <div class="self" style:right="{pos.right}px" style:bottom="{pos.bottom}px" class:off={!c.cam} onpointerdown={down} onpointermove={move} onpointerup={() => (drag = null)} role="img" aria-label="Your camera, drag to move">
@@ -85,7 +107,7 @@
     <div class="bar" role="toolbar" aria-label="Call controls">
       <button class="ctl" class:offc={!c.mic} aria-pressed={!c.mic} onclick={() => setMic(!c.mic)} title="Mute (M)"><Icon name={c.mic ? 'mic' : 'micoff'} size={24} /><span>{c.mic ? 'Mute' : 'Unmute'}</span></button>
       {#if !c.audioOnly}<button class="ctl" class:offc={!c.cam} aria-pressed={!c.cam} onclick={() => setCam(!c.cam)} title="Camera (V)"><Icon name={c.cam ? 'video' : 'videooff'} size={24} /><span>{c.cam ? 'Camera off' : 'Camera on'}</span></button>{/if}
-      <button class="ctl" disabled title="Screen sharing comes in a later version"><Icon name="screen" size={24} /><span>Share screen</span></button>
+      <button class="ctl" class:live={sh.mine === 'on'} aria-pressed={sh.mine === 'on'} disabled={c.phase !== 'connected' || sh.mine === 'asking'} onclick={toggleShare} title={sh.mine === 'on' ? 'Stop sharing (S)' : 'Share a window or your screen (S). The system asks which.'}><Icon name="screen" size={24} /><span>{sh.mine === 'on' ? 'Stop sharing' : sh.mine === 'asking' ? 'Choosing…' : 'Share screen'}</span></button>
       <button class="ctl" aria-expanded={menu} onclick={openMenu} title="Camera, microphone and speaker"><Icon name="gear" size={24} /><span>Devices</span></button>
       {#if !c.audioOnly}<button class="ctl" aria-pressed={full} onclick={toggleFull} title="Full screen (F)"><Icon name="full" size={24} /><span>{full ? 'Exit full screen' : 'Full screen'}</span></button>{/if}
       <button class="ctl hang" onclick={hangUp} title="Hang up (Ctrl+Shift+H)"><Icon name="phone" size={24} /><span>Hang up</span></button>
@@ -113,7 +135,21 @@
   .call { position: fixed; inset: 0; z-index: 15; background: #10131d; color: #fff; display: flex; flex-direction: column; }
   .top { display: flex; gap: 14px; align-items: center; padding: 12px 18px; font-size: 15px; } .top .dim { opacity: .7; font-size: 13px; }
   .lock { display: inline-flex; gap: 4px; align-items: center; background: #ffffff1a; border-radius: 99px; padding: 3px 10px; font-size: 13px; }
-  .remote { flex: 1; position: relative; display: grid; place-items: center; min-height: 0; }
+  .area { flex: 1; position: relative; display: grid; min-height: 0; }
+  .remote { position: relative; display: grid; place-items: center; min-height: 0; grid-area: 1 / 1; }
+  .remote.tile { position: absolute; left: 16px; top: 16px; width: 240px; height: 135px; border-radius: 12px; overflow: hidden; background: #222; box-shadow: 0 4px 16px #0008; z-index: 2; }
+  .share { grid-area: 1 / 1; position: relative; display: grid; place-items: center; min-height: 0; background: #000; }
+  .share canvas, .share video { width: 100%; height: 100%; object-fit: contain; }
+  .label { position: absolute; left: 8px; bottom: 8px; background: #000a; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+  .share .label { left: 16px; bottom: 16px; font-size: 14px; }
+  .viewbtn { position: absolute; right: 16px; top: 16px; border: 0; border-radius: 10px; padding: 8px 12px; background: #000b; color: #fff; }
+  .chip { position: absolute; right: 16px; top: 16px; z-index: 3; border: 0; border-radius: 99px; padding: 8px 14px; background: #ffffff26; color: #fff; display: inline-flex; gap: 6px; align-items: center; }
+  .note { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); z-index: 3; background: #000c; border-radius: 99px; padding: 8px 16px; font-size: 15px; }
+  .sharing { display: flex; gap: 10px; align-items: center; justify-content: center; background: #c62828; color: #fff; font-weight: 600; padding: 8px 12px; }
+  .sharing.asking { background: #6b4b00; font-weight: 500; }
+  .sharing button { border: 0; border-radius: 8px; padding: 6px 12px; background: #fff; color: #c62828; font-weight: 700; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+  .live { background: #c62828; }
   .remote canvas, .remote video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; } .hide { display: none; }
   .still { position: absolute; display: grid; justify-items: center; gap: 12px; } .still p { margin: 0; font-size: 18px; }
   .badge { position: absolute; left: 16px; bottom: 16px; background: #000a; border-radius: 99px; padding: 4px 10px; display: inline-flex; gap: 6px; align-items: center; }

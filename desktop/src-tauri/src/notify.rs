@@ -79,7 +79,8 @@ static VCALL_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 /// A video or audio call from a contact: a notification that rings until it is answered or ends.
 pub fn video(app: &AppHandle, v: &Value) {
     let t = v["t"].as_str().unwrap_or("").to_string();
-    if !["vcall.incoming", "vcall.ended", "vcall.media"].contains(&t.as_str()) {
+    // Self-test copies run in a hidden display; their notifications would reach the real desktop.
+    if !["vcall.incoming", "vcall.ended", "vcall.media"].contains(&t.as_str()) || crate::video::cmds::selftest().is_some() {
         return;
     }
     let cfg = app.state::<crate::Settings>().cfg.borrow().clone();
@@ -230,4 +231,37 @@ mod tests {
         assert_eq!(alert_sound(false, "ringing"), Some("phone-incoming-call"));
         assert_eq!(alert_sound(false, "ended"), None);
     }
+}
+
+static SHARE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// While this computer shares its screen: a notification that stays, with Stop sharing. Linux only.
+pub fn sharing(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "linux")]
+    if crate::video::cmds::selftest().is_none() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let mut n = Notification::new();
+            n.appname("Tether Link").icon("tether-link");
+            let id = SHARE_ID.swap(0, Ordering::SeqCst);
+            if !on {
+                if id != 0 {
+                    n.id(id);
+                    let _ = n.summary("You stopped sharing your screen").timeout(2000).show();
+                }
+                return;
+            }
+            n.summary("You are sharing your screen").body("The other person in the call can see it.").timeout(0)
+                .hint(notify_rust::Hint::Resident(true)).action("stop", "Stop sharing").action("default", "Open");
+            if let Ok(h) = n.show() {
+                let mine = h.id();
+                SHARE_ID.store(mine, Ordering::SeqCst);
+                h.wait_for_action(|a| {
+                    if SHARE_ID.load(Ordering::SeqCst) != mine { return }
+                    if a == "stop" { let _ = app.emit("hub", json!({"t":"vcall.share.stop"})); } else { crate::show(&app); }
+                });
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, on);
 }

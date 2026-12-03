@@ -150,6 +150,7 @@ const C = {
   vc_call: () => { throw new Error('Not in the demo') }, vc_accept: () => {}, vc_decline: () => {}, vc_hangup: () => {}, vc_sdp: () => {},
   vc_extra: () => {}, vc_media_up: () => {}, vc_mute: () => {}, vc_level: () => null, vc_frame: () => {}, vc_keyframe: () => {},
   vc_subscribe: () => {}, vc_sound_again: () => {}, vc_selftest_report: () => {},
+  vc_share_asking: () => {}, vc_sharing: () => {}, vc_share_stop: () => {},
   // Call audio.
   audio_devices: () => ({ mics: [{ name: 'demo_mic_builtin', label: 'Built-in Microphone' }, { name: 'demo_mic_usb', label: 'USB Headset Microphone' }],
     speakers: [{ name: 'demo_spk_builtin', label: 'Built-in Speakers' }, { name: 'demo_spk_usb', label: 'USB Headset' }], phone: true,

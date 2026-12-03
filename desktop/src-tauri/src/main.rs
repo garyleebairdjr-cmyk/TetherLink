@@ -905,6 +905,25 @@ fn video_config(app: &AppHandle, c: &config::Config) {
 /// ever shows Tether Link's own pages, so the camera is allowed; the microphone is not, because
 /// call sound goes through this program's own echo canceller instead.
 #[cfg(target_os = "linux")]
+fn is_for_display(m: &webkit2gtk::UserMediaPermissionRequest) -> bool {
+    use webkit2gtk::glib::translate::ToGlibPtr;
+    // SAFETY: a valid request object for the duration of the call; the function only reads it.
+    unsafe { webkit2gtk::ffi::webkit_user_media_permission_is_for_display_device(m.to_glib_none().0) != 0 }
+}
+
+/// The tray's menu; while this computer shares its screen it starts with Stop sharing.
+pub fn tray_menu(app: &AppHandle, sharing: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let open_i = MenuItem::with_id(app, "open", "Open Tether Link", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    if sharing {
+        let stop = MenuItem::with_id(app, "stopshare", "Stop sharing your screen", true, None::<&str>)?;
+        Menu::with_items(app, &[&stop, &open_i, &quit_i])
+    } else {
+        Menu::with_items(app, &[&open_i, &quit_i])
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn camera_in_webview(win: &tauri::WebviewWindow) -> tauri::Result<()> {
     let fake = video::cmds::fake_media();
     win.with_webview(move |wv| {
@@ -916,6 +935,11 @@ fn camera_in_webview(win: &tauri::WebviewWindow) -> tauri::Result<()> {
         }
         v.connect_permission_request(move |_, req| {
             match req.downcast_ref::<UserMediaPermissionRequest>() {
+                // A screen share: only right after Share screen was pressed, and the system's own
+                // picker still asks which screen or window, or lets the person cancel.
+                Some(m) if is_for_display(m) => {
+                    if video::cmds::SHARE_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst) && !m.is_for_audio_device() { req.allow() } else { req.deny() }
+                }
                 Some(m) if m.is_for_video_device() && !m.is_for_audio_device() => req.allow(),
                 _ if req.is::<webkit2gtk::DeviceInfoPermissionRequest>() => req.allow(),
                 _ => req.deny(),
@@ -946,7 +970,7 @@ fn main() {
             video::cmds::vc_info, video::cmds::vc_contacts, video::cmds::vc_calls, video::cmds::vc_rename, video::cmds::vc_verify, video::cmds::vc_remove,
             video::cmds::vc_pair_open, video::cmds::vc_pair_close, video::cmds::vc_pair_answer, video::cmds::vc_pair_link, video::cmds::vc_pair_code,
             video::cmds::vc_nearby, video::cmds::vc_call, video::cmds::vc_accept, video::cmds::vc_decline, video::cmds::vc_hangup, video::cmds::vc_sdp,
-            video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe,
+            video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe, video::cmds::vc_share_asking, video::cmds::vc_sharing, video::cmds::vc_share_stop,
             video::cmds::vc_subscribe, video::cmds::vc_sound_again, video::cmds::vc_selftest_report
         ])
         .setup(|app| {
@@ -958,6 +982,8 @@ fn main() {
             if let Some(name) = instance() {
                 // Its own contacts, settings and identity, beside the normal ones.
                 dir = dir.with_file_name(format!("{}-{name}", dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+                // Or a folder of its own choosing (the loopback script uses a fresh temporary one).
+                if let Some(d) = std::env::var_os("TETHERLINK_DATA_DIR").filter(|d| !d.is_empty()) { dir = d.into(); }
             }
             std::fs::create_dir_all(&dir)?;
             #[cfg(unix)]
@@ -965,7 +991,9 @@ fn main() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
             }
-            let hub = Hub::new(&dir, &gethostname::gethostname().to_string_lossy())?;
+            // An extra copy for trying video calls gets a made-up name, never this computer's.
+            let name = match instance() { Some(i) => format!("Test copy {}", i.to_uppercase()), None => gethostname::gethostname().to_string_lossy().into_owned() };
+            let hub = Hub::new(&dir, &name)?;
             app.manage(hub.clone());
             #[cfg(target_os = "linux")]
             app.manage(bluetooth::Pairing::default());
@@ -995,14 +1023,13 @@ fn main() {
                 }
             });
 
-            let open_i = MenuItem::with_id(app, "open", "Open Tether Link", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("tray")
                 .icon(tauri::include_image!("icons/tray.png"))
-                .menu(&Menu::with_items(app, &[&open_i, &quit_i])?)
+                .menu(&tray_menu(app.handle(), false)?)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "open" => show(app),
                     "quit" => quit(app.clone()),
+                    "stopshare" => { let _ = app.emit("hub", json!({"t":"vcall.share.stop"})); }
                     _ => {}
                 })
                 .build(app)?;

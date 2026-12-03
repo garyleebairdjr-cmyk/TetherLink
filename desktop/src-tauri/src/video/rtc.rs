@@ -1,6 +1,10 @@
 //! One video call's network side on Linux: str0m (ICE, DTLS-SRTP, RTP, NACK, bandwidth estimate)
 //! on its own thread with its own UDP socket. Encoded frames go in and come out through channels;
 //! nothing here encodes, decodes, plays or stores media.
+//!
+//! Every call has three media lines from the start, in this order: sound, camera, shared screen.
+//! The screen line sends nothing until someone shares, so starting and stopping a share needs no
+//! new offer. Android's libwebrtc uses the same order.
 use serde_json::{json, Value};
 use std::{
     net::{IpAddr, SocketAddr, UdpSocket},
@@ -13,6 +17,7 @@ use str0m::{
     format::Codec,
     media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid},
     net::{Protocol, Receive},
+    rtp::Extension,
     Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
 };
 
@@ -23,21 +28,22 @@ pub enum Cmd {
     Answer(String, Sender<Result<String, String>>),
     /// Caller: take the answer.
     Remote(String, Sender<Result<(), String>>),
-    /// One encoded VP8 frame; `ts_us` is its capture time in microseconds.
-    Video { data: Vec<u8>, ts_us: u64 },
+    /// One encoded VP8 frame of the camera, or of the shared screen; `ts_us` is its capture time in
+    /// microseconds.
+    Video { data: Vec<u8>, ts_us: u64, screen: bool },
     /// One Opus packet; `samples` counts 48 kHz samples since the call began (RTP clock).
     Audio { data: Vec<u8>, samples: u64 },
-    /// Ask the other side for a keyframe (our decoder lost one).
-    WantKeyframe,
+    /// Ask the other side for a keyframe of the camera or the screen (our decoder lost one).
+    WantKeyframe(bool),
     Stop,
 }
 pub enum Ev {
     /// ICE and DTLS are up; the words say over what ("Wi-Fi" or "internet").
     Connected(String),
-    Video { data: Vec<u8>, key: bool, ts90: u64 },
+    Video { data: Vec<u8>, key: bool, ts90: u64, screen: bool },
     Audio { data: Vec<u8>, ts48: u64 },
-    /// The other side lost a frame: send a keyframe.
-    KeyframeWanted,
+    /// The other side lost a frame of the camera (false) or the screen (true): send a keyframe.
+    KeyframeWanted(bool),
     /// How fast we may send, bits per second.
     Bitrate(u64),
     Stats(Value),
@@ -69,6 +75,12 @@ pub fn start(range: (u16, u16), events: Sender<Ev>) -> Result<Session, String> {
         .enable_opus(true, false)
         .enable_vp8(true)
         .enable_bwe(Some(Bitrate::kbps(800)))
+        // Without the orientation extension, a phone turns its own pictures upright before sending.
+        .clear_extension_map()
+        .set_extension(1, Extension::AudioLevel)
+        .set_extension(2, Extension::AbsoluteSendTime)
+        .set_extension(3, Extension::TransportSequenceNumber)
+        .set_extension(4, Extension::RtpMid)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
     let mut n = 0;
@@ -111,15 +123,43 @@ pub fn path_words(remote: IpAddr) -> &'static str {
     if private { "your Wi-Fi" } else { "the internet" }
 }
 
+#[derive(Default)]
 struct Mids {
     audio: Option<Mid>,
     video: Option<Mid>,
+    screen: Option<Mid>,
+}
+impl Mids {
+    /// The answerer learns which line is which from the offer: the first audio line, the first
+    /// video line (camera) and the second video line (screen).
+    fn from_offer(sdp: &str) -> Self {
+        let mut m = Mids::default();
+        let mut kind = "";
+        for line in sdp.lines() {
+            if let Some(rest) = line.strip_prefix("m=") {
+                kind = if rest.starts_with("audio") { "audio" } else if rest.starts_with("video") { "video" } else { "" };
+            } else if let Some(mid) = line.strip_prefix("a=mid:") {
+                let mid = Mid::from(mid.trim());
+                match kind {
+                    "audio" if m.audio.is_none() => m.audio = Some(mid),
+                    "video" if m.video.is_none() => m.video = Some(mid),
+                    "video" if m.screen.is_none() => m.screen = Some(mid),
+                    _ => {}
+                }
+                kind = "";
+            }
+        }
+        m
+    }
+    fn video_for(&self, screen: bool) -> Option<Mid> {
+        if screen { self.screen } else { self.video }
+    }
 }
 
 fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
     let local = sock.local_addr().ok();
     let mut buf = vec![0u8; 2000];
-    let mut mids = Mids { audio: None, video: None };
+    let mut mids = Mids::default();
     let mut pending: Option<SdpPendingOffer> = None;
     let mut connected = false;
     let start = Instant::now();
@@ -134,12 +174,14 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                     let mut api = rtc.sdp_api();
                     mids.audio = Some(api.add_media(MediaKind::Audio, Direction::SendRecv, Some("tl".into()), Some("tl-a".into()), None));
                     mids.video = Some(api.add_media(MediaKind::Video, Direction::SendRecv, Some("tl".into()), Some("tl-v".into()), None));
+                    mids.screen = Some(api.add_media(MediaKind::Video, Direction::SendRecv, Some("tl-screen".into()), Some("tl-s".into()), None));
                     match api.apply() {
                         Some((offer, p)) => { pending = Some(p); let _ = reply.send(Ok(offer.to_sdp_string())); }
                         None => { let _ = reply.send(Err("could not make an offer".into())); }
                     }
                 }
                 Ok(Cmd::Answer(sdp, reply)) => {
+                    mids = Mids::from_offer(&sdp);
                     let r = SdpOffer::from_sdp_string(&sdp).map_err(|e| format!("the other side's offer is not valid: {e}"))
                         .and_then(|o| rtc.sdp_api().accept_offer(o).map_err(|e| e.to_string()))
                         .map(|a| a.to_sdp_string());
@@ -153,8 +195,8 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                     };
                     let _ = reply.send(r);
                 }
-                Ok(Cmd::Video { data, ts_us }) => {
-                    if let Some(w) = mids.video.and_then(|m| rtc.writer(m)) {
+                Ok(Cmd::Video { data, ts_us, screen }) => {
+                    if let Some(w) = mids.video_for(screen).and_then(|m| rtc.writer(m)) {
                         let pt = w.payload_params().find(|p| p.spec().codec == Codec::Vp8).map(|p| p.pt());
                         if let Some(pt) = pt {
                             let _ = w.write(pt, Instant::now(), MediaTime::new(ts_us * 9 / 100, Frequency::NINETY_KHZ), data);
@@ -169,8 +211,8 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                         }
                     }
                 }
-                Ok(Cmd::WantKeyframe) => {
-                    if let Some(mut w) = mids.video.and_then(|m| rtc.writer(m)) {
+                Ok(Cmd::WantKeyframe(screen)) => {
+                    if let Some(mut w) = mids.video_for(screen).and_then(|m| rtc.writer(m)) {
                         let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
                     }
                 }
@@ -193,17 +235,21 @@ fn run(mut rtc: Rtc, sock: UdpSocket, rx: Receiver<Cmd>, ev: Sender<Ev>) {
                     }
                     Event::MediaAdded(m) => match m.kind {
                         MediaKind::Audio => { mids.audio.get_or_insert(m.mid); }
-                        MediaKind::Video => { mids.video.get_or_insert(m.mid); }
+                        MediaKind::Video => {
+                            if mids.video.is_none() { mids.video = Some(m.mid) }
+                            else if mids.screen.is_none() && mids.video != Some(m.mid) { mids.screen = Some(m.mid) }
+                        }
                     },
                     Event::MediaData(d) => {
-                        if Some(d.mid) == mids.video {
+                        if Some(d.mid) == mids.video || Some(d.mid) == mids.screen {
                             let key = d.is_keyframe();
-                            let _ = ev.send(Ev::Video { data: d.data.to_vec(), key, ts90: d.time.rebase(Frequency::NINETY_KHZ).numer() });
+                            let screen = Some(d.mid) == mids.screen;
+                            let _ = ev.send(Ev::Video { data: d.data.to_vec(), key, ts90: d.time.rebase(Frequency::NINETY_KHZ).numer(), screen });
                         } else if Some(d.mid) == mids.audio {
                             let _ = ev.send(Ev::Audio { data: d.data.to_vec(), ts48: d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer() });
                         }
                     }
-                    Event::KeyframeRequest(_) => { let _ = ev.send(Ev::KeyframeWanted); }
+                    Event::KeyframeRequest(k) => { let _ = ev.send(Ev::KeyframeWanted(Some(k.mid) == mids.screen)); }
                     Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) | Event::EgressBitrateEstimate(BweKind::Remb { estimate, .. }) => {
                         let _ = ev.send(Ev::Bitrate(estimate.as_u64()));
                     }
@@ -285,6 +331,8 @@ mod tests {
         let (r, rr) = mpsc::channel();
         a.tx.send(Cmd::Offer(r)).unwrap();
         let offer = wait(&rr).unwrap();
+        assert_eq!(offer.matches("m=video").count(), 2, "camera and screen lines");
+        assert!(!offer.contains("video-orientation"), "phones must turn their own pictures");
         let (r, rr) = mpsc::channel();
         b.tx.send(Cmd::Answer(offer, r)).unwrap();
         let answer = wait(&rr).unwrap();
@@ -296,22 +344,32 @@ mod tests {
         connected(&eb);
         // A VP8 keyframe starts with a frame tag whose lowest bit is 0, then the start code 9d 01 2a.
         let frame = |n: u8, key: bool| { let mut f = vec![if key { 0x10 } else { 0x11 }, 0, 0, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00]; f.extend(std::iter::repeat_n(n, 3000)); f };
-        let mut got = Vec::new();
+        // Camera frames carry 1, 2, 3…; screen frames (from the answerer, the other way) 101, 102…
+        let (mut cam, mut scr) = (Vec::new(), Vec::new());
+        let mut audio = 0;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut n = 0u8;
-        while got.len() < 5 && Instant::now() < deadline {
+        while (cam.len() < 5 || scr.len() < 5) && Instant::now() < deadline {
             n = n.wrapping_add(1);
-            a.tx.send(Cmd::Video { data: frame(n, n == 1 || n.is_multiple_of(10)), ts_us: n as u64 * 33_000 }).unwrap();
+            let key = n == 1 || n.is_multiple_of(10);
+            a.tx.send(Cmd::Video { data: frame(n, key), ts_us: n as u64 * 33_000, screen: false }).unwrap();
+            b.tx.send(Cmd::Video { data: frame(100 + n, key), ts_us: n as u64 * 33_000, screen: true }).unwrap();
             b.tx.send(Cmd::Audio { data: vec![0xf8, n, n], samples: n as u64 * 960 }).unwrap();
             std::thread::sleep(Duration::from_millis(33));
             while let Ok(e) = eb.try_recv() {
-                if let Ev::Video { data, .. } = e { got.push(data[20]); }
+                if let Ev::Video { data, screen, .. } = e { assert!(!screen, "camera frames arrive as camera"); cam.push(data[20]); }
+            }
+            while let Ok(e) = ea.try_recv() {
+                match e {
+                    Ev::Audio { .. } => audio += 1,
+                    Ev::Video { data, screen, .. } => { assert!(screen, "screen frames arrive as screen"); scr.push(data[20]); }
+                    _ => {}
+                }
             }
         }
-        assert!(got.len() >= 5, "frames arrived: {got:?}");
-        assert!(got.windows(2).all(|w| w[1] > w[0]), "in order: {got:?}");
-        let mut audio = 0;
-        while let Ok(e) = ea.try_recv() { if let Ev::Audio { .. } = e { audio += 1; } }
+        assert!(cam.len() >= 5, "camera frames arrived: {cam:?}");
+        assert!(cam.windows(2).all(|w| w[1] > w[0]) && cam[0] < 100, "in order: {cam:?}");
+        assert!(scr.len() >= 5 && scr.iter().all(|&x| x > 100), "screen frames arrived: {scr:?}");
         assert!(audio > 0, "audio arrived");
     }
 }

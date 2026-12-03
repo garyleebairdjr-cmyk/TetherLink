@@ -4,6 +4,7 @@
 // On Windows and macOS the webview's own WebRTC does everything ("browser" engine; compiles, not tested).
 import { invoke, demo } from './backend.js'
 import { say, confirm, call } from './state.svelte.js'
+import { startShare, stopShare, fitShare, shareWords, drawFakeScreen } from './share.js'
 
 export const vc = $state({
   info: null, contacts: [], log: [], loaded: false,
@@ -67,7 +68,9 @@ export async function startCall(c, kind = 'video') {
 }
 function newCall(x) {
   const cam = x.kind === 'video' && (vc.info?.startCamera ?? true)
-  return { words: PHASE_WORDS[x.phase], since: 0, mic: true, cam, audioOnly: x.kind !== 'video', remote: { cam: x.kind === 'video', mic: true }, path: '', hold: false, stats: null, ...x }
+  return { words: PHASE_WORDS[x.phase], since: 0, mic: true, cam, audioOnly: x.kind !== 'video', remote: { cam: x.kind === 'video', mic: true }, path: '', hold: false, stats: null,
+    // Screen sharing: ours ('off', 'asking', 'on') and theirs ('none', 'asking', 'on', 'cancelled', 'off', 'paused').
+    share: { mine: 'off', remote: 'none', note: '', noteAt: 0, viewing: true }, ...x }
 }
 export async function acceptCall(audioOnly = false) {
   const i = vc.incoming
@@ -88,7 +91,46 @@ export function hangUp() {
   if (c?.room) invoke('vc_hangup', { room: c.room }).catch(() => {})
   endLocal()
 }
-function endLocal() { media.stop(); vc.call = null }
+function endLocal() {
+  if (shareStream || vc.call?.share?.mine === 'on') { shareStream?.getTracks?.().forEach((t) => t.stop()); shareStream = null; invoke('vc_sharing', { on: false }).catch(() => {}) }
+  media.stop(); vc.call = null
+}
+
+// ---------- screen sharing ----------
+let shareStream = null
+/** Share screen / Stop sharing. The system's picker chooses what is shared, or cancels. */
+export async function toggleShare() {
+  const c = vc.call
+  if (!c || c.phase !== 'connected' || c.share.mine === 'asking') return
+  if (c.share.mine === 'on') return endShare()
+  if (!media.e.shareStart) return say('Screen sharing is not available here.')
+  const info = await call('vc_info')
+  if (info) vc.info = info
+  const cfg = { fps: vc.info?.share?.fps ?? 15, maxRes: vc.info?.share?.maxRes ?? 1080, cursor: vc.info?.share?.cursor ?? true }
+  const room = c.room
+  c.share.mine = 'asking'
+  const send = (body) => invoke('vc_extra', { room, body }).catch(() => {})
+  let r
+  try { r = await media.e.shareStart(cfg, send) } catch (e) { r = { ok: false, error: String(e?.message || e) } }
+  if (vc.call?.room !== room) { if (r.ok) { media.e.shareStop?.(); r.stream?.getTracks?.().forEach((t) => t.stop()) } return }
+  if (r.ok) {
+    shareStream = r.stream; vc.call.share.mine = 'on'
+    invoke('vc_sharing', { on: true }).catch(() => {})
+  } else {
+    vc.call.share.mine = 'off'
+    say(r.cancelled ? 'Screen sharing was cancelled. Nothing was shared.' : `Screen sharing could not start: ${r.error}`)
+  }
+}
+/** Stop sharing (from the call, the bar above other windows, the tray, or the system). */
+export function endShare() {
+  const c = vc.call
+  if (!shareStream && c?.share.mine !== 'on') return
+  media.e.shareStop?.()
+  stopShare({ stream: shareStream, send: (body) => { if (c?.room) invoke('vc_extra', { room: c.room, body }).catch(() => {}) } })
+  shareStream = null
+  invoke('vc_sharing', { on: false }).catch(() => {})
+  if (c) c.share.mine = 'off'
+}
 export function setMic(on) {
   if (!vc.call) return
   vc.call.mic = on
@@ -145,7 +187,22 @@ export function videoEvent(e) {
     case 'vcall.path': if (mine(e)) vc.call.path = e.words; break
     case 'vcall.net': if (mine(e)) { vc.call.words = e.words; vc.call.phase = e.words.startsWith('Reconnecting') ? 'reconnecting' : vc.call.phase } break
     case 'vcall.stats': if (mine(e)) { vc.call.stats = e; if (vc.call.phase === 'reconnecting' && e.rttMs != null) { vc.call.phase = 'connected'; vc.call.words = 'Connected' } } break
-    case 'vcall.keyframe': media.keyframe(); break
+    case 'vcall.keyframe': media.keyframe(!!e.screen); break
+    case 'vcall.share.stop': endShare(); break
+    case 'vcall.share':
+      if (mine(e)) {
+        const sh = vc.call.share
+        counts.shareStates.push(e.state)
+        if (e.state === 'on') {
+          sh.remote = 'on'; sh.viewing = true; sh.note = ''
+          counts.session = { at: performance.now(), shown: counts.shareShown }
+        } else {
+          if (sh.remote === 'on') { media.e.remoteShareGone?.(); if ((surfaces.share?.width ?? 2) <= 2) counts.cleared = (counts.cleared ?? 0) + 1 }
+          if (counts.session) { counts.shareSessions.push({ frames: counts.shareShown - counts.session.shown, secs: (performance.now() - counts.session.at) / 1000 }); counts.session = null }
+          sh.remote = e.state; sh.note = shareWords(e.state, vc.call.name); sh.noteAt = Date.now()
+        }
+      }
+      break
     case 'vcall.bitrate': media.bitrate(e.bps); break
     case 'vcall.state': if (mine(e)) vc.call.remote = { cam: e.camera !== false, mic: e.mic !== false }; break
     case 'vcall.hold': if (vc.call) { vc.call.hold = e.on; media.mic(vc.call.mic && !e.on); vc.call.words = e.on ? 'On hold during a phone call' : 'Connected' } break
@@ -184,10 +241,10 @@ function startRing() {
 function stopRing() { clearInterval(ringTimer); ringCtx?.close().catch(() => {}); ringCtx = null }
 
 // ---------- media ----------
-// Elements the call screen gives us: where to draw the other side and our own picture.
-export const surfaces = { remote: null, self: null }
+// Elements the call screen gives us: where to draw the other side, our own picture, and a share.
+export const surfaces = { remote: null, self: null, share: null, remoteVideo: null, selfVideo: null, shareVideo: null }
 /** Counters for the self-test and the Devices panel. */
-export const counts = { sent: 0, shown: 0, delays: [] }
+export const counts = { sent: 0, shown: 0, delays: [], shareSent: 0, shareShown: 0, shareDelays: [], shareStates: [], shareSessions: [], session: null }
 // The test pattern carries the time it was drawn in 32 black or white blocks, so the other copy
 // on this computer can measure how late each picture arrives (same clock).
 const BLOCK = 24
@@ -202,26 +259,98 @@ function readTime(cx) {
   return v
 }
 const SIZES = { 360: [640, 360], 540: [960, 540], 720: [1280, 720], 1080: [1920, 1080] }
+/** Self-test only: the next share's system picker is "cancelled". */
+let cancelNextPick = false
 
-/** Linux: camera → canvas → VP8 (WebCodecs) → app; app → VP8 decoder → canvas. */
-function nativeMedia() {
-  let stream = null, video = null, enc = null, dec = null, loop = null, wantKey = true, bps = 800_000, lastConf = 0, t0 = 0, sink = null, haveKey = false, pattern = 0, size = [640, 360]
-  const canvas = new OffscreenCanvas(640, 360), cx = canvas.getContext('2d')
-  function configure() {
-    enc?.configure({ codec: 'vp8', width: size[0], height: size[1], bitrate: bps, framerate: 30, latencyMode: 'realtime' })
-    lastConf = performance.now(); wantKey = true
-  }
-  function startEncoder() {
-    if (enc) return
-    enc = new VideoEncoder({
-      output: (chunk) => {
-        const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b)
-        invoke('vc_frame', b, { headers: { 'x-ts': String(Math.max(0, Math.round(chunk.timestamp))) } }).catch(() => {})
+/** A decoder for one incoming track that draws into the canvas `target()` gives. */
+function drawer(screen, target, measure) {
+  let dec = null, haveKey = false
+  function fresh() {
+    try { dec?.close() } catch { /* closed */ }
+    haveKey = false
+    dec = new VideoDecoder({
+      output: (frame) => {
+        const r = target()
+        if (r) {
+          if (r.width !== frame.displayWidth || r.height !== frame.displayHeight) { r.width = frame.displayWidth; r.height = frame.displayHeight }
+          const rc = r.getContext('2d', { willReadFrequently: !!vc.info?.selftest })
+          rc.drawImage(frame, 0, 0)
+          if (vc.info?.selftest && frame.displayWidth >= 32 * BLOCK) measure(Date.now() % 2 ** 32 - readTime(rc))
+        }
+        if (screen) counts.shareShown++; else counts.shown++
+        frame.close()
       },
-      error: (e) => { console.warn('encoder', e); enc = null },
+      error: () => { invoke('vc_keyframe', { screen }).catch(() => {}); setTimeout(fresh) },
     })
-    configure()
+    dec.configure({ codec: 'vp8', optimizeForLatency: true })
   }
+  return {
+    fresh,
+    take(key, ts, data) {
+      if (!dec || dec.state !== 'configured') return
+      if (!haveKey && !key) return
+      haveKey = true
+      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })) } catch { invoke('vc_keyframe', { screen }).catch(() => {}); fresh() }
+    },
+    /** The other side stopped: forget the last picture so it can never stay on screen. */
+    clear() { const r = target(); if (r) { r.width = 2; r.height = 2 } haveKey = false },
+    close() { try { dec?.close() } catch { /* closed */ } dec = null },
+  }
+}
+
+/** One VP8 encoder (WebCodecs) whose frames go to the app on the camera or the screen track. */
+function encoder(screen) {
+  let enc = null, conf = null, wantKey = true, lastConf = 0
+  return {
+    get ready() { return !!enc && enc.encodeQueueSize <= 2 },
+    configure(c) {
+      conf = c
+      if (!enc) {
+        enc = new VideoEncoder({
+          output: (chunk) => {
+            const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b)
+            invoke('vc_frame', b, { headers: { 'x-ts': String(Math.max(0, Math.round(chunk.timestamp))), 'x-screen': screen ? '1' : '0' } }).catch(() => {})
+          },
+          error: (e) => { console.warn('encoder', e); enc = null },
+        })
+      }
+      enc.configure({ codec: 'vp8', latencyMode: 'realtime', ...c })
+      lastConf = performance.now(); wantKey = true
+    },
+    /** Follow the bandwidth estimate, but reconfigure (which costs a keyframe) at most every 5 s. */
+    rate(bps) {
+      if (!enc || !conf) return
+      if (Math.abs(bps - conf.bitrate) / conf.bitrate > 0.2 && performance.now() - lastConf > 5000) this.configure({ ...conf, bitrate: Math.round(bps) })
+    },
+    key() { wantKey = true },
+    encode(source, ts) {
+      if (!this.ready) return false
+      const f = new VideoFrame(source, { timestamp: ts })
+      enc.encode(f, { keyFrame: wantKey }); wantKey = false
+      f.close()
+      return true
+    },
+    close() { try { enc?.close() } catch { /* closed */ } enc = null; conf = null },
+  }
+}
+
+/** Linux: camera and shared screen → canvas → VP8 (WebCodecs) → app; app → VP8 decoders → canvases. */
+function nativeMedia() {
+  let stream = null, video = null, loop = null, t0 = 0, sink = null, pattern = 0, size = [640, 360], bwe = 800_000
+  const canvas = new OffscreenCanvas(640, 360), cx = canvas.getContext('2d')
+  const cam = encoder(false)
+  const camIn = drawer(false, () => surfaces.remote, (late) => { if (late >= 0 && late < 5000) counts.delays.push(late) })
+  const shareIn = drawer(true, () => surfaces.share, (late) => { if (late >= 0 && late < 5000) counts.shareDelays.push(late) })
+  // The share being sent: { track, video, canvas, cx, enc, loop, size, n, cfg, stream }
+  let sh = null
+  const budget = () => {
+    // The share gets most of the connection while it runs; the camera keeps enough for a face.
+    const camMax = size[1] >= 720 ? 2_500_000 : 1_200_000
+    if (!sh) return { cam: Math.max(150_000, Math.min(bwe * 0.85, camMax)), share: 0 }
+    const shareMax = sh.cfg.maxRes >= 1440 ? 4_000_000 : sh.cfg.maxRes >= 1080 ? 2_500_000 : 1_500_000
+    return { cam: Math.max(150_000, Math.min(bwe * 0.25, 600_000)), share: Math.max(300_000, Math.min(bwe * 0.65, shareMax)) }
+  }
+  function configureCam() { cam.configure({ width: size[0], height: size[1], bitrate: budget().cam, framerate: 30 }) }
   function draw(now) {
     const fake = vc.info?.fakeMedia
     if (fake) {
@@ -241,47 +370,45 @@ function nativeMedia() {
       if (s.width !== size[0]) { s.width = size[0]; s.height = size[1] }
       sc.drawImage(canvas, 0, 0)
     }
-    if (!enc || enc.encodeQueueSize > 2) return
-    const ts = Math.round((now - t0) * 1000)
-    const f = new VideoFrame(canvas, { timestamp: ts })
-    enc.encode(f, { keyFrame: wantKey }); wantKey = false; counts.sent++
-    f.close()
+    if (!stream && !fake) return
+    if (cam.encode(canvas, Math.round((now - t0) * 1000))) counts.sent++
   }
-  function decoderFor() {
-    dec?.close?.()
-    haveKey = false
-    dec = new VideoDecoder({
-      output: (frame) => {
-        const r = surfaces.remote
-        if (r) {
-          if (r.width !== frame.displayWidth) { r.width = frame.displayWidth; r.height = frame.displayHeight }
-          const rc = r.getContext('2d', { willReadFrequently: !!vc.info?.selftest })
-          rc.drawImage(frame, 0, 0)
-          if (vc.info?.selftest && frame.displayWidth >= 32 * BLOCK) {
-            const late = (Date.now() % 2 ** 32) - readTime(rc)
-            if (late >= 0 && late < 5000) counts.delays.push(late)
-          }
-        }
-        counts.shown++
-        frame.close()
-      },
-      error: () => { invoke('vc_keyframe').catch(() => {}); setTimeout(decoderFor) },
-    })
-    dec.configure({ codec: 'vp8', optimizeForLatency: true })
+  function drawShare(now) {
+    if (!sh) return
+    const fake = vc.info?.fakeMedia
+    const [sw, shh] = fake ? [1920, 1080] : [sh.video?.videoWidth ?? 0, sh.video?.videoHeight ?? 0]
+    if (!sw || !shh) return
+    const want = fitShare(sw, shh, sh.cfg.maxRes)
+    if (want[0] !== sh.size[0] || want[1] !== sh.size[1]) {
+      // A new size (another window, or a turned screen): new canvas size, new keyframe.
+      sh.size = want; sh.canvas.width = want[0]; sh.canvas.height = want[1]
+      sh.enc.configure({ width: want[0], height: want[1], bitrate: budget().share, framerate: sh.cfg.fps, contentHint: 'detail' })
+    }
+    sh.n++
+    if (fake) {
+      sh.cx.save(); sh.cx.scale(want[0] / sw, want[1] / shh); drawFakeScreen(sh.cx, sw, shh, sh.n); sh.cx.restore()
+      if (want[0] >= 32 * BLOCK) stampTime(sh.cx, Date.now())
+    } else {
+      sh.cx.drawImage(sh.video, 0, 0, want[0], want[1])
+    }
+    if (sh.enc.encode(sh.canvas, Math.round((now - t0) * 1000))) counts.shareSent++
   }
   async function subscribe() {
     const { Channel } = await import('@tauri-apps/api/core')
     sink = new Channel()
     sink.onmessage = (buf) => {
       const b = new Uint8Array(buf)
-      if (b.length < 10 || !dec || dec.state !== 'configured') return
-      const key = b[0] === 1
-      if (!haveKey && !key) return
-      haveKey = true
+      if (b.length < 10) return
+      const key = (b[0] & 1) === 1, screen = (b[0] & 2) === 2
       const ts = Number(new DataView(b.buffer, b.byteOffset + 1, 8).getBigUint64(0)) * 1000 / 90
-      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: b.subarray(9) })) } catch { invoke('vc_keyframe').catch(() => {}); decoderFor() }
+      ;(screen ? shareIn : camIn).take(key, ts, b.subarray(9))
     }
     await invoke('vc_subscribe', { channel: sink })
+  }
+  function fakeStream() {
+    // Stands in for the system picker's answer in tests: a "screen" that is drawn, never captured.
+    const track = { kind: 'video', onended: null, stop() {}, getSettings: () => ({ width: 1920, height: 1080 }) }
+    return { getVideoTracks: () => [track], getTracks: () => [track] }
   }
   return {
     async prepare(c) {
@@ -289,13 +416,13 @@ function nativeMedia() {
       if (!vc.info?.fakeMedia) size = SIZES[Math.min(vc.info?.maxRes ?? 720, 720)] // cameras rarely give more without a stall
       canvas.width = size[0]; canvas.height = size[1]
       t0 = performance.now()
-      decoderFor()
+      camIn.fresh(); shareIn.fresh()
       await subscribe()
       if (c.cam) await this.camera(true)
       loop = setInterval(() => draw(performance.now()), 33)
     },
     async camera(on) {
-      if (!on) { stream?.getTracks().forEach((t) => t.stop()); stream = null; video = null; enc?.close?.(); enc = null; if (surfaces.self) surfaces.self.getContext('2d').clearRect(0, 0, 9999, 9999); return }
+      if (!on) { stream?.getTracks().forEach((t) => t.stop()); stream = null; video = null; cam.close(); if (surfaces.self) surfaces.self.getContext('2d').clearRect(0, 0, 9999, 9999); return }
       if (!vc.info?.fakeMedia) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: vc.devices.cam || vc.info?.camera || undefined, width: size[0], height: size[1], frameRate: 30 } })
@@ -307,31 +434,63 @@ function nativeMedia() {
           return
         }
       }
-      startEncoder()
+      configureCam()
     },
     mic(on) { invoke('vc_mute', { on: !on }).catch(() => {}) },
-    connected() { wantKey = true },
-    keyframe() { wantKey = true },
-    bitrate(b) {
-      // Follow the estimate, but reconfigure (which costs a keyframe) at most every 5 seconds.
-      const want = Math.max(150_000, Math.min(b * 0.85, size[1] >= 720 ? 2_500_000 : 1_200_000))
-      if (Math.abs(want - bps) / bps > 0.2 && performance.now() - lastConf > 5000) { bps = Math.round(want); configure() }
-    },
+    connected() { cam.key() },
+    keyframe(screen) { if (screen) sh?.enc.key(); else cam.key() },
+    bitrate(b) { bwe = b; const x = budget(); cam.rate(x.cam); if (sh) sh.enc.rate(x.share) },
     signal() {},
+    async shareStart(cfg, send) {
+      const fake = vc.info?.fakeMedia
+      const pick = async () => {
+        if (cancelNextPick) { cancelNextPick = false; throw Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }) }
+        if (fake) return fakeStream()
+        await invoke('vc_share_asking')
+        return navigator.mediaDevices.getDisplayMedia({
+          video: { cursor: cfg.cursor ? 'always' : 'never', frameRate: { ideal: cfg.fps, max: cfg.fps }, displaySurface: 'window' },
+          audio: false, selfBrowserSurface: 'exclude', preferCurrentTab: false,
+        })
+      }
+      const begin = (track) => {
+        const c2 = new OffscreenCanvas(2, 2)
+        sh = { track, video: null, canvas: c2, cx: c2.getContext('2d'), enc: encoder(true), loop: null, size: [0, 0], n: 0, cfg }
+        if (!fake) {
+          try { track.contentHint = 'detail' } catch { /* not supported */ }
+          const v = document.createElement('video'); v.muted = true; v.srcObject = new MediaStream([track]); v.play().catch(() => {})
+          sh.video = v
+          // Stopped from the system (GNOME's indicator): the share is over.
+          track.onended = () => endShare()
+        }
+        sh.loop = setInterval(() => drawShare(performance.now()), Math.round(1000 / cfg.fps))
+        cam.rate(budget().cam)
+      }
+      return startShare({ pick, begin, send })
+    },
+    shareStop() {
+      if (!sh) return
+      clearInterval(sh.loop); sh.enc.close()
+      if (sh.video) sh.video.srcObject = null
+      sh.track.onended = null
+      sh = null
+      cam.rate(budget().cam)
+    },
+    remoteShareGone() { shareIn.clear() },
     stop() {
       clearInterval(loop); loop = null
+      this.shareStop()
       this.camera(false)
-      try { dec?.close() } catch { /* closed */ }
-      dec = null
+      camIn.close(); shareIn.close()
       if (sink) sink.onmessage = () => {}
       sink = null
     },
   }
 }
 
-/** Windows and macOS: the webview's RTCPeerConnection, bound to the identities by the app. Compiles, not tested. */
+/** Windows and macOS: the webview's RTCPeerConnection, bound to the identities by the app. Compiles, not tested.
+ *  Lines in order: sound, camera, screen (as on Linux and Android); the screen line sends once a share starts. */
 function browserMedia() {
-  let pc = null, local = null, room = ''
+  let pc = null, local = null, room = '', screenTx = null, shareStream = null
   const gathered = () => new Promise((ok) => {
     if (pc.iceGatheringState === 'complete') return ok()
     pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && ok())
@@ -341,15 +500,28 @@ function browserMedia() {
     room = c.room
     pc = new RTCPeerConnection({ iceServers: [] })
     local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: c.cam ? { deviceId: vc.devices.cam || undefined } : false }).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }))
-    local.getTracks().forEach((t) => pc.addTrack(t, local))
-    if (!local.getVideoTracks().length) pc.addTransceiver('video', { direction: 'recvonly' })
     if (surfaces.selfVideo) surfaces.selfVideo.srcObject = local
-    pc.ontrack = (ev) => { if (surfaces.remoteVideo) surfaces.remoteVideo.srcObject = ev.streams[0] ?? new MediaStream([ev.track]) }
+    pc.ontrack = (ev) => {
+      const vids = pc.getTransceivers().filter((t) => t.receiver.track.kind === 'video')
+      const isScreen = vids.length > 1 && ev.transceiver === vids[1]
+      const el = isScreen ? surfaces.shareVideo : surfaces.remoteVideo
+      if (el) el.srcObject = new MediaStream([ev.track])
+    }
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') invoke('vc_media_up', { room }).then(() => videoEvent({ t: 'vcall.media', room, connectMs: null }))
       if (pc.connectionState === 'disconnected') videoEvent({ t: 'vcall.net', room, words: 'Reconnecting…' })
       if (pc.connectionState === 'failed') { say('The call could not connect.'); hangUp() }
     }
+  }
+  /** Puts our tracks on the lines, in order, all able to send and receive. */
+  function attach() {
+    const ts = pc.getTransceivers()
+    const audio = ts.find((t) => t.receiver.track.kind === 'audio')
+    const vids = ts.filter((t) => t.receiver.track.kind === 'video')
+    for (const t of [audio, ...vids.slice(0, 2)]) if (t) t.direction = 'sendrecv'
+    audio?.sender.replaceTrack(local.getAudioTracks()[0] ?? null)
+    vids[0]?.sender.replaceTrack(local.getVideoTracks()[0] ?? null)
+    screenTx = vids[1] ?? null
   }
   return {
     async prepare(c) { vc.call.browser = true },
@@ -360,6 +532,7 @@ function browserMedia() {
       if (e.t === 'vcall.offer') {
         await make(vc.call)
         await pc.setRemoteDescription({ type: 'offer', sdp: e.sdp })
+        attach()
         await pc.setLocalDescription(await pc.createAnswer())
         await gathered()
         await invoke('vc_sdp', { room: e.room, sdp: pc.localDescription.sdp })
@@ -369,11 +542,28 @@ function browserMedia() {
     },
     async offer(c) {
       await make(c)
+      for (const k of ['audio', 'video', 'video']) pc.addTransceiver(k, { direction: 'sendrecv' })
+      attach()
       await pc.setLocalDescription(await pc.createOffer())
       await gathered()
       await invoke('vc_sdp', { room: c.room, sdp: pc.localDescription.sdp })
     },
-    stop() { pc?.close(); pc = null; local?.getTracks().forEach((t) => t.stop()); local = null },
+    async shareStart(cfg, send) {
+      const pick = () => navigator.mediaDevices.getDisplayMedia({ video: { cursor: cfg.cursor ? 'always' : 'never', frameRate: cfg.fps, displaySurface: 'window' }, audio: false, selfBrowserSurface: 'exclude', preferCurrentTab: false })
+      const begin = (track) => {
+        try { track.contentHint = 'detail' } catch { /* not supported */ }
+        track.onended = () => endShare()
+        screenTx?.sender.replaceTrack(track)
+        const p = screenTx?.sender.getParameters()
+        if (p?.encodings?.[0]) { p.encodings[0].maxFramerate = cfg.fps; p.degradationPreference = 'maintain-resolution'; screenTx.sender.setParameters(p).catch(() => {}) }
+      }
+      const r = await startShare({ pick, begin, send })
+      if (r.ok) shareStream = r.stream
+      return r
+    },
+    shareStop() { screenTx?.sender.replaceTrack(null); shareStream = null },
+    remoteShareGone() { if (surfaces.shareVideo) surfaces.shareVideo.srcObject = null },
+    stop() { pc?.close(); pc = null; local?.getTracks().forEach((t) => t.stop()); local = null; screenTx = null },
   }
 }
 
@@ -384,7 +574,7 @@ const media = {
   camera: (on) => media.e.camera(on),
   mic: (on) => media.e.mic(on),
   connected: () => media.e.connected(),
-  keyframe: () => media.e.keyframe(),
+  keyframe: (screen) => media.e.keyframe(screen),
   bitrate: (b) => media.e.bitrate(b),
   signal: (e) => media.e.signal(e),
   stop: () => { for (const k in engines) engines[k].stop() },
@@ -403,7 +593,8 @@ export async function selftest() {
     setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true); if (vc.incoming) acceptCall(false) }, 200)
     await until(() => vc.call?.phase === 'connected', 120_000)
     await until(() => !vc.call, 120_000)
-    report({ role: 'callee', sent: counts.sent, shown: counts.shown, delays: summary(counts.delays) })
+    report({ role: 'callee', sent: counts.sent, shown: counts.shown, delays: summary(counts.delays),
+      share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
   }
   const addr = mode.slice('caller:'.length)
@@ -426,8 +617,27 @@ export async function selftest() {
   await wait(10_000)
   const fps = (counts.shown - s0) / 10, sentFps = (counts.sent - e0) / 10
   const st = vc.call?.stats
+  // Screen sharing: a cancelled system picker first, then two shares with a stop between. The
+  // callee measures what arrives.
+  const before = counts.shareSent
+  cancelNextPick = true
+  await toggleShare()
+  await wait(1000)
+  const cancelled = { stateAfter: vc.call?.share.mine, framesSent: counts.shareSent - before }
+  await toggleShare()
+  const shareFrom = counts.shareSent
+  await wait(8000)
+  const shareSentFps = (counts.shareSent - shareFrom) / 8
+  endShare()
+  await wait(2000)
+  await toggleShare()
+  const again = vc.call?.share.mine
+  await wait(4000)
+  endShare()
+  await wait(1500)
   hangUp()
-  report({ role: 'caller', connected: up, picture: pic, setupMs: setup, firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0) })
+  report({ role: 'caller', connected: up, picture: pic, setupMs: setup, firstPictureMs: firstPicture, receivedFps: fps, sentFps, delays: summary(counts.delays), rttMs: st?.rttMs, audioJitterMs: st?.jitterMs, firstAt: Math.round(firstAt - t0),
+    share: { cancelled, sentFps: shareSentFps, secondShare: again } })
 }
 function summary(d) {
   if (!d.length) return null
