@@ -347,3 +347,59 @@ Status at the end of Phase 3:
 
 For steps 6 to 8, use servers you run, keep their real passwords out of the repository, and share
 test content only.
+
+## 10. Group calls (Phase 4)
+
+Everything here runs on this computer with synthetic pictures and sound. What a group call can
+and cannot do: [LIMITS.md](LIMITS.md); who learns what: [VIDEO_PRIVACY.md](VIDEO_PRIVACY.md); running
+the group-call server: [VIDEO_SELFHOST.md](VIDEO_SELFHOST.md) §1b.
+
+### Automated
+`./scripts/test.sh` runs these:
+
+- `core/src/conf.rs` and `core/tests/conf.rs` (the room rules, and real installs in one process):
+  four people in a mesh and a fifth refused; a guest waits until let in, is shown as a guest, and
+  a removed guest gets no new key and cannot knock again; only the host can change the room, and
+  a locked room refuses knocks; changed or expired invite links are refused before anything is
+  sent; a guest on another network joins through the signaling server; a one-to-one call becomes
+  a group call; a roster entry whose certificate does not match its fingerprint is dropped.
+- `core/src/sframe.rs`: a frame round trip, a changed frame refused, a new key locks out whoever
+  only had the old one, join tokens (wrong room, wrong device, expired, wrong secret).
+- `cargo test video::` (desktop), real str0m sessions on loopback:
+  - **four in a mesh**: everyone gets everyone's numbered pictures and test tone on that person's
+    leg; one shares a synthetic screen, the others get it as a screen, nothing after Stop; the host
+    removes one: a new key for the rest, the removed one receives nothing more;
+  - **three through the group-call server** (`tetherlink-signal`'s SFU in process): everyone gets
+    everyone on their seat; every frame the server forwarded is recorded there and checked: none
+    shows the picture in clear, none opens with another key, all open with the call's key; after a
+    removal, frames under the new key do not open with the removed person's key;
+  - **eight through the server** (the tested maximum) and a ninth refused. Sixteen media
+    sessions need the whole CPU, so `test.sh` runs this one on its own after the rest; it allows
+    at most two late pictures out of 25 per person (seen once right after the other heavy tests;
+    alone it has been 25 of 25 every run).
+- `tools/tetherlink-signal/tests/binary.rs`: the real binary refuses a `CHANGE_ME` secret, and
+  with `--sfu` answers the Settings test with the right secret and refuses another.
+- Kotlin: `ConfTest` (the same room rules on the phone) and `ConfInteropTest` (the phone's Kotlin
+  against the desktop's Rust): the desktop invites the phone with one tap and they chat; the phone
+  hosts and the desktop joins with a link through the waiting room, as a guest; the phone refuses
+  room changes from anyone but the host, and a removed desktop gets no new key; a call moved to a
+  group-call server ends on the phone with the reason in words.
+- `desktop/src/demo/demo.test.js`: demo mode answers every group-call command.
+
+Measured on this laptop (debug build, December 2026, loopback): eight through the server, 25
+numbered pictures each, 200 frames forwarded, every one of the 56 sender/receiver pairs got 25 of
+25, in about 3 s including set-up.
+
+### Self-test plan (needs you for the steps marked "you")
+Status at the end of Phase 4:
+
+| # | Step | Result |
+|---|------|--------|
+| 1 | Four installs in a mesh, a fifth refused, a guest in the waiting room, a removal with a new key, a share | **pass** (automated, loopback, synthetic) |
+| 2 | Three installs through the group-call server with frame encryption; a frame recorded on the server does not open without the key | **pass** (automated, loopback, synthetic) |
+| 3 | Eight through the server, a ninth refused | **pass** (automated, loopback, alone on the CPU) |
+| 4 | Two computers and your phone in a mesh: invite with one tap, the phone's grid, chat, raise hand, mute-all, remove; a share from a computer and, if possible, from the phone | not run (you) |
+| 5 | The group-call server on another computer and two computers through it across real networks | not run (you) |
+| 6 | A phone invited to a call through the server: it declines and says why | **pass** (automated, Kotlin against the desktop core); not seen on a real phone |
+| 7 | Screen readers (Orca, TalkBack) in the group-call window | not run |
+| 8 | Windows, macOS | not run (they have no group calls) |
