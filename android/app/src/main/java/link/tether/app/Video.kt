@@ -139,6 +139,8 @@ object Video {
         })
         nm.createNotificationChannel(NotificationChannel(CH_CALL, "Video call in progress", NotificationManager.IMPORTANCE_LOW))
         val p = Peers(Keys.device(), { LinkService.deviceName(app) }, store, ::event, { Log.i(TAG, it) })
+        // libwebrtc's FrameCryptor encrypts each frame end to end: calls through a group-call server work.
+        p.sfuCapable = true
         peers = p
         NetVideo.load(app)
         NetVideo.apply()
@@ -461,6 +463,23 @@ object Video {
         val c = call.value
         if (c == null) call.value = VCall("", "", "Group call", "video", true, "connecting", "Connecting…", group = true)
         else if (!c.group) call.value = c.copy(group = true, name = "Group call")
+        if (st.str("mode") == "sfu") viaServer(st)
+    }
+    /** Through a group-call server: join it once the host's token is here, then keep the key and seats current. */
+    private var sfuTried = 0L
+    private fun viaServer(st: JsonObject) {
+        val p = peers ?: return
+        val ready = (st["sfuReady"] as? JsonPrimitive)?.booleanOrNull == true
+        val up = (st["sfuUp"] as? JsonPrimitive)?.booleanOrNull == true
+        val key = p.sfuFrameKey()
+        if (ready && !up && key != null && !CallEngine.sfuRunning() && System.currentTimeMillis() - sfuTried > 5000) {
+            sfuTried = System.currentTimeMillis()
+            val c = call.value ?: return
+            CallEngine.sfuStart(app, c, key, { offer -> p.sfuJoin(offer) }) { why -> main { say(why) } }
+        }
+        key?.let { CallEngine.sfuKey(it) }
+        val seats = (st["seats"] as? JsonObject)?.mapNotNull { (f, n) -> (n as? JsonPrimitive)?.intOrNull?.let { f to it } }?.toMap().orEmpty()
+        CallEngine.sfuSeats(seats)
     }
     /** Events of a group call; true when handled. */
     private fun groupEvent(e: JsonObject): Boolean {

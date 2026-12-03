@@ -71,8 +71,11 @@ fun GroupCallScreen(c: VCall, renderer: @Composable (CallEngine.Sink, Boolean, M
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             // Top: lock, count, time, hands.
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("🔒 Encrypted", color = Color.White, fontSize = 13.sp, modifier = Modifier.background(Color(0x33FFFFFF), RoundedCornerShape(99.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
-                    .semantics { contentDescription = "Encrypted end to end. Each person's media goes directly to each other person." })
+                val viaServer = conf?.str("mode") == "sfu"
+                Text(if (viaServer) "🔒 Encrypted · server" else "🔒 Encrypted", color = Color.White, fontSize = 13.sp, modifier = Modifier.background(Color(0x33FFFFFF), RoundedCornerShape(99.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
+                    .semantics { contentDescription = if (viaServer)
+                        "Encrypted end to end. The call goes through the group-call server: every picture and sound is encrypted with the call's key before it leaves this phone, and the server forwards what it cannot read. It sees who is in the call, when, and how much each person sends."
+                        else "Encrypted end to end. Each person's media goes directly to each other person." })
                 val n = Video.members().size.coerceAtLeast(1)
                 Text("Group · $n", color = Color.White, fontWeight = FontWeight.SemiBold)
                 if ((conf?.get("locked") as? JsonPrimitive)?.booleanOrNull == true) Text("Locked", color = Color.White, fontSize = 12.sp, modifier = Modifier.background(Color(0x33FFFFFF), RoundedCornerShape(99.dp)).padding(horizontal = 8.dp, vertical = 2.dp))

@@ -217,6 +217,7 @@ object CallEngine {
         override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
             when (s) {
                 PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
+                    if (l.room == "sfu") { worker.execute { sfuUp() }; Video.reconnecting(false); return }
                     val p = l.pc
                     l.up = true
                     if (p == null) Video.legUp(l.room, null) else p.getStats { r ->
@@ -226,11 +227,12 @@ object CallEngine {
                     }
                 }
                 PeerConnection.IceConnectionState.DISCONNECTED -> Video.reconnecting(true)
-                PeerConnection.IceConnectionState.FAILED -> Video.legFailed(l.room, "The connection was lost.")
+                PeerConnection.IceConnectionState.FAILED -> if (l.room == "sfu") Video.say("The connection to the group-call server was lost.") else Video.legFailed(l.room, "The connection was lost.")
                 else -> {}
             }
         }
         override fun onTrack(t: RtpTransceiver) {
+            if (l.room == "sfu") return
             val v = t.receiver.track() as? VideoTrack ?: return
             if (isScreen(l, t)) { l.remoteScreen = v; v.addSink(l.screen); if (l.main) v.addSink(screenSink) }
             else { l.remoteVideo = v; v.addSink(l.cam); if (l.main) v.addSink(remoteSink) }
@@ -293,7 +295,7 @@ object CallEngine {
      */
     fun startShare(c: Context, consent: Intent, fps: Int, done: (Boolean) -> Unit) = worker.execute {
         val f = factory; val e = egl
-        if (f == null || e == null || legs.isEmpty() || sharing) { done(false); return@execute }
+        if (f == null || e == null || (legs.isEmpty() && sfu == null) || sharing) { done(false); return@execute }
         try {
             val cap = ScreenCapturerAndroid(consent, object : MediaProjection.Callback() {
                 // Stopped from the system (the status bar's cast chip, or another app took over).
@@ -306,6 +308,7 @@ object CallEngine {
             cap.startCapture(w, ht, fps)
             val track = f.createVideoTrack("tl-s", src)
             for (l in legs.values) { l.screenTx?.sender?.setTrack(track, false); shareParams(l.screenTx, fps) }
+            sfuShare(track, fps)
             screenCap = cap; screenHelper = h; screenSource = src; screenTrack = track; sharing = true
             // Turning the phone changes the screen's shape: capture the new shape.
             val dm = c.getSystemService(DisplayManager::class.java)
@@ -327,7 +330,7 @@ object CallEngine {
         val sender = tx?.sender ?: return
         sender.parameters?.let { p ->
             p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-            p.encodings.forEach { it.maxFramerate = fps; it.maxBitrateBps = 2_500_000 }
+            p.encodings.forEach { it.active = true; it.maxFramerate = fps; it.maxBitrateBps = 2_500_000 }
             sender.setParameters(p)
         }
     }
@@ -338,6 +341,7 @@ object CallEngine {
         displays?.let { c.getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
         displays = null
         legs.values.forEach { l -> runCatching { l.screenTx?.sender?.setTrack(null, false) } }
+        sfuShare(null, 0)
         runCatching { screenCap?.stopCapture() }
         screenCap?.dispose(); screenCap = null
         screenTrack?.dispose(); screenTrack = null
@@ -370,6 +374,7 @@ object CallEngine {
         runCatching { capturer?.stopCapture() }
         capturer?.dispose(); capturer = null
         localVideo?.removeSink(localSink)
+        sfuDrop()
         legs.values.forEach { dropLeg(it) }
         legs.clear()
         localVideo = null; localAudio = null
@@ -381,6 +386,153 @@ object CallEngine {
             am.clearCommunicationDevice(); am.mode = oldMode
             c.stopService(Intent(c, VideoCallService::class.java))
         }
+    }
+
+    // ---- through a group-call server (docs/PROTOCOL.md "Group-call server") ----
+    /**
+     * One peer connection to the server for the whole call, in the fixed layout the server
+     * expects: our sound, camera and screen (send only), then for each of its 8 seats a sound,
+     * camera and screen to receive. Every frame is encrypted before it leaves and decrypted after
+     * it arrives by libwebrtc's FrameCryptor, in the layout core/src/sframe.rs uses, with the room's
+     * per-epoch media key, so the server forwards frames it cannot read. Nothing is sent before a
+     * key is set.
+     */
+    private class Sfu(val pc: PeerConnection, val keys: FrameCryptorKeyProvider) {
+        val cryptors = mutableListOf<FrameCryptor>()
+        var send: List<RtpTransceiver> = emptyList()
+        var recv: List<RtpTransceiver> = emptyList()
+        /** Who sits where (fingerprint → seat) as last applied. */
+        var seats: Map<String, Int> = emptyMap()
+        var senders: List<FrameCryptor> = emptyList()
+        /** The share slot's, made when a share first starts (libwebrtc cannot make one for a sender without a track). */
+        var shareCryptor: FrameCryptor? = null
+        var keyIndex = 0
+        @Volatile var up = false
+    }
+    private var sfu: Sfu? = null
+    // Only the state goes to the log (ok, missing key, could not decrypt), never content.
+    private fun watchCryptor(fc: FrameCryptor) = fc.setObserver { who, state -> Log.i(TAG, "video: frame encryption $who: $state") }
+    /**
+     * Puts [track] on the server connection's share slot (null takes it off). The slot is paused
+     * while its encryption is attached, so no picture ever leaves it unencrypted.
+     */
+    private fun sfuShare(track: VideoTrack?, fps: Int) {
+        val s = sfu ?: return
+        val tx = s.send.getOrNull(2) ?: return
+        if (track == null) { runCatching { tx.sender.setTrack(null, false) }; return }
+        val f = factory ?: return
+        tx.sender.parameters?.let { p -> p.encodings.forEach { it.active = false }; tx.sender.setParameters(p) }
+        tx.sender.setTrack(track, false)
+        if (s.shareCryptor == null) {
+            val fc = FrameCryptorFactory.createFrameCryptorForRtpSender(f, tx.sender, "me-2", FrameCryptorAlgorithm.AES_GCM, s.keys)
+            watchCryptor(fc)
+            fc.keyIndex = s.keyIndex
+            fc.setEnabled(true)
+            s.shareCryptor = fc; s.senders = s.senders + fc; s.cryptors += fc
+        }
+        shareParams(tx, fps)
+    }
+    const val SEATS = 8
+    /** Starts the session; [join] sends the offer to the server and returns its answer (blocking). */
+    fun sfuStart(c: Context, call: VCall, key: Pair<Int, ByteArray>, join: (String) -> String, failed: (String) -> Unit) = worker.execute {
+        Log.i(TAG, "video: group-call server: joining")
+        if (sfu != null) return@execute
+        try {
+            val f = local(c, call)
+            val net = NetVideo.cfg
+            val cfg = PeerConnection.RTCConfiguration(NetVideo.iceServers(net)).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+                if (net.relayOnly && !net.lanOnly && net.turn.isNotEmpty()) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            }
+            val holder = Leg("sfu")
+            val pc = f.createPeerConnection(cfg, observer(holder)) ?: throw IllegalStateException("no peer connection")
+            holder.pc = pc
+            // Shared key, LiveKit's salt, no ratcheting, the 16-key ring; frames are dropped, not
+            // sent in clear, until a key is set.
+            val magic = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+            val keys = FrameCryptorFactory.createFrameCryptorKeyProvider(true, "LKFrameEncryptionKey".toByteArray(), 0, magic, 10, 16, true, FrameCryptorKeyDerivationAlgorithm.PBKDF2)
+            val s = Sfu(pc, keys)
+            val init = { d: RtpTransceiver.RtpTransceiverDirection -> RtpTransceiver.RtpTransceiverInit(d) }
+            val A = MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO; val V = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            val SO = RtpTransceiver.RtpTransceiverDirection.SEND_ONLY; val RO = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+            s.send = listOf(pc.addTransceiver(A, init(SO)), pc.addTransceiver(V, init(SO)), pc.addTransceiver(V, init(SO)))
+            s.recv = (0 until SEATS).flatMap { listOf(pc.addTransceiver(A, init(RO)), pc.addTransceiver(V, init(RO)), pc.addTransceiver(V, init(RO))) }
+            // Only what the server forwards: Opus and VP8 (with its retransmissions). With every
+            // codec on all 27 lines the offer is over 60 KB, past the server's message limit.
+            fun only(caps: RtpCapabilities, name: String): List<RtpCapabilities.CodecCapability> {
+                val main = caps.codecs.filter { it.name.equals(name, true) }
+                val pts = main.map { it.preferredPayloadType.toString() }.toSet()
+                return main + caps.codecs.filter { it.name.equals("rtx", true) && it.parameters?.get("apt") in pts }
+            }
+            for (t in s.send + s.recv) {
+                val kind = t.mediaType
+                val caps = if (t.direction == SO) f.getRtpSenderCapabilities(kind) else f.getRtpReceiverCapabilities(kind)
+                val err = t.setCodecPreferences(only(caps, if (kind == A) "opus" else "VP8"))
+                if (err?.isError == true) Log.w(TAG, "video: group-call server: codec choice not taken: ${err.error()?.message}")
+            }
+            s.send[0].sender.setTrack(localAudio, false)
+            s.send[1].sender.setTrack(localVideo, false)
+            s.senders = s.send.take(2).mapIndexed { i, t -> FrameCryptorFactory.createFrameCryptorForRtpSender(f, t.sender, "me-$i", FrameCryptorAlgorithm.AES_GCM, keys) }
+            s.cryptors += s.senders
+            s.recv.forEachIndexed { i, t -> s.cryptors += FrameCryptorFactory.createFrameCryptorForRtpReceiver(f, t.receiver, "seat-$i", FrameCryptorAlgorithm.AES_GCM, keys) }
+            sfu = s
+            setKey(s, key)
+            s.cryptors.forEach { fc -> watchCryptor(fc); fc.setEnabled(true) }
+            screenTrack?.let { sfuShare(it, Video.SHARE_FPS) }
+            pc.createOffer(sdp("sfu") { o -> pc.setLocalDescription(done("sfu") {
+                gathered("sfu", pc) { offer ->
+                    val answer = try { join(offer) } catch (e: Exception) { Log.w(TAG, "video: group-call server: join refused: ${e.message}"); worker.execute { sfuDrop() }; failed(e.message ?: "The group-call server could not be joined."); return@gathered }
+                    worker.execute { if (sfu === s) pc.setRemoteDescription(done("sfu") {}, SessionDescription(SessionDescription.Type.ANSWER, answer)) }
+                }
+            }, o) }, MediaConstraints())
+        } catch (e: Exception) {
+            Log.w(TAG, "video: could not start the group-call server connection: ${e.message}")
+            sfuDrop()
+            failed("The group-call server connection could not start.")
+        }
+    }
+    private fun setKey(s: Sfu, key: Pair<Int, ByteArray>) {
+        s.keys.setSharedKey(key.first, key.second)
+        s.keyIndex = key.first
+        s.senders.forEach { it.keyIndex = key.first }
+    }
+    /** A new room key (someone left or was removed): encrypt with it from now on. */
+    fun sfuKey(key: Pair<Int, ByteArray>) = worker.execute { sfu?.let { s -> if (s.senders.firstOrNull()?.keyIndex != key.first) setKey(s, key) } }
+    /** Who sits where: each other person's seat draws into their tile ("s:fp"). */
+    fun sfuSeats(seats: Map<String, Int>) = worker.execute {
+        val s = sfu ?: return@execute
+        if (seats == s.seats) return@execute
+        for ((fp, _) in s.seats) if (fp !in seats) legs.remove("s:$fp")?.let { dropLeg(it) }
+        for ((fp, seat) in seats) {
+            val room = "s:$fp"
+            if (s.seats[fp] == seat && legs.containsKey(room)) continue
+            legs.remove(room)?.let { dropLeg(it) }
+            val l = Leg(room).also { it.main = false; it.up = s.up }
+            (s.recv.getOrNull(seat * 3 + 1)?.receiver?.track() as? VideoTrack)?.let { v -> l.remoteVideo = v; v.addSink(l.cam) }
+            (s.recv.getOrNull(seat * 3 + 2)?.receiver?.track() as? VideoTrack)?.let { v -> l.remoteScreen = v; v.addSink(l.screen) }
+            legs[room] = l
+            if (s.up) Video.legUp(room, "server")
+        }
+        s.seats = seats
+    }
+    fun sfuRunning() = sfu != null
+    private fun sfuDrop() {
+        val s = sfu ?: return
+        Log.i(TAG, "video: group-call server: connection closed")
+        sfu = null
+        for (fp in s.seats.keys) legs.remove("s:$fp")?.let { dropLeg(it) }
+        s.cryptors.forEach { runCatching { it.dispose() } }
+        runCatching { s.pc.dispose() }
+        runCatching { s.keys.dispose() }
+    }
+    /** The server connection is up: every seated person's tile is live. */
+    private fun sfuUp() {
+        val s = sfu ?: return
+        s.up = true
+        for (fp in s.seats.keys) { legs["s:$fp"]?.up = true; Video.legUp("s:$fp", "server") }
     }
 
     private fun sdp(room: String, ok: (SessionDescription) -> Unit) = object : SdpObserver {

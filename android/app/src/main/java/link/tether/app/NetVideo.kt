@@ -164,6 +164,7 @@ object NetVideo {
         "lan" -> "Connected over your Wi-Fi"
         "relay" -> "Connected through a relay"
         "internet" -> "Connected over the internet"
+        "server" -> "Connected through the group-call server"
         else -> "Connected"
     }
 }
