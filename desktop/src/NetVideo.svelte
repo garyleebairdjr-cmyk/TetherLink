@@ -12,6 +12,9 @@
   let turnPass = $state('')
   let hasPass = $state(false)
   let signal = $state('')
+  let sfu = $state('')
+  let sfuSecret = $state('')
+  let hasSfuSecret = $state(false)
   let lo = $state('')
   let hi = $state('')
   let sig = $state({ state: 'off' })
@@ -19,13 +22,13 @@
   let busy = $state('')
   $effect(() => {
     if (!c) return
-    stun = (c.stun_servers ?? []).join('\n'); turn = c.turn_server ?? ''; signal = c.signal_server ?? ''
+    stun = (c.stun_servers ?? []).join('\n'); turn = c.turn_server ?? ''; signal = c.signal_server ?? ''; sfu = c.sfu_server ?? ''
     lo = String(c.ice_port_min ?? 47200); hi = String(c.ice_port_max ?? 47299)
   })
   async function refresh() {
     const s = await invoke('vc_net_state').catch(() => null)
     if (!s) return
-    sig = s.signal; hasPass = s.turnPass
+    sig = s.signal; hasPass = s.turnPass; hasSfuSecret = s.sfuSecret
     if (!turnUser) turnUser = s.turnUser
   }
   $effect(() => { refresh(); const id = setInterval(refresh, 2000); return () => clearInterval(id) })
@@ -45,6 +48,14 @@
       await save({ turn_server: turn.trim(), relay_only: turn.trim() ? c.relay_only : false }, 'turn')
       refresh()
     } catch (e) { result = { ...result, turn: { ok: false, text: String(e) } } }
+  }
+  async function saveSfu() {
+    try {
+      if (sfuSecret.trim() || !sfu.trim()) await invoke('vc_sfu_secret', { secret: sfu.trim() ? sfuSecret : '' })
+      sfuSecret = ''
+      await save({ sfu_server: sfu.trim() }, 'sfu')
+      refresh()
+    } catch (e) { result = { ...result, sfu: { ok: false, text: String(e) } } }
   }
   async function usePublic() {
     const list = PUBLIC_STUN.map((s) => `${s.host} (run by ${s.by})`).join(', ')
@@ -82,6 +93,15 @@
     <div class="acts"><button class="primary" onclick={() => save({ signal_server: signal.trim() }, 'signal')}>Save</button><button disabled={busy === 'signal' || !c.signal_server} onclick={() => test('signal')}>{busy === 'signal' ? 'Testing…' : 'Test'}</button></div>
     {#if result.signal}<p class:ok={result.signal.ok} class:warn={!result.signal.ok} role="status">{result.signal.text}</p>{/if}
     {#if c.signal_server && sigWords}<p class="dim" role="status">{sigWords}</p>{/if}
+
+    <h3>Group-call server (optional)</h3>
+    <p class="dim">Only needed for group calls of more than 4 people; without it, everyone in a call connects to everyone. Run it yourself with <code>tetherlink-signal --sfu</code> (docs/VIDEO_SELFHOST.md) and paste the address it prints and the secret from its secret file. When you host a call through it, this computer makes each person a join token that lasts 10 minutes. Every picture and sound is encrypted end to end before it reaches the server, with the call's own key: the server cannot see or hear the call. It does learn everyone's IP address, which keys are in which call, when, and how much each person sends. Phones cannot join calls through the server yet.</p>
+    <div class="grid two">
+      <label>Server<input bind:value={sfu} placeholder="sfu.example.com:47300/…" autocomplete="off" /></label>
+      <label>Secret<input type="password" bind:value={sfuSecret} placeholder={hasSfuSecret ? 'saved; type to change' : ''} autocomplete="new-password" /></label>
+    </div>
+    <div class="acts"><button class="primary" onclick={saveSfu}>Save</button><button disabled={busy === 'sfu' || !c.sfu_server || !hasSfuSecret} onclick={() => test('sfu')}>{busy === 'sfu' ? 'Testing…' : 'Test'}</button></div>
+    {#if result.sfu}<p class:ok={result.sfu.ok} class:warn={!result.sfu.ok} role="status">{result.sfu.text}</p>{/if}
   {/if}
   <h3>Call ports</h3>
   <div class="row"><span class="lbl"><b>UDP ports for calls</b><small>Each call uses one. Open this range in a firewall to be reachable.</small></span>
@@ -92,7 +112,7 @@
 <style>
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: grid; gap: 8px; } .card p { margin: 0; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; } textarea { width: 100%; resize: vertical; font: inherit; }
-  .grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; } .grid label { display: grid; gap: 4px; color: var(--dim); font-size: 13.5px; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; } .grid.two { grid-template-columns: 2fr 1fr; } .grid label { display: grid; gap: 4px; color: var(--dim); font-size: 13.5px; }
   .row { display: flex; justify-content: space-between; gap: 20px; align-items: center; } .row .lbl { display: grid; } .row small { color: var(--dim); font-size: 13px; } .row b { font-weight: 500; }
   .port { width: 76px; } .ok { color: var(--go-ink); } .warn { color: var(--warn); }
 </style>

@@ -2,7 +2,7 @@
   // The call screen of a group call: a tile for each person (and one for each shared screen),
   // the people panel (who is in, the waiting room, invites, host controls) and the chat.
   import { app, call } from './state.svelte.js'
-  import { vc, surfaces, hangUp, setMic, setCam, duration, toggleShare, endShare, inviteToGroup, makeLink, revokeLinks, admit, removeMember, lockRoom,
+  import { vc, surfaces, hangUp, setMic, setCam, duration, toggleShare, endShare, inviteToGroup, makeLink, revokeLinks, admit, removeMember, lockRoom, useServer,
     setWaitingRoom, muteEveryone, endForAll, sendChat, saveChat, raiseHand, setVolume, setGroupSounds, nameOf } from './video.svelte.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
@@ -113,7 +113,11 @@
       <div class="sharing asking" role="status">Choose a window or screen in the system's window, or cancel there.</div>
     {/if}
     <div class="top">
-      <span class="lock" title="Encrypted end to end: each person's media goes directly to each other person, encrypted with keys only the devices in the call have. No server sees it."><Icon name="lock" size={16} /> Encrypted</span>
+      {#if conf?.mode === 'sfu'}
+        <span class="lock" title="Through the group-call server. Every picture and sound is encrypted end to end with the call's key before it leaves this computer; the server forwards what it cannot read. It does see who is in the call, when, and how much each person sends."><Icon name="lock" size={16} /> Encrypted · through the server</span>
+      {:else}
+        <span class="lock" title="Encrypted end to end: each person's media goes directly to each other person, encrypted with keys only the devices in the call have. No server sees it."><Icon name="lock" size={16} /> Encrypted</span>
+      {/if}
       <b>Group call · {n} {n === 1 ? 'person' : 'people'}</b>
       {#if conf?.locked}<span class="pill" title="Nobody new can join">Room locked</span>{/if}
       {#if conf?.hostLeft}<span class="pill" title="Nobody new can join">The host left</span>{/if}
@@ -121,6 +125,10 @@
       {#if hands.length}<span class="pill" role="status"><Icon name="hand" size={14} /> {hands.map(label).join(', ')}</span>{/if}
       {#if conf?.isHost && conf.waiting.length}<button class="pill warnp" onclick={() => (panel = 'people')}>{conf.waiting.length} waiting to join</button>{/if}
     </div>
+    {#if vc.meshFull && conf?.isHost && conf?.mode === 'mesh'}
+      <p class="meshwarn" role="alert">A call without a group-call server holds 4 people.
+        {#if conf.sfuSet}<button class="small" onclick={useServer}>Move the call to the group-call server</button>{:else}Set one up in Settings > Connection to add more.{/if}</p>
+    {/if}
     {#if n > (conf?.warnAt ?? 3) && conf?.mode === 'mesh'}
       <p class="meshwarn" role="note">With {n} people and no group-call server, your camera goes out {n - 1} times: about {(n - 1) * 1.2} Mbit/s of upload. Turn the camera off if the call stutters.</p>
     {/if}
@@ -167,6 +175,10 @@
               {#if conf.invites.length}<p class="dim">{conf.invites.length} link{conf.invites.length === 1 ? '' : 's'} still valid (the last ends in {until(Math.max(...conf.invites.map((i) => i.expires)))}). <button class="link" onclick={() => { revokeLinks(); link = null }}>Revoke all links</button></p>{/if}
             </div>
             <h2>Room</h2>
+            {#if conf.mode === 'mesh' && conf.sfuSet}
+              <p class="dim">Up to 4 people connect to each other directly. To have up to 8 people, move the call to your group-call server; phones in the call cannot follow it yet and leave.</p>
+              <div class="row"><button onclick={useServer}>Move to the group-call server</button></div>
+            {/if}
             <label class="check"><input type="checkbox" checked={conf.waitingRoom} onchange={(e) => setWaitingRoom(e.target.checked)} /> People with a link wait until I let them in</label>
             <label class="check"><input type="checkbox" checked={conf.locked} onchange={(e) => lockRoom(e.target.checked)} /> Lock the room: nobody new can join</label>
             <div class="row"><button onclick={muteEveryone}><Icon name="micoff" size={16} /> Mute everyone</button><button class="danger" onclick={endForAll}>End for everyone</button></div>

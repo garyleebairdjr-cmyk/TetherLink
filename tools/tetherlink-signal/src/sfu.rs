@@ -92,6 +92,13 @@ impl SfuHook for Sfu {
                     }
                 }
             }
+            "sfu.check" => {
+                let now = tetherlink_core::hub::now_ms();
+                match Token::verify(v["token"].as_str().unwrap_or(""), &self.secret, fp, now) {
+                    Ok(_) => { let _ = tx.try_send(json!({"t":"sfu.ok","seats":SEATS})); }
+                    Err(why) => refuse(why),
+                }
+            }
             "sfu.kick" => {
                 if let Some(t) = v["fp"].as_str().and_then(|s| tetherlink_core::pairing::unb64_32(s).ok()) { self.send(Cmd::Kick { conn, fp: t }) }
             }

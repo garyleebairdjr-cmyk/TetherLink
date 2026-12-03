@@ -921,6 +921,12 @@ pub(crate) fn video_config(app: &AppHandle, c: &config::Config) {
             tauri::async_runtime::spawn(async move { p.set_signal(url) });
         }
     }
+    // The group-call server, for hosts: its address and the secret its owner gave.
+    {
+        let secret = video::cmds::sfu_secret(&app.state::<Settings>().dir);
+        let ok = !c.lan_only && !c.sfu_server.is_empty() && !secret.is_empty();
+        v.peers.set_sfu(ok.then(|| (c.sfu_server.clone(), secret)));
+    }
     #[cfg(target_os = "linux")]
     {
         let dir = app.state::<Settings>().dir.clone();
@@ -1004,7 +1010,7 @@ fn main() {
             video::cmds::vc_info, video::cmds::vc_contacts, video::cmds::vc_calls, video::cmds::vc_rename, video::cmds::vc_verify, video::cmds::vc_remove,
             video::cmds::vc_pair_open, video::cmds::vc_pair_close, video::cmds::vc_pair_answer, video::cmds::vc_pair_link, video::cmds::vc_pair_code,
             video::cmds::vc_nearby, video::cmds::vc_call, video::cmds::vc_accept, video::cmds::vc_decline, video::cmds::vc_hangup, video::cmds::vc_sdp,
-            video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe, video::cmds::vc_volume, video::cmds::vc_levels, video::cmds::vc_conf_state, video::cmds::vc_conf_start, video::cmds::vc_conf_invite, video::cmds::vc_conf_link, video::cmds::vc_conf_revoke, video::cmds::vc_conf_admit, video::cmds::vc_conf_remove, video::cmds::vc_conf_lock, video::cmds::vc_conf_waiting_room, video::cmds::vc_conf_mute_all, video::cmds::vc_conf_end, video::cmds::vc_conf_leave, video::cmds::vc_conf_hand, video::cmds::vc_chat, video::cmds::vc_conf_join, video::cmds::vc_extra_all, video::cmds::vc_share_asking, video::cmds::vc_sharing, video::cmds::vc_share_stop,
+            video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe, video::cmds::vc_volume, video::cmds::vc_levels, video::cmds::vc_conf_state, video::cmds::vc_conf_start, video::cmds::vc_conf_invite, video::cmds::vc_conf_link, video::cmds::vc_conf_revoke, video::cmds::vc_conf_admit, video::cmds::vc_conf_remove, video::cmds::vc_conf_lock, video::cmds::vc_conf_waiting_room, video::cmds::vc_conf_mute_all, video::cmds::vc_conf_end, video::cmds::vc_conf_use_sfu, video::cmds::vc_sfu_secret, video::cmds::vc_conf_leave, video::cmds::vc_conf_hand, video::cmds::vc_chat, video::cmds::vc_conf_join, video::cmds::vc_extra_all, video::cmds::vc_share_asking, video::cmds::vc_sharing, video::cmds::vc_share_stop,
             video::cmds::vc_subscribe, video::cmds::vc_sound_again, video::cmds::vc_selftest_report,
             video::cmds::vc_net_state, video::cmds::vc_turn_login, video::cmds::vc_net_test, video::cmds::vc_ice
         ])

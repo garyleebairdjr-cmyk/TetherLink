@@ -89,6 +89,20 @@ pub async fn connect(id: &Identity, url: &SignalUrl) -> Result<tokio_rustls::cli
 }
 
 /// Connects, sends a ping and waits for the answer: for the Settings test button.
+/// Settings' Test button for a group-call server: it answers as one, and a token made with this
+/// secret is accepted. Says in words what worked.
+pub async fn probe_sfu(id: &Identity, url: &SignalUrl, secret: &[u8]) -> Result<String> {
+    let t = Instant::now();
+    let mut c = timeout(Duration::from_secs(5), connect(id, url)).await.map_err(|_| proto("The server did not answer within 5 seconds."))??;
+    let token = crate::sframe::Token { room: rand::random(), fp: id.fingerprint(), expires: crate::hub::now_ms() + 60_000, host: false }.sign(secret);
+    frame::write(&mut c, &json!({"t":"sfu.check","token":token})).await?;
+    let v = timeout(Duration::from_secs(5), frame::read_max(&mut c, MAX_MESSAGE)).await.map_err(|_| proto("The server did not answer within 5 seconds."))??;
+    match v["t"].as_str() {
+        Some("sfu.ok") => Ok(format!("The group-call server answered in {} ms and accepts this secret. It takes {} people per call.", t.elapsed().as_millis(), v["seats"])),
+        _ => Err(proto(v["words"].as_str().unwrap_or("The server did not answer as a group-call server."))),
+    }
+}
+
 pub async fn probe(id: &Identity, url: &SignalUrl) -> Result<Duration> {
     let t = Instant::now();
     let mut c = connect(id, url).await?;

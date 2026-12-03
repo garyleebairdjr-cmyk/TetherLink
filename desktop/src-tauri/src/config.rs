@@ -76,6 +76,9 @@ pub struct Config {
     pub turn_server: String,
     /// The self-hosted signaling server, HOST:PORT/FINGERPRINT as it prints at start.
     pub signal_server: String,
+    /// An optional group-call server (tetherlink-signal --sfu), HOST:PORT/FINGERPRINT. Its secret
+    /// is kept apart, in sfu-secret (mode 0600), never here.
+    pub sfu_server: String,
     /// Video calls only on the local network: no STUN, TURN or signaling server is used, and
     /// contacts are only dialled at local addresses.
     pub lan_only: bool,
@@ -106,7 +109,7 @@ impl Default for Config {
             peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),
             video_start_camera: true, video_max_res: 720, video_e2ee: true, log_unknown_callers: true,
             share_fps: 15, share_max_res: 1080, share_cursor: true,
-            stun_servers: vec![], turn_server: String::new(), signal_server: String::new(), lan_only: false, relay_only: false,
+            stun_servers: vec![], turn_server: String::new(), signal_server: String::new(), sfu_server: String::new(), lan_only: false, relay_only: false,
         }
     }
 }
@@ -173,6 +176,9 @@ impl Config {
         }
         if !self.signal_server.is_empty() && tetherlink_core::signal::SignalUrl::parse(&self.signal_server).is_err() {
             return Err("Signaling server: paste the address the server printed, HOST:PORT/FINGERPRINT".into());
+        }
+        if !self.sfu_server.is_empty() && tetherlink_core::signal::SignalUrl::parse(&self.sfu_server).is_err() {
+            return Err("Group-call server: paste the address the server printed, HOST:PORT/FINGERPRINT".into());
         }
         if self.relay_only && (self.turn_server.is_empty() || self.lan_only) {
             return Err("Calls only through a relay need a TURN server, and do not go with local network only".into());

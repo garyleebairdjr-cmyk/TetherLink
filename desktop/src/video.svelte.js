@@ -29,6 +29,8 @@ export const vc = $state({
   speaking: '',
   /** Joining someone's group call with a link: { state, words } */
   joining: null,
+  /** A fifth person was refused in a call without a group-call server. */
+  meshFull: false,
   /** Join and leave sounds in group calls (this computer only). */
   groupSounds: (globalThis.localStorage?.getItem('tl.groupSounds') ?? '1') === '1',
 })
@@ -113,7 +115,7 @@ export function hangUp() {
 function endLocal() {
   if (shareStream || vc.call?.share?.mine === 'on') { shareStream?.getTracks?.().forEach((t) => t.stop()); shareStream = null; invoke('vc_sharing', { on: false }).catch(() => {}) }
   media.stop(); vc.call = null
-  vc.conf = null; vc.legs = {}; vc.chat = []; vc.unread = 0; vc.hands = {}; vc.speaking = ''
+  vc.conf = null; vc.legs = {}; vc.chat = []; vc.unread = 0; vc.hands = {}; vc.speaking = ''; vc.meshFull = false
   clearInterval(levelTimer); levelTimer = null
 }
 /** Call state, camera, microphone and sharing go to every leg in a group call. */
@@ -132,11 +134,19 @@ export async function startGroup(fromRoom = null) {
   applyConf(await call('vc_conf_state'))
 }
 export async function inviteToGroup(fp) {
-  try { await invoke('vc_conf_invite', { fp }) } catch (e) { say(String(e)) }
+  try { await invoke('vc_conf_invite', { fp }) } catch (e) { full(e); say(String(e)) }
+}
+/** A fifth person was refused: offer the group-call server, if one is set. */
+function full(e) { if (/4 people/.test(String(e))) vc.meshFull = true }
+/** The host moves the call to the group-call server (Settings > Connection). */
+export async function useServer() {
+  try { await invoke('vc_conf_use_sfu'); vc.meshFull = false; say('Moving the call to the group-call server…') } catch (e) { say(String(e)) }
 }
 export const makeLink = (minutes) => call('vc_conf_link', { minutes })
 export const revokeLinks = (id = null) => call('vc_conf_revoke', { id })
-export const admit = (fp, yes) => call('vc_conf_admit', { fp, yes })
+export async function admit(fp, yes) {
+  try { await invoke('vc_conf_admit', { fp, yes }) } catch (e) { full(e); say(String(e)) }
+}
 export async function removeMember(m) {
   if (await confirm(`Remove ${m.name} from the call? They cannot come back with the same link.`, 'Remove')) call('vc_conf_remove', { fp: m.fp })
 }
@@ -248,6 +258,7 @@ function groupEvent(e) {
     case 'vconf.muteall': if (vc.call) setMic(false); say(e.words); return true
     case 'vconf.knock': say(`${e.name} is waiting to join. Open People to let them in.`); if (vc.groupSounds) chime(true); return true
     case 'vconf.note': say(e.words); return true
+    case 'vconf.sfu': say(e.words); return true
     case 'vconf.join': if (vc.joining || e.state !== 'cancelled') vc.joining = { state: e.state, words: e.words }; return true
   }
   const l = vc.legs[e.room]

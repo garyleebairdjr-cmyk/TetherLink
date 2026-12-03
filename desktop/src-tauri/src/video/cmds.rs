@@ -66,7 +66,30 @@ pub fn turn_login(dir: &std::path::Path) -> (String, String) {
 #[tauri::command]
 pub fn vc_net_state(v: V, s: State<crate::Settings>) -> Value {
     let (user, pass) = turn_login(&s.dir);
-    json!({"signal": v.peers.signal_state(), "turnUser": user, "turnPass": !pass.is_empty()})
+    json!({"signal": v.peers.signal_state(), "turnUser": user, "turnPass": !pass.is_empty(), "sfuSecret": !sfu_secret(&s.dir).is_empty()})
+}
+/// The group-call server's secret, from sfu-secret (this user only). Empty when none is saved.
+pub fn sfu_secret(dir: &std::path::Path) -> Vec<u8> {
+    std::fs::read_to_string(dir.join("sfu-secret")).map(|s| s.trim().as_bytes().to_vec()).unwrap_or_default()
+}
+/// Saves the group-call server's secret (empty removes it) and uses it at once.
+#[tauri::command]
+pub fn vc_sfu_secret(app: AppHandle, s: State<crate::Settings>, secret: String) -> Res<()> {
+    let secret = secret.trim();
+    if secret.len() > 500 || secret.chars().any(char::is_control) { return Err("That secret is too long.".into()) }
+    if !secret.is_empty() && secret.len() < 16 { return Err("The secret is at least 16 characters (the one in the server's secret file).".into()) }
+    let path = s.dir.join("sfu-secret");
+    if secret.is_empty() { let _ = std::fs::remove_file(&path); } else {
+        tetherlink_core::identity::write_private(&path, secret.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let c = s.cfg.borrow().clone();
+    crate::video_config(&app, &c);
+    Ok(())
+}
+/// The host moves the group call to the group-call server.
+#[tauri::command]
+pub fn vc_conf_use_sfu(v: V) -> Res<()> {
+    v.peers.conf_use_sfu().map_err(words)
 }
 /// What the window's own WebRTC (Windows, macOS) needs: the internet settings and the TURN login.
 #[tauri::command]
@@ -94,6 +117,13 @@ pub fn vc_turn_login(app: AppHandle, s: State<crate::Settings>, user: String, pa
 pub async fn vc_net_test(v: V<'_>, s: State<'_, crate::Settings>, what: String) -> Res<String> {
     let c = s.cfg.borrow().clone();
     match what.as_str() {
+        "sfu" => {
+            if c.sfu_server.is_empty() { return Err("No group-call server is set.".into()) }
+            let url = tetherlink_core::signal::SignalUrl::parse(&c.sfu_server).map_err(|e| e.to_string().trim_start_matches("protocol: ").to_string())?;
+            let secret = sfu_secret(&s.dir);
+            if secret.is_empty() { return Err("Save the server's secret first.".into()) }
+            tetherlink_core::signal::probe_sfu(&v.peers.hub.identity, &url, &secret).await.map_err(|e| e.to_string().trim_start_matches("protocol: ").to_string())
+        }
         "signal" => {
             if c.signal_server.is_empty() { return Err("No signaling server is set.".into()) }
             let url = tetherlink_core::signal::SignalUrl::parse(&c.signal_server).map_err(|e| e.to_string().trim_start_matches("protocol: ").to_string())?;
