@@ -14,7 +14,8 @@
 //!
 //! The clear header is what a forwarding server or a packetizer needs to read: for VP8, 10 bytes
 //! of a keyframe and 3 of any other frame; for Opus, 1 byte. It is authenticated as additional
-//! data, so it cannot be changed either. The key index is the key's epoch modulo 256. The AES-128
+//! data, so it cannot be changed either. The key index is the key's epoch modulo 16 (libwebrtc's
+//! key ring holds 16). The AES-128
 //! key is PBKDF2-HMAC-SHA256 of the room's per-epoch media key, with LiveKit's salt and 100 000
 //! rounds, as libwebrtc's key provider derives it.
 use crate::{conf::{self, ConfId}, pairing::b64};
@@ -32,6 +33,8 @@ pub const SFU_SEATS: usize = 8;
 const ROUNDS: u32 = 100_000;
 const IV_LEN: usize = 12;
 const TRAILER: usize = IV_LEN + 2;
+/// Keys a receiver can hold by index, as libwebrtc's key provider (its key ring size).
+pub const KEY_RING: u32 = 16;
 
 /// What a frame carries, which decides how many bytes stay in clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +82,7 @@ impl FrameCrypt {
     }
     /// A new key for `epoch`; the previous one is kept for frames still on their way.
     pub fn set_key(&mut self, epoch: u32, key: &[u8; 16]) {
-        let i = (epoch % 256) as u8;
+        let i = (epoch % KEY_RING) as u8;
         self.keys.insert(i, LessSafeKey::new(UnboundKey::new(&AES_128_GCM, key).expect("16-byte key")));
         self.order.retain(|x| *x != i);
         self.order.push(i);

@@ -60,7 +60,9 @@ async fn main() {
                 // A group-call server's address and a test secret (nothing listens there; the
                 // switch only tells everyone in the call).
                 "confsfu" => {
-                    p.set_sfu(Some((arg(1), b"CHANGE_ME-test-secret-not-real".to_vec())));
+                    // confsfu URL [SECRET]: a test run passes the throwaway secret it started the server with.
+                    let secret = if arg(2).is_empty() { "CHANGE_ME-test-secret-not-real".to_string() } else { arg(2) };
+                    p.set_sfu(Some((arg(1), secret.into_bytes())));
                     say(match p.conf_use_sfu() { Ok(()) => "SFU".into(), Err(e) => format!("ERR {e}") })
                 }
                 "confkey" => say(format!("KEY {}", p.conf_key().map(|k| k.1 as i64).unwrap_or(-1))),

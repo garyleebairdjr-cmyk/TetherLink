@@ -257,7 +257,7 @@ connection whose first message starts with `sfu.` goes to it.
   frame layout: `[clear codec header][AES-128-GCM ciphertext and tag][IV 12 bytes][12][key index]`.
   The clear header is 10 bytes of a VP8 keyframe, 3 of other VP8 frames and 1 of Opus, and is
   authenticated. The key is PBKDF2-HMAC-SHA256(HKDF-SHA256(room key, salt room id, info "tl-conf-media-v1\0" + epoch),
-  "LKFrameEncryptionKey", 100 000 rounds); the key index is the epoch modulo 256; the previous key
+  "LKFrameEncryptionKey", 100 000 rounds); the key index is the epoch modulo 16 (libwebrtc's key ring); the previous key
   is kept for frames in flight. A frame that does not decrypt is dropped, and nothing is sent
   before a key is known.
 - Phones do not take part yet: a phone declines a ring for a call through a server and leaves a
