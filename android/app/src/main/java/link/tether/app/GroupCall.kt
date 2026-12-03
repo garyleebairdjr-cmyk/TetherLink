@@ -49,7 +49,7 @@ fun GroupCallScreen(c: VCall, renderer: @Composable (CallEngine.Sink, Boolean, M
     var mic by remember { mutableStateOf(CallEngine.micOn) }
     var cam by remember { mutableStateOf(CallEngine.camOn && c.kind == "video") }
     var speaker by remember { mutableStateOf(CallEngine.speakerOn) }
-    var sheet by remember { mutableStateOf("") }
+    var sheet by remember { mutableStateOf(VideoDemo.sheet) }
     var pinned by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
@@ -198,7 +198,7 @@ private fun Label(t: String, m: Modifier) =
 private fun People(close: () -> Unit) {
     val ctx = LocalContext.current
     val conf by Video.conf
-    var link by remember { mutableStateOf<String?>(null) }
+    var link by remember { mutableStateOf(VideoDemo.invite) }
     var minutes by remember { mutableIntStateOf(60) }
     var confirmEnd by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<JsonObject?>(null) }

@@ -32,7 +32,8 @@ shot() { # scene name caption group [scroll: 0 none, 1 a little, 2 to the end]
   local file
   file=$(printf 'android-%02d-%s.png' "$n" "$name")
   $A shell am start -S -W -n link.tether.app/.MainActivity --es demo "$scene" >/dev/null
-  sleep 2.5
+  # Video scenes open a second screen and start drawing their test pictures.
+  case "$scene" in video-*) sleep 5 ;; *) sleep 2.5 ;; esac
   if [ "$scroll" -gt 0 ]; then
     if [ "$scroll" = 1 ]; then $A shell input swipe 540 1700 540 1050 600
     else for _ in 1 2 3; do $A shell input swipe 540 1900 540 500 300; done; fi
@@ -59,6 +60,18 @@ for theme in light dark; do
     shot setup     "setup-needed"          "Setup with some permissions still to allow" "$g"
     shot setup     "setup-needed-more"     "Call audio switches off" "$g" 2
     shot unpair    "unpair"                "Unpairing asks first" "$g"
+    # Video calls: fictional contacts and drawn test pictures (VideoDemo.kt); no camera, no network.
+    v='Phone video calls'
+    shot video-contacts    "video-contacts"    "Video calls: contacts and group calls" "$v"
+    shot video-quality     "video-quality"     "Video calls: Picture quality" "$v"
+    shot video-incoming    "video-incoming"    "An incoming video call" "$v"
+    shot video-call        "video-call"        "A two-person video call (test pattern)" "$v"
+    shot video-details     "video-details"     "Call details, through a relay whose address is shown only in part" "$v"
+    shot video-their-share "video-their-share" "The computer shares its screen (fictional)" "$v"
+    shot video-sharing     "video-sharing"     "This phone shares its screen" "$v"
+    shot video-group       "video-group"       "A group call of four (test patterns)" "$v"
+    shot video-waiting     "video-waiting"     "Group call: someone in the waiting room" "$v"
+    shot video-invite      "video-invite"      "Group call: an invite link and its QR code (fictional link)" "$v" 2
   fi
 done
 $A shell cmd uimode night no >/dev/null

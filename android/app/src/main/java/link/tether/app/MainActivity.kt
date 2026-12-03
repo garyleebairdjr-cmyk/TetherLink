@@ -45,6 +45,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Demo.start(this)
+        // Video demo scenes open the video screens, which are not reachable from outside the app.
+        Demo.scene?.takeIf { it.startsWith("video-") }?.let { v ->
+            val to = if (v == "video-contacts" || v == "video-quality") VideoActivity::class.java else VideoCallActivity::class.java
+            startActivity(android.content.Intent(this, to).putExtra("demo", v)); finish(); return
+        }
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) DARK else LIGHT) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen(this) }

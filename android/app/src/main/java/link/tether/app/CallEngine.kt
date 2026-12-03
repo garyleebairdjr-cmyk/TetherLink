@@ -54,6 +54,13 @@ object CallEngine {
     }
     private val legs = java.util.concurrent.ConcurrentHashMap<String, Leg>()
     fun leg(room: String) = legs[room]
+    /** Demo mode (VideoDemo, debug builds): views to draw into, with no camera, call or network. */
+    fun demoStart(c: Context) = synchronized(Video) {
+        if (egl != null) return@synchronized
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(c.applicationContext).createInitializationOptions())
+        egl = EglBase.create()
+    }
+    fun demoLeg(room: String) = legs.getOrPut(room) { Leg(room) }
     private var localUp = false
     private var capturer: CameraVideoCapturer? = null
     private var helper: SurfaceTextureHelper? = null

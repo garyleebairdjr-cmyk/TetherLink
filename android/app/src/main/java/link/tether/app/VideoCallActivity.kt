@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -47,6 +48,7 @@ class VideoCallActivity : ComponentActivity() {
         super.onCreate(b)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        VideoDemo.start(this)
         setContent { MaterialTheme(darkColorScheme()) { Screen(this) } }
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i) }
@@ -148,7 +150,7 @@ private fun InCall(c: VCall) {
     var front by remember { mutableStateOf(true) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var offset by remember { mutableStateOf(IntOffset(0, 0)) }
-    var details by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(VideoDemo.details) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val video = c.kind == "video"
     val ctx = LocalContext.current
@@ -178,6 +180,8 @@ private fun InCall(c: VCall) {
             Renderer(CallEngine.remoteSink, false, Modifier.fillMaxSize().semantics { contentDescription = "${c.name}'s camera" }, onTop = true)
             Text(c.name, color = Color.White, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA000000)).padding(horizontal = 4.dp))
         }
+        // A shade behind the words at the top, so they stay readable over a light picture.
+        Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(150.dp).background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))))
         Column(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(16.dp)) {
             if (c.share == "on") Row(Modifier.background(Color(0xFFC62828), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("You are sharing your screen", color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -196,7 +200,8 @@ private fun InCall(c: VCall) {
                 modifier = Modifier.padding(top = 6.dp).background(Color(0xCC000000), RoundedCornerShape(99.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
             if (c.remoteShare == "on" && !viewing) FilledTonalButton({ viewing = true }, Modifier.padding(top = 6.dp)) { Text("${c.name} is sharing their screen · View") }
         }
-        if (video && cam) Box(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(16.dp).offset { offset }
+        // Below the red "You are sharing" bar while sharing: a picture drawn on top would hide its Stop button.
+        if (video && cam) Box(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = if (c.share == "on") 72.dp else 16.dp).offset { offset }
             .size(110.dp, 160.dp).clip(RoundedCornerShape(12.dp))
             .pointerInput(Unit) { detectDragGestures { ch, d -> ch.consume(); offset = IntOffset((offset.x + d.x).roundToInt(), (offset.y + d.y).roundToInt()) } }) {
             Renderer(CallEngine.localSink, front, Modifier.fillMaxSize().semantics { contentDescription = "Your camera, drag to move" }, onTop = true)

@@ -38,7 +38,7 @@ class VideoActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         enableEdgeToEdge()
-        Video.start(this)
+        if (!VideoDemo.start(this)) Video.start(this)
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { Contacts(this) }
@@ -56,7 +56,7 @@ fun callPermissions(kind: String) = if (kind == "audio") arrayOf(Manifest.permis
 private fun Contacts(a: VideoActivity) {
     var adding by remember { mutableStateOf(false) }
     var internet by remember { mutableStateOf(false) }
-    var quality by remember { mutableStateOf(false) }
+    var quality by remember { mutableStateOf(VideoDemo.quality) }
     var open by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<JsonObject, String>?>(null) }
     val msg by Video.message
