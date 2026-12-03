@@ -114,8 +114,12 @@
   synthetic pictures and sound; not across real networks. Through a server every frame is
   encrypted end to end (frame encryption in LiveKit's layout, a key per call, replaced when
   anyone leaves or is removed); the server sees who, when and how much, not the content.
-  **Phones cannot join calls through a server**: the Android app has no frame encryption yet, so
-  a phone declines such a call and leaves one that moves there, and says so. Windows and macOS
+  **Android phones join server calls as members** (frame encryption with libwebrtc's
+  FrameCryptor, the same layout as the computer); a phone **cannot host** a call through a server
+  (it has no place for the server's secret). Tested only with one phone emulator and one computer
+  on one local network, not on a real phone; an older phone app still declines such calls and
+  says why. Through a server, a member whose host vanishes (app quit, network gone, without
+  hanging up) leaves about 20 s later. Windows and macOS
   (the window's own WebRTC) have **no group calls at all**. When the host leaves a mesh call, the
   others keep talking but nobody can be added, removed or let in ("The host left"); through a
   server, the call ends for everyone when the host leaves. Nobody takes over as host. Invite links open nothing by themselves

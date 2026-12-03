@@ -382,8 +382,18 @@ the group-call server: [VIDEO_SELFHOST.md](VIDEO_SELFHOST.md) §1b.
 - Kotlin: `ConfTest` (the same room rules on the phone) and `ConfInteropTest` (the phone's Kotlin
   against the desktop's Rust): the desktop invites the phone with one tap and they chat; the phone
   hosts and the desktop joins with a link through the waiting room, as a guest; the phone refuses
-  room changes from anyone but the host, and a removed desktop gets no new key; a call moved to a
-  group-call server ends on the phone with the reason in words.
+  room changes from anyone but the host, and a removed desktop gets no new key; a phone stays in a
+  call moved to a real `tetherlink-signal --sfu` (throwaway secret), gets its token and frame key,
+  and the server accepts the token.
+- By hand, with an emulator (not in `test.sh`: it needs the emulator and a display): a desktop copy
+  with `TETHERLINK_SELFTEST=host-sfu`, `TETHERLINK_FAKE_MEDIA=1` and its own data folder holding
+  `config.json` (`sfu_server`, `signal_server`) and `sfu-secret`; the emulator set to the same
+  signaling server, pairs through Nearby and answers. December 2026: the phone was seated about
+  2.2 s after the move in 5 of 7 runs, the computer showed the phone's camera at 6 to 8 pictures a
+  second (translated ARM code on an x86 emulator), the phone showed the computer's test pattern,
+  every encryptor and decryptor reported OK, and the phone left about 20 s after the host quit.
+  In 2 runs, right after the phone had left a stale call, the computer never showed the call as
+  connected to the server; not understood yet, not seen again in 5 later runs.
 - `desktop/src/demo/demo.test.js`: demo mode answers every group-call command.
 
 Measured on this laptop (debug build, December 2026, loopback): eight through the server, 25

@@ -167,9 +167,10 @@ port 47400 (at most 8 people per call)". The server refuses to start with a secr
   pictures, sound or shared screens: every frame is encrypted on the sender's computer with the
   call's own key, which the server never gets, and replaced when anyone leaves or is removed
   (docs/PROTOCOL.md, "Group calls"). There is no mode in which it sees the media.
-- **Phones cannot join calls through it yet**: the Android app does not encrypt frame by frame.
-  A phone in a call that moves to the server leaves it and says why; a phone invited to such a
-  call declines and says why.
+- **Android phones join calls through it as members**, encrypting every frame on the phone
+  with the call's key, like the computer. Only a computer can host a call through the server.
+  Tested with an emulator and one computer on one local network so far, not on a real phone.
+  Phones with an older app version decline such calls and say why.
 - Windows and macOS (the window's own WebRTC) have no group calls at all in this version.
 
 ## 4. Firewall ports
