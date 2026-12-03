@@ -1,0 +1,129 @@
+# Builds the desktop installers for every platform and keeps them as workflow artifacts.
+# Started by hand only (Actions, "Release build", Run workflow). It publishes nothing: no release,
+# no tag, no upload anywhere but the run's own artifacts.
+#
+# Signing is optional. Without these repository secrets the installers are built unsigned:
+#   Windows: WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD
+#   macOS:   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#            and for notarizing APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID
+#   Linux:   none; the .deb, .rpm and AppImage are not signed.
+name: Release build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux
+            args: --bundles appimage,rpm
+          - os: windows-latest
+            name: windows
+            args: --bundles msi,nsis
+          - os: macos-latest
+            name: macos
+            args: --target universal-apple-darwin --bundles dmg,app
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux build packages
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libpulse-dev patchelf
+
+      - name: Frontend packages
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Tests
+        if: matrix.name == 'linux'
+        run: cargo test --workspace && node --test desktop/src/lib.test.js desktop/src/demo/demo.test.js
+
+      - name: Windows signing certificate
+        if: matrix.name == 'windows' && env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          # Tauri signs the app and both installers with this certificate.
+          $conf = Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $conf.bundle.windows | Add-Member -NotePropertyName certificateThumbprint -NotePropertyValue $cert.Thumbprint -Force
+          $conf.bundle.windows | Add-Member -NotePropertyName digestAlgorithm -NotePropertyValue sha256 -Force
+          $conf.bundle.windows | Add-Member -NotePropertyName timestampUrl -NotePropertyValue http://timestamp.digicert.com -Force
+          $conf | ConvertTo-Json -Depth 20 | Set-Content desktop/src-tauri/tauri.conf.json
+
+      # Set only when the secrets exist: Tauri treats a set but empty variable as a certificate to import.
+      - name: macOS signing
+        if: matrix.name == 'macos' && env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
+          echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+      - name: macOS notarizing
+        if: matrix.name == 'macos' && env.HAS_APPLE_CERT == 'true' && env.HAS_APPLE_ID == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
+          echo "APPLE_PASSWORD=$APPLE_PASSWORD" >> "$GITHUB_ENV"
+          echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+
+      - name: Build
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: desktop
+          args: ${{ matrix.args }}
+          # No tagName or releaseName: tauri-action then only builds, and creates no release.
+
+      - name: Debian package
+        if: matrix.name == 'linux'
+        run: scripts/build-deb.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tether-link-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/rpm/*.rpm
+            dist/*.deb
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg

@@ -1,6 +1,7 @@
 //! Call audio processing that needs no sound system, so it runs and is tested on every platform:
 //! the look-ahead delay line, 16 kHz to 48 kHz resampling for RNNoise, levels, and the synthetic
-//! speech used by the echo tests.
+//! speech used by the echo tests. Only Linux plays calls through it so far.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use std::collections::VecDeque;
 
 pub const RATE: usize = 16000;

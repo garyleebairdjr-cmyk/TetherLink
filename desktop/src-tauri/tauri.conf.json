@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tether Link",
-  "version": "0.5.7",
+  "version": "0.6.0",
   "identifier": "link.tether.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,7 +16,7 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "category": "Utility",
     "licenseFile": "../../LICENSE",
     "icon": [
@@ -25,6 +25,47 @@
       "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.icns"
-    ]
+    ],
+    "targets": [
+      "appimage",
+      "rpm",
+      "msi",
+      "nsis",
+      "dmg",
+      "app"
+    ],
+    "publisher": "Tether Link contributors",
+    "shortDescription": "Texts, notifications and calls from your Android phone",
+    "longDescription": "Read and answer texts, see phone notifications and take calls on your computer. Local and encrypted: no account and no server.",
+    "linux": {
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libayatana-appindicator-gtk3",
+          "dbus-libs",
+          "pulseaudio-libs"
+        ],
+        "files": {
+          "/usr/lib/tether-link/firewall": "../../packaging/linux/firewall",
+          "/usr/share/polkit-1/actions/link.tether.firewall.policy": "../../packaging/linux/link.tether.firewall.policy"
+        },
+        "preRemoveScript": "../../packaging/linux/rpm-preremove"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
   }
 }

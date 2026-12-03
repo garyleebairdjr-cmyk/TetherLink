@@ -52,5 +52,5 @@ Description: Texts, notifications and calls from your Android phone
 D
 chmod 644 "$root/usr/share/applications/tether-link.desktop"
 mkdir -p dist
-rm -f dist/tether-link_*.deb
+rm -f "dist/tether-link_${ver}_$(dpkg --print-architecture).deb"
 dpkg-deb --root-owner-group --build "$root" "dist/tether-link_${ver}_$(dpkg --print-architecture).deb"

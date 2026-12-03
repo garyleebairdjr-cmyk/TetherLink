@@ -2,7 +2,9 @@
 use notify_rust::Notification;
 use serde_json::{json, Value};
 use std::sync::{atomic::{AtomicU32, Ordering}, Arc};
-use tauri::{AppHandle, Emitter, Manager};
+#[cfg(target_os = "linux")]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager};
 use tetherlink_core::hub::{now_ms, Hub};
 
 static CALL_ID: AtomicU32 = AtomicU32::new(0);

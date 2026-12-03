@@ -39,6 +39,7 @@ static ROUTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// The steps of recent calls, newest last, so a failure can be traced: Settings, Calls shows them.
 static STEPS: std::sync::Mutex<std::collections::VecDeque<String>> = std::sync::Mutex::new(std::collections::VecDeque::new());
 /// This computer's speaker and microphone are carrying the call.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 static ON_PC: AtomicBool = AtomicBool::new(false);
 static LAST_CALL_STATE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -540,6 +541,7 @@ fn follow_call(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
         tauri::async_runtime::spawn_blocking(callaudio::stop);
         return;
     }
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let cfg = app.state::<Settings>().cfg.borrow().clone();
     let (app, hub, v) = (app.clone(), hub.clone(), v.clone());
     tauri::async_runtime::spawn(async move {
@@ -741,6 +743,7 @@ fn bt_answer(app: AppHandle, yes: bool) {
     let _ = (app, yes);
 }
 #[tauri::command]
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 async fn pair_open(app: AppHandle, h: H<'_>, s: S<'_>, via: String) -> Res<Value> {
     // For Bluetooth the code carries no network address, so the phone cannot use Wi-Fi by accident.
     let port = if via == "bluetooth" { 0 } else { PORT.load(Ordering::SeqCst) };

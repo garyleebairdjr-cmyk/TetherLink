@@ -217,8 +217,7 @@ pub fn read(text: &str, password: &str, current: &Config) -> Result<Found, Strin
             let mut kept: Vec<DismissRule> = vec![];
             for r in v.as_array().cloned().unwrap_or_default() {
                 let ok = serde_json::from_value::<DismissRule>(r).ok().filter(|r| {
-                    let mut c = Config::default();
-                    c.auto_dismiss = kept.iter().cloned().chain([r.clone()]).collect();
+                    let c = Config { auto_dismiss: kept.iter().cloned().chain([r.clone()]).collect(), ..Config::default() };
                     c.check().is_ok()
                 });
                 match ok { Some(r) => kept.push(r), None => rules_skipped += 1 }

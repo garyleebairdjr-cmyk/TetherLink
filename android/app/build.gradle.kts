@@ -3,6 +3,12 @@ plugins {
     alias(libs.plugins.compose)
 }
 
+// Release signing comes from ~/.gradle/gradle.properties or the environment, never from this repository.
+// Without all four the release build is unsigned. Keep using the key the app was first released with:
+// a different key makes users uninstall before they can update.
+val releaseSigning = listOf("TETHERLINK_STORE_FILE", "TETHERLINK_STORE_PASSWORD", "TETHERLINK_KEY_ALIAS", "TETHERLINK_KEY_PASSWORD")
+    .associateWith { (findProperty(it) as String?) ?: System.getenv(it) }
+
 android {
     namespace = "link.tether.app"
     compileSdk = 37
@@ -10,12 +16,24 @@ android {
         applicationId = "link.tether.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.5.7"
+        versionCode = 17
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    signingConfigs {
+        if (releaseSigning.values.all { !it.isNullOrBlank() }) create("release") {
+            storeFile = file(releaseSigning.getValue("TETHERLINK_STORE_FILE")!!)
+            storePassword = releaseSigning.getValue("TETHERLINK_STORE_PASSWORD")
+            keyAlias = releaseSigning.getValue("TETHERLINK_KEY_ALIAS")
+            keyPassword = releaseSigning.getValue("TETHERLINK_KEY_PASSWORD")
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
+        release {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
