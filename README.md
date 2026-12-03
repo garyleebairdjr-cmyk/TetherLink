@@ -33,6 +33,7 @@ More in [docs/screenshots](docs/screenshots/INDEX.md). Every name, number and me
 - Places and answers calls. An incoming call offers Answer on computer, Answer on phone and Answer on phone speaker, and you can switch during the call. On Linux the call can use this computer's microphone and speakers over Bluetooth, like a car kit, with echo reduction, noise suppression (RNNoise on High), mic ducking and automatic voice level. A microphone test ranks every microphone on the computer.
 - Edits contacts that live on the phone. Pictures you keep only on the computer stay on the computer.
 - Pairs with a QR code, or with a short code you compare on both screens. Pairing is one time. After that, each side checks the other's identity.
+- Video calls, audio calls and screen sharing with other people who use Tether Link on a computer or an Android phone (beta). No account; encrypted end to end. On the same network they need nothing else; across the internet they use STUN, TURN or signaling servers you run yourself ([docs/VIDEO_SELFHOST.md](docs/VIDEO_SELFHOST.md)), and none by default. Who can see what: [docs/VIDEO_PRIVACY.md](docs/VIDEO_PRIVACY.md).
 
 Details and hard limits are in [docs/LIMITS.md](docs/LIMITS.md). The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 

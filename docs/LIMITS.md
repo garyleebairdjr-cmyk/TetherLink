@@ -76,9 +76,9 @@
   notifications, contacts and answering or declining calls (with the audio on the phone) go over
   Wi-Fi on every platform. Clickable buttons on desktop notifications are Linux-only too.
 - **iPhone** is not supported; see [IOS.md](IOS.md).
-- **Video calls (Phase 1).** Calls go directly between devices, so both must be on the same network
-  or reachable from each other; there is no relay or STUN/TURN yet. Others reach a computer on TCP
-  47111 and UDP 47200 to 47299, which a firewall can block. A phone can receive calls while Tether
+- **Video calls (Phase 1).** Without servers set up (Phase 3, below), calls go directly between
+  devices, so both must be on the same network or reachable from each other. Others reach a
+  computer on TCP 47111 and UDP 47200 to 47299, which a firewall can block. A phone can receive calls while Tether
   Link runs there: when it is paired with a computer, or while its Video calls screen is open.
   Calls are encrypted end to end by DTLS-SRTP, whose keys are bound to the paired identities; the
   extra per-frame encryption setting has no effect until group calls exist. One call at a time.
@@ -95,3 +95,15 @@
   while the connection's bandwidth estimate catches up with the large first pictures. Only Linux
   and the Android emulator were run: the real Wayland and X11 pickers, a real phone, Windows and
   macOS were not. Nobody can control a shared screen; that is not built.
+- **Video calls across the internet (Phase 3).** Needs servers you set up: a STUN server, a TURN
+  relay, a signaling server ([VIDEO_SELFHOST.md](VIDEO_SELFHOST.md)); none is set by default.
+  TURN works over UDP only (no TURN over TCP or TLS), with a fixed user name and password (no
+  time-limited credentials), so a network that blocks UDP blocks calls. Asking the STUN and TURN
+  servers adds up to 2.5 s to the start of a call on the computer and up to 3 s on the phone. Both
+  devices must use the same signaling server to find each other through it; a second copy with the
+  same identity on one server replaces the first. A call does not survive a change of network
+  (Wi-Fi to mobile data): there is no ICE restart yet. On the phone the UDP port range cannot be
+  set. Windows and macOS pass the servers to the window's own WebRTC, untested. Only this laptop
+  and the Android emulator were run, against a test TURN server (not coturn) and a signaling
+  server on the same machine: no real home router, carrier NAT, mobile network, IPv6 relay or
+  real phone. Who learns what: [VIDEO_PRIVACY.md](VIDEO_PRIVACY.md).

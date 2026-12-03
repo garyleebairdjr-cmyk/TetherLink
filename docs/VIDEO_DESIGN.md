@@ -59,6 +59,29 @@ travel as `video.share` (`asking`, `on`, `cancelled`, `off`, `paused`); see docs
   (§12), with no code and no settings.
 - What was run and what was not: docs/TESTING.md §8.
 
+## Phase 3 status (calls across the internet, no cloud account)
+
+- Same network first: Add contact > Nearby finds devices by mDNS under a random name, announced
+  only while Add contact is open; calls go directly and say "Connected over your Wi-Fi".
+- Across the internet, only with servers the user sets (all empty by default): STUN and a TURN
+  relay (UDP, long-term credentials) on both platforms. The desktop has its own small STUN/TURN
+  client (`video/turn.rs`) feeding str0m; Android passes them to libwebrtc. "Calls only through
+  the relay" uses relay candidates only. The call screen says "over your Wi-Fi", "over the
+  internet" or "through a relay", from the selected candidate pair.
+- An optional signaling server, `tools/tetherlink-signal` (about 400 lines with its core module,
+  one static binary of 3.5 MB, a Dockerfile): it passes only the signed, encrypted `vc.*` setup
+  messages between connected identities, with rate limits, a 64 KiB cap, room expiry and no
+  addresses in its output; no disk state unless told to keep its key. Clients dial known
+  addresses first and fall back to it. Protocol: docs/PROTOCOL.md.
+- Settings: computer, Settings > Connection > Video calls and the internet; phone, Video calls >
+  Video calls and the internet. STUN, TURN with user name and password, the signaling server, the
+  UDP port range (computer only), local network only, relay only; Test buttons; public STUN only
+  by an explicit choice that names the operators. TURN logins are 0600 files outside backups.
+- Who can see what: docs/VIDEO_PRIVACY.md (supersedes the table in §13 for two-person calls).
+  Running the servers: docs/VIDEO_SELFHOST.md. What was run: docs/TESTING.md §9.
+- Not done: ICE restart on a network change; TURN over TCP/TLS; time-limited TURN credentials;
+  opening firewall ports for calls (proposed, not applied).
+
 ## 1. What the spikes found
 
 | Question | Result | Evidence |

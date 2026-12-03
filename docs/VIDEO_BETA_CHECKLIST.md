@@ -30,4 +30,13 @@ agreed, no screenshots of a real desktop or phone in reports.
 **Viewing on the phone**
 - [ ] Pinch-zoom, pan, double-tap, Fit to screen, Fit to width, Stop viewing / View.
 
+**Across the internet** (only with servers you run; see docs/VIDEO_SELFHOST.md)
+- [ ] Settings → Video calls and the internet is empty on a fresh install.
+- [ ] Each Test button says what worked, or what is wrong, in words.
+- [ ] Two different networks (e.g. home Wi-Fi and a phone hotspot): the call connects and says
+      "over the internet" or "through a relay"; a share arrives each way.
+- [ ] "Calls only through the relay" on: the call says "through a relay".
+- [ ] Call someone whose device is off: "not online" within a few seconds, no endless ringing.
+- [ ] "Local network only" on: a contact on another network cannot be called; same network still works.
+
 **Note for each test:** devices and versions, network (same Wi-Fi?), what failed, and the time.

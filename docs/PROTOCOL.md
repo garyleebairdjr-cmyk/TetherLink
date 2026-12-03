@@ -159,3 +159,36 @@ its sender shares, so a share never needs a new offer. `video.share` (`state`, a
 `on`, `cancelled` (the picker was dismissed; nothing was captured), `off` (stopped), `paused` (a
 phone call stopped it). The viewer shows these in words and clears the picture on anything but
 `on`. No message lets one side control the other's screen.
+
+**Signaling server (Phase 3, optional).** When a contact cannot be reached directly, the same
+`vc.hello`, `vc.hello2` and `vc.env` messages can go through a `tetherlink-signal` server
+(`core/src/signal.rs`). Its address is `HOST:PORT/FINGERPRINT`: the fingerprint is the base64url
+SHA-256 of the server's certificate, which the client pins (default port 47300). The client
+connects with TLS 1.3 as its own device key (the same certificate its contacts know) and then
+uses the same length-prefixed JSON frames, at most 64 KiB each:
+
+| Client → server | Meaning |
+| --- | --- |
+| `sig.to` `to` (fingerprint), `m` (one `vc.hello`, `vc.hello2` or `vc.env`) | pass `m` to that identity |
+| `sig.ask` `fp` | is that identity connected? |
+| `ping` | keep-alive; answered with `pong` |
+
+| Server → client | Meaning |
+| --- | --- |
+| `sig.from` `from`, `m` | a message from that identity (the server checked `from` against the sender's TLS key) |
+| `sig.here` `fp`, `on` | answer to `sig.ask` |
+| `sig.gone` `to` | that identity is not connected (the message was dropped) |
+| `sig.refused` `to`, `why` | refused: not a setup message, `from` or `to` does not match the sender and target, no room, or the room belongs to two other identities. A frame over 64 KiB closes the connection |
+| `sig.slow` | over the rate limit (20 messages a second, bursts of 60); the message was dropped |
+| `sig.replaced` | another connection with the same key took over |
+
+The server relays nothing else (no `peer.hello`, so it never sees addresses), binds a room to the
+first two identities that use it, forgets a room after 30 minutes without messages and a client
+after 90 seconds of silence. The receiver checks every message exactly as on a direct link: a
+signature or envelope that does not verify ends the call with `verify`. A client dials a
+contact's known addresses first, all at once, and uses the server when none answers within 3 s;
+when the contact is not on the server either, the call ends with `offline` ("not online").
+
+**Path words.** After connecting, each side reads its selected ICE candidate pair and shows how
+the call goes: "Connected over your Wi-Fi" (the other end's address is local), "Connected over
+the internet", or "Connected through a relay" (either end is a TURN relay candidate).

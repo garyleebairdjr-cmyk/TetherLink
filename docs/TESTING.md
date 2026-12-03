@@ -284,3 +284,66 @@ translation): phone → computer 196 pictures in about 100 s, so 1.9 fps on aver
 sends a picture when the screen changes, and this emulator draws its own screen slowly (its
 camera ran at 8 fps), so this says nothing about a real phone. Delay could not be measured: the
 phone's clock and the computer's are different.
+
+## 9. Calls across the internet (Phase 3)
+
+Nothing in this section talks to a server on the internet: every server runs on this computer.
+Where the servers come from and what they learn: docs/VIDEO_SELFHOST.md, docs/VIDEO_PRIVACY.md.
+
+### Automated
+`./scripts/test.sh` runs these:
+
+- `core/tests/signal.rs`, against the real signaling server in the same process: a call set up
+  only through the server; a changed envelope is refused by the receiver (the call ends with
+  `verify`); a contact not on the server is "not online" in under 5 s; a stranger never rings and a
+  room stays with its two identities; too many messages are slowed down and big ones refused; the
+  Test button's failures in words (nothing answers, name not found, different certificate).
+- `core/tests/vlink.rs`: a dead address next to a live one does not hold up a call.
+- `cargo test video::` (desktop): the STUN/TURN messages against RFC 5769's sample; STUN finds the
+  mapped address and says when a server does not answer; a call forced through a TURN relay
+  carries camera and screen frames both ways; a wrong TURN password is said in words; the TURN
+  password never appears in debug output.
+- `PeerInteropTest` (the phone's Kotlin against the desktop's Rust and the real
+  `tetherlink-signal`): a call each way through the server only (with a share state), a contact
+  not on the server is "not online", a server with another certificate is refused in words.
+  `SignalUrlTest`: addresses, local addresses, failures in words.
+- `desktop/src/netvideo.test.js`: server lists, ICE servers, path words.
+- `scripts/video-loopback.sh` and `scripts/video-loopback.sh --internet` (below).
+
+### Two copies, one command
+
+    scripts/video-loopback.sh              # same network: found by mDNS, direct
+    scripts/video-loopback.sh --internet   # a local signaling server and TURN relay, relay only
+
+Both runs: the copies find each other through Add contact > Nearby (mDNS), pair, call and share
+(the Phase 2 steps). The default run checks both sides say "Connected over your Wi-Fi". The
+`--internet` run starts `tetherlink-signal` and a test TURN server
+(`desktop/src-tauri/examples/turn-test-server.rs`, the `turn` crate, not coturn) on this computer,
+sets the call up only through the server and sends the media only through the relay, then
+checks: both sides say "Connected through a relay"; the server relayed the setup; its output has
+no IP address. `KEEP=1` keeps the logs (synthetic content only).
+
+Measured on this laptop (debug build, December 2026): same network, set up in 232 ms, first
+picture 332 ms; through the server and relay, set up in 430 ms, camera 28 fps, picture delay
+median 21 ms, share 14.4 fps received.
+
+### Self-test plan (needs you for the steps marked "you")
+Status at the end of Phase 3:
+
+| # | Step | Result |
+|---|------|--------|
+| 1 | Two copies, same network, no server: found nearby, call, share, "Connected over your Wi-Fi" | **pass** (synthetic) |
+| 2 | Two copies through a local signaling server only, relay only; share; server output without addresses | **pass** (synthetic) |
+| 3 | Android emulator, Settings: TURN Test "TURN relay allocated", STUN Test "STUN reached", signaling Test "Signaling server reachable" (servers on this computer) | **pass** (emulator) |
+| 4 | Android emulator → computer with "Calls only through the relay": "Connected through a relay" on both; the computer's synthetic screen share arrives on the phone | **pass** (emulator) |
+| 5 | Phone → computer share through the relay | not run (the emulator's share was run in Phase 2, not through a relay) |
+| 6 | Computer → computer across two real networks (for example home Wi-Fi and a phone hotspot) with your own STUN server: "Connected over the internet" | not run (you) |
+| 7 | The same with a strict network or "Calls only through the relay" and your own coturn | not run (you; coturn is not installed here) |
+| 8 | A real phone on mobile data calling a computer at home, through your signaling server and relay; share each way | not run (you) |
+| 9 | Unreachable servers: wrong STUN port, wrong TURN password, signaling server stopped → each Test button and a call say what is wrong in words, and a call to someone offline says "not online" | **pass** (automated: the same functions the computer's Test buttons call); the buttons themselves not pressed on the computer; phone: signaling words automated, TURN words seen in the emulator |
+| 10 | "Local network only" on: no server is contacted; contacts at internet addresses are not dialled | partly: the local-address check is tested; that no server is contacted was checked by reading the code only |
+| 11 | `tetherlink-signal` in Docker | not run (Docker's service is off; building would download images) |
+| 12 | Windows, macOS | not run |
+
+For steps 6 to 8, use servers you run, keep their real passwords out of the repository, and share
+test content only.

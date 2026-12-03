@@ -1,0 +1,10 @@
+# Only what tools/tetherlink-signal/Dockerfile needs to build; never secrets or build output.
+target
+**/node_modules
+android/**/build
+android/.gradle
+dist
+Screenshots
+**/*.jks
+**/*.keystore
+**/.env
