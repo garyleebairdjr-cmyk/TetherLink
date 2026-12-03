@@ -54,6 +54,7 @@ class PeerInteropTest {
     private val events = LinkedBlockingQueue<JsonObject>()
     private val store = MemPeerStore()
     private lateinit var phone: Peers
+    private val logs = LogWatch()
 
     @BeforeTest fun start() {
         assumeTrue(bin != null, "TETHERLINK_VPEER not set")
@@ -61,7 +62,7 @@ class PeerInteropTest {
         thread(isDaemon = true) { proc.inputStream.bufferedReader().forEachLine(lines::add) }
         port = wait("PORT").substringAfter(' ').toInt()
         rustFp = wait("FP ").substringAfter("FP ")
-        phone = Peers(testKey(), { "Test phone" }, store, { events.add(it) })
+        phone = Peers(testKey(), { "Test phone" }, store, { events.add(it) }, logs.log)
         phone.listen(0)
         phone.addrs = listOf("127.0.0.1:${phone.port}")
     }
@@ -69,6 +70,7 @@ class PeerInteropTest {
         if (::proc.isInitialized) proc.destroyForcibly()
         if (::phone.isInitialized) { phone.setSignal(null); phone.close() }
         signalProc?.destroyForcibly()
+        logs.assertClean()
     }
 
     // ---- through the real signaling server (tools/tetherlink-signal) ----

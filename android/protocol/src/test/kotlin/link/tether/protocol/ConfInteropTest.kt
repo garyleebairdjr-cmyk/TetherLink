@@ -28,14 +28,16 @@ class ConfInteropTest {
         rustFp = wait("FP ").substringAfter("FP ")
         phone = peer("Test phone", store, events)
     }
+    private val logs = LogWatch()
     @AfterTest fun stop() {
         if (::proc.isInitialized) proc.destroyForcibly()
         sfuProc?.destroyForcibly()
         if (::phone.isInitialized) phone.close()
         others.forEach { it.close() }
+        logs.assertClean()
     }
     private fun peer(name: String, st: MemPeerStore, ev: LinkedBlockingQueue<JsonObject>): Peers {
-        val p = Peers(testKey(), { name }, st, { ev.add(it) })
+        val p = Peers(testKey(), { name }, st, { ev.add(it) }, logs.log)
         p.listen(0)
         p.addrs = listOf("127.0.0.1:${p.port}")
         return p

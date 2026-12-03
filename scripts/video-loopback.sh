@@ -18,6 +18,7 @@ for a in "$@"; do case "$a" in --show) show=1 ;; --internet) internet=1 ;; *) ec
 cargo build -q -p tetherlink --features custom-protocol
 out=$(mktemp -d)
 mkdir "$out/a" "$out/b"  # fresh identities and contacts each run, removed afterwards
+touch "$out/started"  # for the no-media check at the end
 # KEEP=1 keeps the copies' logs (synthetic media only) for a look afterwards.
 trap 'kill $(jobs -p) 2>/dev/null || true; if [ -n "${KEEP:-}" ]; then echo "logs kept in $out"; else rm -rf "$out"; fi' EXIT
 if [ $internet = 1 ]; then
@@ -117,3 +118,6 @@ for k, ok in checks.items():
     print(("ok   " if ok else "FAIL ") + k)
 sys.exit(1 if bad else 0)
 PY
+# The call left no media, session descriptions or ICE candidates in the logs, the data folders or
+# anywhere else the app writes.
+python3 scripts/check-no-media.py --logs "$out"/*.log --data "$out/a" "$out/b" --since "$out/started"
