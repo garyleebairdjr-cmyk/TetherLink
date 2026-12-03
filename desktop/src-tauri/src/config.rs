@@ -14,6 +14,9 @@ pub struct Config {
     pub notify_messages: bool,
     pub notify_calls: bool,
     pub notify_apps: bool,
+    /// Pop-ups from Tether Link on this computer at all (messages, calls, phone apps, video calls).
+    /// Off: none, whatever the switches above say; the app's own window still shows everything.
+    pub popups: bool,
     /// Desktop notifications stay visible, but this computer plays no sound for them.
     pub mute_sounds: bool,
     /// Show only who, not what, in desktop notifications.
@@ -103,7 +106,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT, wifi: true, bluetooth: false, theme: "system".into(), notify_messages: true,
-            notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
+            notify_calls: true, notify_apps: true, popups: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
             echo_reduce: "normal".into(), answer_with: "ask".into(), noise_level: "low".into(), mic_ducking: true, auto_gain: true, call_delay_ms: 40, auto_dismiss: vec![], learn_patterns: true,
             peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),

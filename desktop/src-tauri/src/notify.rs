@@ -11,6 +11,7 @@ static CALL_ID: AtomicU32 = AtomicU32::new(0);
 
 pub fn event(app: &AppHandle, hub: &Arc<Hub>, v: &Value) {
     let cfg = app.state::<crate::Settings>().cfg.borrow().clone();
+    if !cfg.popups { return }
     let hide = |s: String, instead: &str| if cfg.hide_content { instead.to_string() } else { s };
     match v["t"].as_str().unwrap_or("") {
         "incoming" if cfg.notify_messages => {
@@ -84,6 +85,7 @@ pub fn video(app: &AppHandle, v: &Value) {
         return;
     }
     let cfg = app.state::<crate::Settings>().cfg.borrow().clone();
+    if !cfg.popups { return }
     let (app, v) = (app.clone(), v.clone());
     std::thread::spawn(move || {
         let mut n = Notification::new();

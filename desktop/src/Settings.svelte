@@ -118,16 +118,17 @@
           <span class="seg" role="radiogroup" aria-label="Largest shared picture">{#each [[720, '720p'], [1080, '1080p'], [1440, '1440p']] as [k, t]}<button role="radio" class:on={(c.share_max_res ?? 1080) === k} aria-checked={(c.share_max_res ?? 1080) === k} onclick={() => saveConfig({ share_max_res: k })}>{t}</button>{/each}</span></div>
         <Toggle label="Show the mouse pointer in the share" note="Whether this is honoured depends on the system's screen-sharing service." on={c.share_cursor ?? true} change={set('share_cursor')} />
         <Toggle label="Note ignored callers in the log" note="When someone who is not your contact tries to call, nothing rings. With this on, the system log says “unknown caller, ignored”, without who it was." on={c.log_unknown_callers ?? true} change={set('log_unknown_callers')} />
-        <Toggle label="Extra encryption of each picture and sound" note="Calls between two devices are always encrypted end to end. This adds a second layer for group calls, which are not available yet." on={c.video_e2ee ?? true} change={set('video_e2ee')} />
+        <p class="dim">Calls are always encrypted end to end. In group calls through a group-call server, each picture and sound is also encrypted with the call's own key before it leaves this computer, so the server cannot see or hear the call; that cannot be turned off.</p>
         <p class="dim">Other devices reach this computer for calls on TCP port {c.peer_port ?? 47111}, and the call itself uses UDP ports {c.ice_port_min ?? 47200} to {c.ice_port_max ?? 47299}. If a firewall blocks them, calls cannot connect.</p></div>
       <div class="card"><h2>Recent call steps</h2>
         <p class="dim">What happened on recent calls, for when one does not go as expected. Times only, never numbers.</p>
         {#if steps.length}<pre>{steps.join('\n')}</pre>{:else}<p class="dim">No calls since Tether Link started.</p>{/if}</div>
     {:else if tab === 'notifications'}
       <div class="card"><h2>Show on this computer</h2>
-        <Toggle label="Messages" on={c.notify_messages} change={set('notify_messages')} /><Toggle label="Incoming calls" on={c.notify_calls} change={set('notify_calls')} /><Toggle label="Other apps on the phone" on={c.notify_apps} change={set('notify_apps')} />
+        <Toggle label="Pop-ups from Tether Link" note="Off: Tether Link shows no system notifications at all (messages, calls, phone apps, video calls). Its own window still shows everything, and calls still ring there." on={c.popups ?? true} change={set('popups')} />
+        {#if c.popups ?? true}<Toggle label="Messages" on={c.notify_messages} change={set('notify_messages')} /><Toggle label="Incoming calls" on={c.notify_calls} change={set('notify_calls')} /><Toggle label="Other apps on the phone" on={c.notify_apps} change={set('notify_apps')} />
         <Toggle label="Mute sounds" note="Notifications still appear. This computer does not play a sound for them." on={c.mute_sounds} change={set('mute_sounds')} />
-        <Toggle label="Hide message text" note="Show who it is from, but not what it says." on={c.hide_content} change={set('hide_content')} /></div>
+        <Toggle label="Hide message text" note="Show who it is from, but not what it says." on={c.hide_content} change={set('hide_content')} />{/if}</div>
       <AutoDismiss />
       <Patterns />
     {:else if tab === 'backup'}
