@@ -74,7 +74,7 @@ pub fn start(range: (u16, u16), events: Sender<Ev>) -> Result<Session, String> {
         .clear_codecs()
         .enable_opus(true, false)
         .enable_vp8(true)
-        .enable_bwe(Some(Bitrate::kbps(800)))
+        .enable_bwe(Some(Bitrate::kbps(1500)))
         // Without the orientation extension, a phone turns its own pictures upright before sending.
         .clear_extension_map()
         .set_extension(1, Extension::AudioLevel)

@@ -117,6 +117,8 @@ impl Engine {
         let r = b64(&room);
         let mut path = String::new();
         let mut up = false;
+        // Since when the connection is gone; the call ends after 30 seconds of that.
+        let mut lost: Option<Instant> = None;
         while let Ok(ev) = rx.recv() {
             match ev {
                 rtc::Ev::Connected(p) => {
@@ -153,6 +155,13 @@ impl Engine {
                 rtc::Ev::KeyframeWanted(screen) => (self.ui)(json!({"t":"vcall.keyframe","room":r,"screen":screen})),
                 rtc::Ev::Bitrate(b) => (self.ui)(json!({"t":"vcall.bitrate","room":r,"bps":b})),
                 rtc::Ev::Stats(mut s) => {
+                    if lost.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
+                        eprintln!("video: no connection for 30 seconds, ending the call");
+                        (self.ui)(json!({"t":"vcall.problem","room":r,"words":"The connection was lost."}));
+                        self.peers.hangup(&room);
+                        self.stop(&room);
+                        continue;
+                    }
                     if let Some(live) = lock(&self.live).as_ref() {
                         if let Some(a) = &live.audio {
                             s["jitterMs"] = json!(a.jitter_ms.load(Ordering::Relaxed));
@@ -165,6 +174,11 @@ impl Engine {
                     (self.ui)(s);
                 }
                 rtc::Ev::State(s) => {
+                    match s.as_str() {
+                        "disconnected" | "reconnecting" => { lost.get_or_insert_with(Instant::now); }
+                        "connected" | "completed" => lost = None,
+                        _ => {}
+                    }
                     let words = match s.as_str() {
                         "checking" => "Connecting…",
                         "reconnecting" | "disconnected" => "Reconnecting…",

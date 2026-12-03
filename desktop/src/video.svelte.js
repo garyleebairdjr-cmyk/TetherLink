@@ -264,7 +264,7 @@ let cancelNextPick = false
 
 /** A decoder for one incoming track that draws into the canvas `target()` gives. */
 function drawer(screen, target, measure) {
-  let dec = null, haveKey = false
+  let dec = null, haveKey = false, asked = 0
   function fresh() {
     try { dec?.close() } catch { /* closed */ }
     haveKey = false
@@ -288,7 +288,11 @@ function drawer(screen, target, measure) {
     fresh,
     take(key, ts, data) {
       if (!dec || dec.state !== 'configured') return
-      if (!haveKey && !key) return
+      if (!haveKey && !key) {
+        // A picture can only start at a keyframe; a screen encoder sends one only when asked.
+        if (performance.now() - asked > 1000) { asked = performance.now(); invoke('vc_keyframe', { screen }).catch(() => {}) }
+        return
+      }
       haveKey = true
       try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })) } catch { invoke('vc_keyframe', { screen }).catch(() => {}); fresh() }
     },
@@ -336,7 +340,7 @@ function encoder(screen) {
 
 /** Linux: camera and shared screen → canvas → VP8 (WebCodecs) → app; app → VP8 decoders → canvases. */
 function nativeMedia() {
-  let stream = null, video = null, loop = null, t0 = 0, sink = null, pattern = 0, size = [640, 360], bwe = 800_000
+  let stream = null, video = null, loop = null, t0 = 0, sink = null, pattern = 0, size = [640, 360], bwe = 1_500_000
   const canvas = new OffscreenCanvas(640, 360), cx = canvas.getContext('2d')
   const cam = encoder(false)
   const camIn = drawer(false, () => surfaces.remote, (late) => { if (late >= 0 && late < 5000) counts.delays.push(late) })
@@ -587,12 +591,14 @@ export async function selftest() {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const until = async (f, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await wait(100) } return false }
   const report = (r) => invoke('vc_selftest_report', { report: r })
-  if (mode === 'callee') {
+  if (mode === 'callee' || mode === 'callee-share') {
     await pairOpen()
     // Says yes to the code and answers the first call, as a person would.
     setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true); if (vc.incoming) acceptCall(false) }, 200)
-    await until(() => vc.call?.phase === 'connected', 120_000)
-    await until(() => !vc.call, 120_000)
+    await until(() => vc.call?.phase === 'connected', 300_000)
+    // callee-share: also shares the fictional screen for 20 seconds, for a phone to view.
+    if (mode === 'callee-share') { await wait(5000); await toggleShare(); await wait(20_000); endShare() }
+    await until(() => !vc.call, 600_000)
     report({ role: 'callee', sent: counts.sent, shown: counts.shown, delays: summary(counts.delays),
       share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
