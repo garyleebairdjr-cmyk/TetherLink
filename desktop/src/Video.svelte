@@ -20,7 +20,7 @@
 <div class="video">
   <div class="left">
     <div class="head"><h1>Video calls</h1><button class="primary" onclick={pairOpen} disabled={demo}><Icon name="plus" size={18} /> Add contact</button></div>
-    {#if !demo && vc.info?.engine !== 'browser'}
+    {#if vc.info?.engine !== 'browser'}
       <div class="group">
         <button onclick={() => startGroup()} disabled={!!vc.call}><Icon name="people" size={18} /> Start a group call</button>
         <form onsubmit={join}>
@@ -30,8 +30,7 @@
         </form>
       </div>
     {/if}
-    {#if demo}<p class="note">Video calls are not part of the demo.</p>
-    {:else if vc.info?.error}<p class="note warn">Others cannot reach this computer for calls: {vc.info.error}</p>{/if}
+    {#if vc.info?.error}<p class="note warn">Others cannot reach this computer for calls: {vc.info.error}</p>{/if}
     <div class="rows" role="list">
       {#each vc.contacts as c (c.fp)}
         <div class="person" class:on={open === c.fp} role="listitem">

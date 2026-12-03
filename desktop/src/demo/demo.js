@@ -4,6 +4,7 @@ import fixture from '../../../demo/fixture.json'
 import qrSvg from '../../../demo/pair-qr.svg?raw'
 import landscapeSvg from '../../../demo/landscape.svg?raw'
 import avatarSvg from '../../../demo/avatar.svg?raw'
+import inviteQr from '../../../demo/invite-qr.svg?raw'
 import { numberKey } from '../lib.js'
 import tauriConf from '../../src-tauri/tauri.conf.json'
 
@@ -144,7 +145,9 @@ const C = {
   bt_pick: () => { later(100, { t: 'bt.connecting', name: F.phone.name }); later(900, { t: 'bt.code', code: F.pairCode, name: F.phone.name }) },
   bt_answer: ({ yes }) => { if (yes) later(400, { t: 'bt.paired' }) },
   // Video calls are not part of the demo: the screen says so, and every command answers emptily.
-  vc_info: () => ({ engine: 'none', short: '', addrs: [], pairing: false }), vc_contacts: () => [], vc_calls: () => [],
+  vc_info: () => ({ engine: 'none', short: F.video.short, addrs: [], pairing: false }),
+  vc_contacts: () => F.video.contacts.map((c) => ({ fp: c.fp, name: c.name, short: c.short, safety: F.video.safety.replace(/ /g, ''), verified: c.verified, added: ago(c.addedAgo), linked: c.linked })),
+  vc_calls: () => F.video.log.map((r) => ({ fp: r.fp, name: F.video.contacts.find((c) => c.fp === r.fp)?.name, start: ago(r.ago), end: ago(r.ago - r.mins), dir: r.dir, kind: r.kind, result: r.result })),
   vc_rename: () => {}, vc_verify: () => {}, vc_remove: () => {}, vc_pair_open: () => null, vc_pair_close: () => {}, vc_pair_answer: () => {},
   vc_pair_link: () => { throw new Error('Not in the demo') }, vc_pair_code: () => { throw new Error('Not in the demo') }, vc_nearby: () => [],
   vc_call: () => { throw new Error('Not in the demo') }, vc_accept: () => {}, vc_decline: () => {}, vc_hangup: () => {}, vc_sdp: () => {},
@@ -154,7 +157,7 @@ const C = {
   // Group calls are not part of the demo either.
   vc_volume: () => {}, vc_levels: () => ({}), vc_conf_state: () => null, vc_extra_all: () => {},
   vc_conf_start: () => { throw new Error('Not in the demo') }, vc_conf_join: () => { throw new Error('Not in the demo') },
-  vc_conf_invite: () => {}, vc_conf_link: () => { throw new Error('Not in the demo') }, vc_conf_revoke: () => {}, vc_conf_admit: () => {},
+  vc_conf_invite: () => {}, vc_conf_link: () => ({ link: F.video.invite, qr: svgUrl(inviteQr) }), vc_conf_revoke: () => {}, vc_conf_admit: () => {},
   vc_conf_remove: () => {}, vc_conf_lock: () => {}, vc_conf_waiting_room: () => {}, vc_conf_mute_all: () => {}, vc_conf_end: () => {},
   vc_conf_leave: () => {}, vc_conf_hand: () => {}, vc_chat: () => {}, vc_conf_use_sfu: () => { throw new Error('Not in the demo') },
   vc_sfu_secret: () => {},

@@ -77,5 +77,24 @@
     { "pkg": "com.example.delivery", "kind": "deliveries", "app": "Delivery", "seen": 14, "dismissed": 12, "cleared": 13, "quick": 11, "opened": 1, "replied": 0, "auto": 0, "avgMinutes": 3, "busiestHour": 14, "suggest": { "after": 30, "reason": "You cleared 13 of 14 and opened 1, usually within 5 minutes." } },
     { "pkg": "com.example.news", "kind": "news", "app": "News", "seen": 22, "dismissed": 21, "cleared": 22, "quick": 20, "opened": 0, "replied": 0, "auto": 0, "avgMinutes": 1, "busiestHour": 8, "suggest": { "after": 0, "reason": "You cleared 22 of 22 and opened none, usually within two minutes." } },
     { "pkg": "com.example.chat", "kind": "messages", "app": "Chat", "seen": 40, "dismissed": 5, "cleared": 38, "quick": 4, "opened": 30, "replied": 18, "auto": 0, "avgMinutes": 12, "busiestHour": 19, "suggest": null }
-  ]
+  ],
+  "video": {
+    "_about": "Video calls in demo mode: contacts, a call log, a two-person call, a group call of four, the waiting room and an invite link. The link carries no real key and its QR code is demo/invite-qr.svg. Pictures are drawn test patterns.",
+    "short": "0000 0000",
+    "contacts": [
+      {"fp": "demo-fp-jordan", "name": "Jordan Lee", "short": "1111 1111", "verified": true, "addedAgo": 43200, "linked": true, "number": "(801) 555-0117"},
+      {"fp": "demo-fp-sam", "name": "Sam Patel", "short": "2222 2222", "verified": false, "addedAgo": 20160, "linked": true},
+      {"fp": "demo-fp-taylor", "name": "Taylor Brooks", "short": "3333 3333", "verified": true, "addedAgo": 9000, "linked": true},
+      {"fp": "demo-fp-alex", "name": "Alex Rivera", "short": "4444 4444", "verified": false, "addedAgo": 3000, "linked": false}
+    ],
+    "safety": "12345 67890 12345 67890 12345 67890 12345 67890 12345 67890 12345 67890",
+    "log": [
+      {"fp": "demo-fp-jordan", "ago": 95, "mins": 12, "dir": "out", "kind": "video", "result": "answered"},
+      {"fp": "demo-fp-sam", "ago": 300, "mins": 0, "dir": "in", "kind": "video", "result": "no-answer"},
+      {"fp": "demo-fp-taylor", "ago": 1500, "mins": 34, "dir": "in", "kind": "audio", "result": "answered"}
+    ],
+    "call": {"with": "demo-fp-jordan", "secs": 252, "stats": {"rttMs": 38, "lossIn": 0.004, "lossOut": 0.002, "jitterMs": 40, "bweKbps": 3200, "relay": "203.0.113.x:3478", "streams": [{"dir": "out", "kind": "camera", "kbps": 1450, "loss": 0.002}, {"dir": "out", "kind": "audio", "kbps": 40}, {"dir": "in", "kind": "camera", "kbps": 1380, "loss": 0.004}, {"dir": "in", "kind": "audio", "kbps": 38, "jitterMs": 4}]}, "mine": {"w": 1280, "h": 720, "fps": 30}, "theirs": {"w": 1280, "h": 720, "fps": 30}, "theirShare": {"w": 720, "h": 1600, "fps": 15}, "myShare": {"w": 1920, "h": 1080, "fps": 15}},
+    "group": {"members": ["demo-fp-jordan", "demo-fp-sam", "demo-fp-taylor"], "guest": "demo-fp-taylor", "speaking": "demo-fp-jordan", "muted": "demo-fp-sam", "waiting": {"fp": "demo-fp-riley", "name": "Riley Garcia"}},
+    "invite": "tetherlink://join#v=1&c=DEMO&i=DEMO&k=NOT-A-REAL-KEY&h=DEMO&x=0&s=signal.example.com:443/DEMO&a=192.0.2.10:47130&t=DEMO"
+  }
 }

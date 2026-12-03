@@ -103,6 +103,30 @@ await shot(p, 'contact-picture', 'A contact with a picture kept only on this com
 await shot(p, 'contact-edit', 'Editing a contact', 'Contacts', async (p) => { await p.getByRole('button', { name: /^Edit/ }).first().click() })
 await p.close()
 
+// Video calls: fictional contacts, drawn test pictures (demo/video-demo.js), nothing real captured.
+p = await session()
+const vscene = async (p, s) => { await scene(p, s); await wait(p, 900) }
+await shot(p, 'video-contacts', 'Video calls: contacts, recent calls and a safety number', 'Video calls', async (p) => { await view(p, 'video'); await wait(p, 500); await p.getByRole('button', { name: 'Jordan Lee, details' }).click() })
+await shot(p, 'video-incoming', 'Video calls: an incoming video call', 'Video calls', (p) => vscene(p, 'video-incoming'))
+await shot(p, 'video-call', 'Video calls: a two-person call (test pattern)', 'Video calls', (p) => vscene(p, 'video-call'))
+await shot(p, 'video-call-details', 'Video calls: Call details, through a relay whose address is shown only in part', 'Video calls', async (p) => {
+  await vscene(p, 'video-call-relay'); await click(p, 'Devices'); await click(p, 'Call details…'); await wait(p, 1200) })
+await shot(p, 'video-their-share', 'Video calls: the other person shares their phone screen (fictional)', 'Video calls', (p) => vscene(p, 'video-their-share'))
+await shot(p, 'video-sharing', 'Video calls: you are sharing your screen', 'Video calls', (p) => vscene(p, 'video-sharing'))
+await shot(p, 'video-group', 'Group call of four (test patterns)', 'Video calls', (p) => vscene(p, 'video-group'))
+await shot(p, 'video-group-share', 'Group call: someone shares a computer screen (fictional)', 'Video calls', (p) => vscene(p, 'video-group-share'))
+await shot(p, 'video-waiting', 'Group call: someone in the waiting room', 'Video calls', async (p) => { await vscene(p, 'video-waiting'); await click(p, '1 waiting to join') })
+await shot(p, 'video-invite', 'Group call: an invite link and its QR code (fictional link)', 'Video calls', async (p) => { await click(p, 'New invite link'); await wait(p, 600) })
+await scene(p, 'video-idle')
+await p.close()
+// The small "You are sharing" window that stays above other windows.
+p = await browser.newPage({ viewport: { width: 420, height: 44 }, deviceScaleFactor: 2 })
+await p.addInitScript(() => { window.__TETHERLINK_BAR__ = 'share' })
+await p.goto(`${base}/?demo&shots`)
+await wait(p, 800)
+await shot(p, 'video-share-bar', 'The "You are sharing" window, above all other windows while you share', 'Video calls')
+await p.close()
+
 // Settings: every tab in full. A tall window shows each tab without scrolling.
 p = await session({ height: 2800 })
 for (const [tab, label] of [['Connection', 'connection'], ['Calls', 'calls'], ['Notifications', 'notifications'], ['General', 'general'], ['Backup', 'backup'], ['Keyboard', 'keyboard'], ['About', 'about']]) {

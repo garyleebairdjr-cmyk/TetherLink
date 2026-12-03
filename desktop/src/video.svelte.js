@@ -40,7 +40,6 @@ const legIds = {}
 
 
 export async function loadVideo() {
-  if (demo) { vc.info = { engine: 'none', short: '', addrs: [] }; vc.loaded = true; return }
   vc.info = (await call('vc_info')) ?? vc.info
   vc.contacts = (await call('vc_contacts')) ?? []
   vc.log = (await call('vc_calls')) ?? []
@@ -1036,4 +1035,7 @@ function summary(d) {
 }
 
 /** For Call details: what we send, and what we receive on each leg (by leg number). */
-export function mediaInfo() { return { out: media.sending(), inn: media.receiving() } }
+export function mediaInfo() { return demoMedia ?? { out: media.sending(), inn: media.receiving() } }
+// Demo mode: fictional calls and drawn pictures for screenshots (demo/video-demo.js).
+let demoMedia = null
+if (demo && typeof window !== 'undefined') import('./demo/video-demo.js').then((m) => m.install({ vc, surfaces, setDemoMedia: (x) => { demoMedia = x } }))
