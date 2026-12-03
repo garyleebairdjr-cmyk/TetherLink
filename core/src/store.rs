@@ -74,7 +74,24 @@ CREATE TABLE IF NOT EXISTS hidden_threads(thread INTEGER PRIMARY KEY, before INT
 -- Marked read on this computer up to this time; the phone keeps its own read state.
 CREATE TABLE IF NOT EXISTS read_threads(thread INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox(cid TEXT PRIMARY KEY, thread INTEGER, text TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', date INTEGER NOT NULL);
+-- Video-call contacts: other Tether Link installs. Never the phone link's `peers`, and never wiped
+-- with it. `addrs` is where they were last reachable directly, one host:port per line.
+CREATE TABLE IF NOT EXISTS contacts_v(fp TEXT PRIMARY KEY, cert BLOB NOT NULL, name TEXT NOT NULL, added INTEGER NOT NULL, verified INTEGER NOT NULL DEFAULT 0, addrs TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS call_log_v(id INTEGER PRIMARY KEY, fp TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, dir TEXT NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL);
 ";
+
+/// A video-call contact.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VContact {
+    pub fp: String,
+    #[serde(skip)]
+    pub cert: Vec<u8>,
+    pub name: String,
+    pub added: i64,
+    /// The user compared safety numbers.
+    pub verified: bool,
+    pub addrs: Vec<String>,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -118,6 +135,52 @@ impl Store {
     fn clear_cache(&mut self) -> Result<()> {
         self.db.execute_batch("BEGIN; DELETE FROM messages; DELETE FROM threads; DELETE FROM meta; COMMIT;")?;
         Ok(())
+    }
+
+    // ---- video-call contacts ----
+    pub fn vcontacts(&self) -> Result<Vec<VContact>> {
+        let mut st = self.db.prepare("SELECT fp,cert,name,added,verified,addrs FROM contacts_v ORDER BY name COLLATE NOCASE")?;
+        let v = st.query_map([], |r| {
+            Ok(VContact { fp: r.get(0)?, cert: r.get(1)?, name: r.get(2)?, added: r.get(3)?, verified: r.get::<_, i64>(4)? != 0,
+                addrs: r.get::<_, String>(5)?.lines().map(String::from).collect() })
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+    pub fn vcontact(&self, fp: &Fingerprint) -> Result<Option<VContact>> {
+        Ok(self.vcontacts()?.into_iter().find(|c| c.fp == b64(fp)))
+    }
+    /// Adds a contact, or refreshes its certificate and addresses. The name is kept if it exists.
+    pub fn vcontact_add(&mut self, cert: &[u8], name: &str, addrs: &[String], now: i64) -> Result<()> {
+        let fp = b64(&crate::identity::fingerprint(cert));
+        self.db.execute("INSERT INTO contacts_v(fp,cert,name,added,addrs) VALUES(?,?,?,?,?) ON CONFLICT(fp) DO UPDATE SET cert=excluded.cert, addrs=excluded.addrs",
+            params![fp, cert, name, now, addrs.join("\n")])?;
+        Ok(())
+    }
+    pub fn vcontact_rename(&mut self, fp: &Fingerprint, name: &str) -> Result<bool> {
+        Ok(self.db.execute("UPDATE contacts_v SET name=? WHERE fp=?", params![name, b64(fp)])? > 0)
+    }
+    pub fn vcontact_verified(&mut self, fp: &Fingerprint, yes: bool) -> Result<bool> {
+        Ok(self.db.execute("UPDATE contacts_v SET verified=? WHERE fp=?", params![yes as i64, b64(fp)])? > 0)
+    }
+    pub fn vcontact_addrs(&mut self, fp: &Fingerprint, addrs: &[String]) -> Result<()> {
+        self.db.execute("UPDATE contacts_v SET addrs=? WHERE fp=?", params![addrs.join("\n"), b64(fp)])?;
+        Ok(())
+    }
+    /// Removes the contact and its call history.
+    pub fn vcontact_remove(&mut self, fp: &Fingerprint) -> Result<bool> {
+        self.db.execute("DELETE FROM call_log_v WHERE fp=?", [b64(fp)])?;
+        Ok(self.db.execute("DELETE FROM contacts_v WHERE fp=?", [b64(fp)])? > 0)
+    }
+    pub fn vcall_log(&mut self, fp: &Fingerprint, start: i64, end: i64, dir: &str, kind: &str, result: &str) -> Result<()> {
+        self.db.execute("INSERT INTO call_log_v(fp,start,end,dir,kind,result) VALUES(?,?,?,?,?,?)", params![b64(fp), start, end, dir, kind, result])?;
+        self.db.execute("DELETE FROM call_log_v WHERE id NOT IN (SELECT id FROM call_log_v ORDER BY start DESC LIMIT 200)", [])?;
+        Ok(())
+    }
+    /// Recent video calls, newest first: (contact fp, start, end, dir, kind, result).
+    pub fn vcalls(&self) -> Result<Vec<(String, i64, i64, String, String, String)>> {
+        let mut st = self.db.prepare("SELECT fp,start,end,dir,kind,result FROM call_log_v ORDER BY start DESC LIMIT 200")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
     }
 
     /// (sms, mms, epoch)
@@ -422,6 +485,38 @@ mod tests {
         s.pair(&[2; 32], "b").unwrap();
         assert!(s.messages(1, 9).unwrap().is_empty());
         assert!(!s.is_paired(&[1; 32]).unwrap() && s.is_paired(&[2; 32]).unwrap());
+    }
+    #[test]
+    fn a_060_database_opens_with_nothing_lost_and_video_contacts_survive_unpair() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("cache.db");
+        {
+            // The 0.6.0 schema, exactly as it was, with some data.
+            let db = Connection::open(&p).unwrap();
+            db.execute_batch(&SCHEMA[..SCHEMA.find("-- Video-call contacts").unwrap()]).unwrap();
+            db.execute("INSERT INTO peers VALUES('cGhvbmU','Phone')", []).unwrap();
+            db.execute("INSERT INTO threads VALUES(1,5,0,'{\"id\":1}')", []).unwrap();
+            db.execute("INSERT INTO messages VALUES('sms',1,1,5,'{\"kind\":\"sms\",\"id\":1,\"thread\":1,\"date\":5}')", []).unwrap();
+            assert!(db.prepare("SELECT 1 FROM contacts_v").is_err());
+        }
+        let mut s = Store::open(&p).unwrap();
+        assert_eq!(s.peer().unwrap(), Some(("cGhvbmU".into(), "Phone".into())));
+        assert_eq!((s.threads().unwrap().len(), s.messages(1, 9).unwrap().len()), (1, 1));
+        let id = crate::identity::Identity::generate().unwrap();
+        s.vcontact_add(&id.cert, "Sam Rivera", &["192.0.2.7:47111".into()], 10).unwrap();
+        s.vcontact_add(&id.cert, "ignored, the name is kept", &["192.0.2.8:47111".into()], 11).unwrap();
+        s.vcall_log(&id.fingerprint(), 1, 2, "out", "video", "answered").unwrap();
+        let c = s.vcontact(&id.fingerprint()).unwrap().unwrap();
+        assert_eq!((c.name.as_str(), c.addrs.clone(), c.cert == id.cert), ("Sam Rivera", vec!["192.0.2.8:47111".to_string()], true));
+        // Unpairing the phone (or pairing another one) wipes the phone's data, never the video contacts.
+        s.wipe().unwrap();
+        drop(s);
+        let mut s = Store::open(&p).unwrap();
+        assert!(s.peer().unwrap().is_none());
+        assert_eq!((s.vcontacts().unwrap().len(), s.vcalls().unwrap().len()), (1, 1));
+        assert!(s.vcontact_rename(&id.fingerprint(), "Sam").unwrap() && s.vcontact_verified(&id.fingerprint(), true).unwrap());
+        assert!(s.vcontact_remove(&id.fingerprint()).unwrap());
+        assert!(s.vcontacts().unwrap().is_empty() && s.vcalls().unwrap().is_empty());
     }
     #[test]
     fn removed_threads_drop_their_messages() {

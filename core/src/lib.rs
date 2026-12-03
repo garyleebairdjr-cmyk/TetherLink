@@ -3,6 +3,7 @@ pub mod frame;
 pub mod hub;
 pub mod identity;
 pub mod pairing;
+pub mod peer;
 pub mod store;
 pub mod tls;
 

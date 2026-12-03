@@ -121,32 +121,35 @@ stored so its public key is at hand.
   key to re-sign the blob.
 - Test vectors: `testvectors/video-v1.json` (`bind`), made by `spikes/vectors/gen_video_vectors.py`.
 
-## 4. Signaling envelope (questions 3 and 4)
+## 4. Call handshake and signaling envelope (questions 3 and 4)
 
-Every signaling message between two peers is an envelope; its body (SDP, ICE candidates, call
-control) is encrypted end to end, so a signaling server sees neither IP addresses nor SDP.
+**Changed in Phase 1:** the phone's identity key lives in Android's Keystore with `PURPOSE_SIGN`
+only, so it cannot do key agreement (and changing it would break the existing phone pairing). The
+envelope therefore no longer uses static-key ECDH. Each call starts with a signed exchange of
+**ephemeral** P-256 keys, which also gives the signaling forward secrecy.
 
 ```
-header = "tl-video-env-v1\0" ‖ fpFrom(32) ‖ fpTo(32) ‖ room(16) ‖ seq(8) ‖ ts(8) ‖ ephPub(65, uncompressed P-256)
-z1 = ECDH(eph_from, static_to)          z2 = ECDH(static_from, static_to)
-key = HKDF-SHA256(ikm = z1 ‖ z2, salt = room, info = "tl-video-env-v1\0" ‖ fpFrom ‖ fpTo ‖ ephPub)
-ct  = AES-256-GCM(key, nonce(12, random), plaintext JSON, aad = header)
-wire: {"t":"env","v":1,"from","to","room","seq","ts","eph","n","ct"}   (binary fields base64url)
+vc.hello  (A→B, in clear): room, fpA, fpB, ts, ephA, sigA over
+          "tl-video-hs-v1\0" ‖ room ‖ fpA ‖ fpB ‖ 0 ‖ ts ‖ ephA ‖ 0^65
+vc.hello2 (B→A, in clear): room, fpB, fpA, ts, ephB, sigB over
+          "tl-video-hs-v1\0" ‖ room ‖ fpB ‖ fpA ‖ 1 ‖ ts ‖ ephB ‖ ephA
+z = ECDH(ephA, ephB)
+kAB ‖ kBA = HKDF-SHA256(ikm = z, salt = room, info = "tl-video-env-v1\0" ‖ fpA ‖ fpB ‖ ephA ‖ ephB, 64 bytes)
+vc.env: {room, from, to, seq, ct}, ct = AES-256-GCM(k_direction, nonce = 0^4 ‖ seq(8), body JSON,
+        aad = "tl-video-env-v1\0" ‖ from ‖ to ‖ room ‖ seq(8))
 ```
 
-- `z2` authenticates the sender implicitly (only the two pinned identities can compute it); `z1`
-  makes every envelope's key unique. Body messages are `video.offer`, `video.answer`, `video.ice`,
-  `video.hangup`, `video.ring`, `video.busy`, `video.decline`, `video.share` (state of a screen share),
-  each with the `bind` signature where SDP is carried.
-- Replay: per `(fpFrom, room)` the receiver keeps the highest `seq` and drops anything not higher;
-  `|now − ts| ≤ 120 s`; rooms expire 2 minutes after the last message when no call is up.
-- Forward secrecy: media keys come from DTLS (ephemeral, forward secret). Envelope keys are not
-  fully forward secret: someone who later steals the **recipient's** identity key and recorded the
-  envelopes could read old SDP and candidates (IP addresses), not media. Stated in the threat model.
-- Tamper test: `testvectors/video-v1.json` `envelope.tamperedCiphertext` must fail to open.
-- Rust needs static ECDH with the identity key: `ring` only does ephemeral ECDH, so the **`p256`**
-  crate (RustCrypto, pure Rust, Apache-2.0/MIT) is added for that. Kotlin uses the JCA
-  (`KeyAgreement("ECDH")`, `Signature("SHA256withECDSA")`), no library.
+- Each hello is checked against the **pinned** certificate of the contact it claims to be from;
+  a hello from a non-contact is never shown as a call. `|now − ts| ≤ 120 s`; `(from, eph)` must be
+  new (replay cache). B's signature covers A's ephemeral key, so the two halves cannot be mixed.
+- Envelope `seq` must increase strictly per direction; keys are per direction.
+- What travels in clear: the two fingerprints, the room id, times and ephemeral public keys. SDP, ICE
+  candidates (IP addresses), names and every call-control message are inside envelopes.
+- Bodies: `video.ring`, `video.accept`, `video.decline`, `video.busy`, `video.offer`,
+  `video.answer`, `video.ice`, `video.hangup`, `video.state`, `video.share` (Phase 2).
+- Rust uses `ring` only (ECDSA, ephemeral ECDH, HKDF, AES-GCM): the `p256` crate is not needed.
+  Kotlin uses the JCA. `testvectors/video-v1.json` and `spikes/vectors/gen_video_vectors.py` hold the
+  vectors; `core/src/peer.rs` and `android/protocol/.../VideoCrypto.kt` both check them.
 
 ### Transports for envelopes
 
@@ -338,7 +341,6 @@ media (Section 4).
 | Dependency | Where | License | Size | Approval |
 | --- | --- | --- | --- | --- |
 | `str0m` 0.26 (`rust-crypto` feature) | desktop | MIT/Apache-2.0 | pure Rust; ~150 crates in its tree; but it pulls **`aws-lc-rs`/`aws-lc-sys`** (C, statically linked, +~2–3 MB binary, ISC/Apache-2.0/OpenSSL) through `dimpl`'s certificate generation | **yes** (native code) |
-| `p256` | core | Apache-2.0/MIT | pure Rust, small | no |
 | Opus: `audiopus_sys` building libopus from source (BSD-3, ~400 kB static) **or** Opus through the webview's WebCodecs (no new library, PCM over IPC) | desktop | ISC / BSD-3 | small native | **yes** if libopus |
 | `io.github.webrtc-sdk:android` 150.x | Android | BSD-3-Clause | +5.9 MB download per ABI on Play (AAB splits); a universal APK with all four ABIs +~23 MB compressed. Proposal: arm64-v8a + armeabi-v7a only, so the release APK goes from 2.9 MB to about 15 MB | **yes** |
 | coturn (Docker image, Phase 3, optional, never bundled) | server | BSD-3 | — | **yes** before pulling |
