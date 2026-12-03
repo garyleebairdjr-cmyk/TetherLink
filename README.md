@@ -4,6 +4,8 @@ Read and answer your Android phone's texts, notifications, and calls from your c
 Free software ([GPL-3.0](LICENSE)). No account, no cloud server, no tracking, and no ads.
 The phone and the computer talk to each other directly, and the connection is encrypted.
 
+[![Watch the 1-minute introduction video](docs/media/tether-link-intro-poster.jpg)](docs/media/tether-link-intro.mp4)
+
 Version 0.6.0. Developed and tested on Ubuntu with an Android phone. Windows and macOS builds compile but are untested.
 
 | Chats | Incoming call | Notifications |
