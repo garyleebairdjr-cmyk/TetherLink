@@ -886,6 +886,35 @@ export async function selftest() {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const until = async (f, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await wait(100) } return false }
   const report = (r) => invoke('vc_selftest_report', { report: r })
+  if (mode === 'host-sfu') {
+    // Hosts a group call with the first contact that pairs (a phone or an emulator), moves it to
+    // the group-call server set in this copy's settings, and counts the pictures that arrive from
+    // the other person's seat. Synthetic pictures and tone on this side.
+    await pairOpen()
+    setInterval(() => { if (vc.pair?.code && !vc.pair.code.sent) codeAnswer(true) }, 200)
+    await until(() => vc.contacts.length > 0, 600_000)
+    const other = vc.contacts[0]
+    await startGroup()
+    await until(() => vc.conf, 10_000)
+    await inviteToGroup(other.fp)
+    const joined = await until(() => (vc.conf?.members?.length ?? 0) >= 2, 120_000)
+    await wait(3000)
+    const t0 = performance.now()
+    await useServer()
+    const up = await until(() => vc.conf?.sfuUp, 60_000)
+    const upMs = Math.round(performance.now() - t0)
+    const seated = await until(() => vc.conf?.sfuUp && Object.keys(vc.conf?.seats ?? {}).includes(other.fp), 60_000)
+    const seatedMs = Math.round(performance.now() - t0)
+    await wait(4000)
+    const s0 = counts.shown
+    await wait(15_000)
+    const fps = (counts.shown - s0) / 15
+    const st = Object.values(vc.legs)[0]?.stats
+    report({ role: 'host-sfu', links: Object.keys(vc.legs).length, joined, up, upMs, seated, seatedMs, receivedFps: fps, mode: vc.conf?.mode, seats: Object.keys(vc.conf?.seats ?? {}).length, streams: st?.streams, frameE2ee: st?.frameE2ee })
+    await wait(1000)
+    hangUp()
+    return
+  }
   if (mode === 'callee' || mode === 'callee-share') {
     await pairOpen()
     // Says yes to the code and answers the first call, as a person would.

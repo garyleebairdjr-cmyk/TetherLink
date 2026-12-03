@@ -167,7 +167,7 @@ pub fn fake_media() -> bool {
 /// makes the window pair, call and answer by itself, then print what it measured (docs/TESTING.md).
 pub fn selftest() -> Option<String> {
     if !cfg!(debug_assertions) || !fake_media() { return None }
-    std::env::var("TETHERLINK_SELFTEST").ok().filter(|s| s == "callee" || s == "callee-share" || s.starts_with("caller:"))
+    std::env::var("TETHERLINK_SELFTEST").ok().filter(|s| s == "callee" || s == "callee-share" || s == "host-sfu" || s.starts_with("caller:"))
 }
 #[tauri::command]
 pub fn vc_selftest_report(report: Value) {
