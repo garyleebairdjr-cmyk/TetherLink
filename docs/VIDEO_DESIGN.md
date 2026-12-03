@@ -1,0 +1,375 @@
+# Video calls, conferences and screen sharing: design (Phase 0)
+
+Status: **proposal, nothing built yet.** Phase 0 of the plan on branch `feature/video-calls`. The
+experiments behind every claim are in `spikes/` (throwaway, synthetic media only). Where a statement
+is reasoned rather than measured, it says so.
+
+## 1. What the spikes found
+
+| Question | Result | Evidence |
+| --- | --- | --- |
+| `RTCPeerConnection` in the Linux webview (WebKitGTK 2.52, Ubuntu 24.04) | **Absent.** `RTCPeerConnection`, `RTCRtpSender`, insertable streams all undefined, even with `enable-webrtc` on. WebKit's GTK port turns WebRTC on only with its experimental features (`ENABLE_WEB_RTC` follows `ENABLE_EXPERIMENTAL_FEATURES` in `OptionsGTK.cmake`); Debian/Ubuntu's `debian/rules` does not override it, and the library links no `libgstwebrtc`/`libgstsdp`. | `spikes/webview/probe.py`, `spikes/tauri` (same result in a real Tauri 2 window serving embedded assets over `tauri://`) |
+| Same in the real Tauri window | Same library, same result. `tauri://` is a secure context (wry registers it as secure). The app receives every capture permission request itself (`permission-request` signal), so no raw browser prompt is ever shown. | `spikes/tauri` |
+| `getUserMedia` (camera, microphone) | **Works** once the app turns on `enable-media-stream` and answers the permission request. Tested with WebKit's mock (synthetic) devices only: video 640×480, audio with `echoCancellation: true` reported. `noiseSuppression` and `autoGainControl` are **not** supported constraints in WebKitGTK. | probe, `--mock` |
+| `getDisplayMedia` | **Works** when started from the app (a Tauri command counts as a user gesture; a timer does not). Mock screen: 1920×1080, `displaySurface: monitor`. The real Wayland portal picker was **not** run: it needs a person to click (self-test step S-1). | probe, `--mock --display` |
+| WebCodecs in the Linux webview | **Works.** `VideoEncoder`/`VideoDecoder` VP8 (encode and decode), VP9 (encode only), H.264 and HEVC (decode only), **no AV1**; `AudioEncoder`/`AudioDecoder` Opus. Synthetic 1280×720: 90/90 frames encoded and decoded, median 10 ms encode+decode; mock camera 10 ms; mock 1080p screen downscaled to 720p 16 ms. `VideoFrame` straight from a camera or screen `<video>` failed; drawing it to an `OffscreenCanvas` first works. | probe |
+| A Rust WebRTC stack talking to libwebrtc | **Works.** str0m 0.26 (pure Rust, `rust-crypto` backend) answered Chromium's offer (Playwright's Chromium = libwebrtc, the same engine as Android's), received its fake camera and microphone and echoed them back: ICE 8 ms, DTLS 10 ms, browser "connected" 168 ms after the offer, first video frame at 98 ms, 159 VP8 frames + 401 Opus frames each way, Chromium decoded 158 frames 640×480. DTLS 1.2 ECDSA, SRTP AEAD-AES-256-GCM. | `spikes/str0m` (`node spikes/str0m/interop.mjs`) |
+| AppImage | Bundles `libwebkit2gtk-4.1` and GStreamer's core libraries but **no GStreamer plugins** (`bundleMediaFramework: false`). WebKit's capture and WebCodecs need plugins (`pipewiresrc`, `vp8enc`/`vp8dec`, `opusenc`…), so on a host whose plugins do not match the bundled core, capture and encoding will likely fail. **Not run** with the CI-built AppImage yet (the local one was built on this laptop, so it proves nothing). | `--appimage-extract` of `target/release/bundle/appimage` |
+| GStreamer on this laptop | 1.24, with `vp8enc`, `vp9enc`, `x264enc`, `vaapih264enc`, `pipewiresrc`. **Not** installed: `gstreamer1.0-plugins-bad`, so no `webrtcbin`, `nicesrc`, `dtlssrtpenc` (the brief assumed they were). | `gst-inspect-1.0` |
+| Android WebRTC libraries | `io.github.webrtc-sdk:android` 150.7871.09 (BSD-3-Clause, LiveKit's build, updated 2026-11-26): `libjingle_peerconnection_so.so` arm64 12.3 MB (5.9 MB compressed), armeabi-v7a 6.8 MB, x86_64 16.2 MB, x86 12.8 MB; minSdk 21; includes `FrameCryptor` (E2EE), `ScreenCapturerAndroid`, hardware codec factories; no consumer R8 rules. `io.getstream:stream-webrtc-android` 1.3.10 (Apache-2.0): arm64 11.5 MB (5.4 MB compressed), last release 2025-09, looks unmaintained. Today's release APK is 2.86 MB. | Maven Central, sizes measured from the AARs |
+
+### Corrections to the brief's "What I found" list
+
+- **The phone link's paired table is literally named `peers`** (`core/src/store.rs`, `peers(fp, name)`),
+  and `Store::wipe` (called when a different phone pairs, or on unpair) empties it with everything
+  else. Video contacts therefore go in a **new table with a different name, `contacts_v`**, which
+  `wipe` must not touch, and `Hub::serve` keeps checking only `peers`.
+- **GStreamer `webrtc` and `nice` plugins are not installed** on this laptop (see above). It does not
+  matter for the recommended design, which does not use them.
+- **The CSP** is `connect-src ipc: http://ipc.localhost` (not only `ipc:`). The rest matches.
+- **Port 47110 is the real default** (`core/src/hub.rs` `DEFAULT_PORT`, the docs and Android all agree).
+  The `50000` in `desktop/src-tauri/src/config.rs` and `backup.rs` tests is a sample value that a
+  test config *sets* to check that loading works; it is not a default. Nothing to fix.
+- Everything else checked out: identity and fingerprints (`identity.rs`), the two pairing ceremonies
+  (`pairing.rs`), framed JSON up to 4 MiB, unknown types ignored, random mDNS name (`lan.rs`),
+  CAMERA comment, no RECORD_AUDIO, no MediaProjection, `LinkService` is `connectedDevice` only,
+  `CallService` is an `InCallService`, minSdk 29 / targetSdk 36 / R8 on, the echo canceller is
+  PipeWire's `module-echo-cancel` with `aec_method=webrtc` loaded by `callaudio.rs`.
+
+## 2. Recommended architecture
+
+**One wire protocol (standard WebRTC: ICE, DTLS-SRTP, VP8 + Opus), three engines:**
+
+- **Linux desktop ("hybrid" engine):** the network side in Rust with **str0m** (ICE, DTLS, SRTP, RTP,
+  NACK/RTX, bandwidth estimation). Video capture, encoding, decoding and drawing in the webview with
+  `getUserMedia`/`getDisplayMedia` + **WebCodecs** (VP8). Encoded frames cross the Tauri IPC (a few
+  hundred kB/s, not raw pixels). **Audio entirely in Rust**: PipeWire capture → the existing
+  `module-echo-cancel` + `voice.rs` chain → Opus → str0m, and back. The webview never touches audio.
+- **Windows and macOS desktop ("browser" engine):** the webview's own `RTCPeerConnection` (WebView2
+  is Chromium; WKWebView has WebRTC), with the same signaling, identity binding and frame encryption.
+  "Compiles, not tested" until someone runs it.
+- **Android:** libwebrtc from `io.github.webrtc-sdk:android` (needs your approval).
+
+Why not one engine everywhere: the Linux webview cannot do WebRTC, and Windows/macOS have no
+equivalent of the PipeWire echo canceller the Linux path reuses; their webviews do echo
+cancellation well. Why not GStreamer `webrtcbin`: it would add `gstreamer1.0-plugins-bad` and `nice`
+as package dependencies and still leave rendering to solve. Why not LiveKit's Rust SDK or
+webrtc-rs with libwebrtc: a 20–30 MB native library per platform for what str0m does in pure Rust.
+
+```
+            Linux desktop                                    Android (libwebrtc)
+ +--------------------------------------+          +-------------------------------+
+ | webview (Svelte)                     |          | Compose UI                    |
+ |  camera/screen -> canvas -> WebCodecs|          |  Camera2 / MediaProjection    |
+ |  VP8 enc --+         +-- VP8 dec ->  |          |  -> PeerConnection            |
+ |  <canvas>  |  IPC    |   <canvas>    |          |  FrameCryptor (E2EE)          |
+ +------------|---------|---------------+          +---------------^---------------+
+ | Rust       v         ^               |   DTLS-SRTP (UDP)       |
+ |  frame encrypt / decrypt (E2EE)      |<==== ICE: LAN / STUN / TURN =====>|
+ |  str0m: ICE DTLS SRTP RTP BWE        |                         |
+ |  audio: PipeWire -> AEC (webrtc)     |                         |
+ |   -> voice.rs (RNNoise, AGC) -> Opus |                         |
+ |  signaling: pinned mTLS (LAN/direct) |<== signed, encrypted envelopes ==>|
+ |   or optional signaling server       |   (direct TLS or via server)      |
+ +--------------------------------------+                         |
+        ^                                                          |
+        |  Windows/macOS: webview RTCPeerConnection + RTCRtpScriptTransform,
+        |  same envelopes and binding, audio by the webview (its own AEC)
+```
+
+**Effort and risk of the Linux engine.** str0m gives transport but no jitter buffer, lip sync or
+packet-loss concealment: Rust needs an Opus jitter buffer with PLC (Opus has built-in PLC/FEC), and
+video frames are drawn as they decode (no lip sync beyond "both as soon as possible"; with both
+streams under 150 ms apart that is acceptable, and measured in Phase 5). Keyframe requests (PLI) and
+the encoder's bitrate follow str0m's estimate through IPC. Risk: WebKitGTK's WebCodecs encoder
+performance with real cameras is untested (only mock); fallback is encoding VP8 in Rust with
+`vp8enc` through GStreamer (already a dependency of WebKitGTK), which would need the `gstreamer` crate.
+
+### Users on each Linux package
+
+- **.deb / .rpm** use the system WebKitGTK and GStreamer: capture and WebCodecs work if
+  `gstreamer1.0-plugins-good` (VP8, `pipewiresrc` is in `gstreamer1.0-pipewire`) is installed, which
+  Ubuntu desktops have. Proposed (not applied) extra package dependencies: `gstreamer1.0-plugins-good`,
+  `gstreamer1.0-pipewire`, `xdg-desktop-portal` and a portal backend (Recommends:
+  `xdg-desktop-portal-gnome | xdg-desktop-portal-kde | xdg-desktop-portal-gtk`). RPM equivalents:
+  `gstreamer1-plugins-good`, `pipewire-gstreamer`, `xdg-desktop-portal`.
+- **AppImage**: likely needs `bundleMediaFramework: true` (bundles GStreamer plugins, makes the
+  AppImage much larger) or the call UI must detect "no encoder" and say video is unavailable in
+  this package. Decision after testing the CI-built AppImage in Phase 1.
+
+## 3. Identity binding (question 3)
+
+One identity per install: the existing ECDSA P-256 key and certificate (`device.key`, `device.crt`).
+A video contact is pinned by its certificate fingerprint (SHA-256 of the DER), and its certificate is
+stored so its public key is at hand.
+
+**Binding blob**, signed by each side with its identity key (ECDSA P-256, SHA-256, DER signature):
+
+```
+"tl-video-bind-v1\0" ‖ room(16) ‖ fpFrom(32) ‖ fpTo(32) ‖ role(1: 0 offer, 1 answer)
+  ‖ ts(8, big-endian ms) ‖ nonce(16) ‖ len(2, big-endian) ‖ dtls (ASCII, e.g. "sha-256 BE:CE:…")
+```
+
+- `dtls` is the `a=fingerprint` line value of the signer's own SDP. The receiver checks: the
+  signature against the **pinned** certificate of `fpFrom`; `fpTo` is itself; `room` is the call's;
+  `|now − ts| ≤ 120 s`; `(fpFrom, nonce)` not seen in the last 10 minutes (replay cache); and the
+  `a=fingerprint` in the SDP equals `dtls` exactly. Then the WebRTC stack itself refuses a DTLS peer
+  whose certificate does not match the SDP fingerprint (str0m `fingerprint_verification`, on by
+  default; libwebrtc always). Any mismatch ends the call with "This call could not be verified as
+  <name>. It was ended." before media is shown or played.
+- A signaling server or relay cannot swap the DTLS fingerprint: it would need the contact's identity
+  key to re-sign the blob.
+- Test vectors: `testvectors/video-v1.json` (`bind`), made by `spikes/vectors/gen_video_vectors.py`.
+
+## 4. Signaling envelope (questions 3 and 4)
+
+Every signaling message between two peers is an envelope; its body (SDP, ICE candidates, call
+control) is encrypted end to end, so a signaling server sees neither IP addresses nor SDP.
+
+```
+header = "tl-video-env-v1\0" ‖ fpFrom(32) ‖ fpTo(32) ‖ room(16) ‖ seq(8) ‖ ts(8) ‖ ephPub(65, uncompressed P-256)
+z1 = ECDH(eph_from, static_to)          z2 = ECDH(static_from, static_to)
+key = HKDF-SHA256(ikm = z1 ‖ z2, salt = room, info = "tl-video-env-v1\0" ‖ fpFrom ‖ fpTo ‖ ephPub)
+ct  = AES-256-GCM(key, nonce(12, random), plaintext JSON, aad = header)
+wire: {"t":"env","v":1,"from","to","room","seq","ts","eph","n","ct"}   (binary fields base64url)
+```
+
+- `z2` authenticates the sender implicitly (only the two pinned identities can compute it); `z1`
+  makes every envelope's key unique. Body messages are `video.offer`, `video.answer`, `video.ice`,
+  `video.hangup`, `video.ring`, `video.busy`, `video.decline`, `video.share` (state of a screen share),
+  each with the `bind` signature where SDP is carried.
+- Replay: per `(fpFrom, room)` the receiver keeps the highest `seq` and drops anything not higher;
+  `|now − ts| ≤ 120 s`; rooms expire 2 minutes after the last message when no call is up.
+- Forward secrecy: media keys come from DTLS (ephemeral, forward secret). Envelope keys are not
+  fully forward secret: someone who later steals the **recipient's** identity key and recorded the
+  envelopes could read old SDP and candidates (IP addresses), not media. Stated in the threat model.
+- Tamper test: `testvectors/video-v1.json` `envelope.tamperedCiphertext` must fail to open.
+- Rust needs static ECDH with the identity key: `ring` only does ephemeral ECDH, so the **`p256`**
+  crate (RustCrypto, pure Rust, Apache-2.0/MIT) is added for that. Kotlin uses the JCA
+  (`KeyAgreement("ECDH")`, `Signature("SHA256withECDSA")`), no library.
+
+### Transports for envelopes
+
+1. **Direct, pinned mutual TLS** (LAN, or internet when one side is reachable): a **separate
+   listener** (`PeerHub`, its own port, default 47111, mDNS service `_tlpeer._tcp` with a random
+   instance name) that accepts only fingerprints in `contacts_v`, and only `peer.*`/`env` messages.
+   The phone link's `Hub::serve` and its `peers` table are untouched, so a contact can never be taken
+   for the phone. Framing and TLS are the core's existing `frame.rs`/`tls.rs`.
+2. **Optional self-hosted signaling server** (`tools/tetherlink-signal`, Rust, a few hundred lines):
+   a client authenticates to it with its identity key (TLS client certificate), joins
+   `room = random 16 bytes` and receives envelopes addressed to its fingerprint. It relays opaque
+   envelopes and join/leave events, stores nothing on disk, rate-limits, caps messages at 64 KiB,
+   expires rooms, does not log IP addresses by default.
+
+**Later "remote link" (not built):** the same pieces — identity-authenticated rendezvous on the
+signaling server, ICE with STUN/TURN, DTLS bound to the pinned identity — can carry the phone link
+itself between a paired phone and computer over the internet: a WebRTC data channel (str0m supports
+SCTP data channels) bound with the same blob, carrying the existing framed JSON. Nothing for it is
+built in this project.
+
+## 5. Contacts (peer pairing)
+
+Reuses the two pairing ceremonies with new labels so a phone-pairing proof can never be replayed
+as a contact pairing: QR `tetherlink://peer?v=1&fp=…&s=…&n=…&a=…` with
+HMAC-SHA256(secret, `"tl1-peer-a"`/`"tl1-peer-b"` ‖ fpA ‖ fpB), and the six-digit code compare with
+`"tl1-peer-commit"`/`"tl1-peer-code"`. Both sides exchange certificates over the pinned TLS
+connection of the new listener. Stored in `contacts_v(fp TEXT PRIMARY KEY, cert BLOB, name TEXT,
+added INTEGER, verified INTEGER)`; the name is editable. Safety number: 12 groups of 5 digits from
+SHA-512 of the two fingerprints in sorted order (like Signal), shown on both sides.
+
+## 6. Audio settings (question 5)
+
+| Setting (Settings → Calls) | Linux video call (Rust audio) | Windows/macOS (webview) | Android (libwebrtc) |
+| --- | --- | --- | --- |
+| Echo reduction off/normal/strong | `module-echo-cancel` (webrtc AEC3) on for Normal/Strong, plus the existing gate on Strong only | `echoCancellation` on unless Off | libwebrtc AEC (+ hardware AEC) on unless Off |
+| Noise off/low/high | Off; Low = AEC module's webrtc noise suppression; High = + RNNoise (`voice.rs`) | `noiseSuppression` on for Low/High (WebView2); High = same as Low (no RNNoise; a WASM RNNoise needs approval) | libwebrtc NS on for Low/High |
+| Even out my voice level | the existing `voice.rs` AGC | `autoGainControl` | libwebrtc AGC |
+| Microphone ducking | does not apply to video calls | — | — |
+| Speaker delay (0–250 ms) | **does not apply** to video calls (no look-ahead delay; measure in Phase 5) | — | — |
+| Mic / speaker | the same PipeWire node names (Rust plays and records itself) | device ids matched by label | system routing |
+
+Only one echo canceller runs on any call: on Linux the PipeWire one (the webview does no audio); on
+Windows/macOS the webview's; on Android libwebrtc's. The Bluetooth phone-call chain is unchanged. A
+cellular call over Bluetooth and a video call cannot run at the same time (Section 9).
+
+## 7. End-to-end media encryption beyond DTLS (question 6)
+
+Feasible on every engine, with **LiveKit's frame format** (AES-GCM per frame, key index and IV in a
+trailer, the first bytes of each VP8 frame (10 key / 3 delta) and Opus TOC byte left clear so
+packetizers work), because Android's `FrameCryptor` speaks it:
+
+- Linux: Rust has every encoded frame before str0m packetizes it — encrypt/decrypt there.
+- Windows/macOS: `RTCRtpScriptTransform` (Safari/WKWebView) or `createEncodedStreams` (WebView2).
+- Android: `FrameCryptor` with a shared key provider.
+
+In 1:1 and mesh this adds protection only against a broken DTLS; it matters with an SFU, where it is
+the only thing that keeps the server from seeing media. Key: HKDF of a per-room secret (from the
+invite or, 1:1, from the envelope exchange), rotated on leave. It is not RFC 9605 SFrame; the docs
+will say "LiveKit-compatible frame encryption".
+
+## 8. Group calls (question 7)
+
+- **Mesh up to 4**, each pair a normal 1:1 connection with its own binding. Warning past 3 (upload
+  cost: 3 × ~1 Mbit/s at 720p), refuse a fifth.
+- **SFU for more, optional, self-hosted.** Recommended: **a small Rust SFU on str0m**, shipped as the
+  same binary as the signaling server (`tetherlink-signal --sfu`), GPL-3.0, one static binary and a
+  one-line Docker command. str0m's own `chat` example is already a minimal forwarding SFU. E2EE is
+  client-side (Section 7), so the SFU forwards ciphertext. Credentials: none in the app or repo —
+  the room host's invite carries a room key; the server only needs the participants' identity
+  certificates (it admits fingerprints the host's signed room record lists, plus waiting-room
+  guests).
+
+| | LiveKit server | mediasoup | Rust SFU on str0m |
+| --- | --- | --- | --- |
+| License | Apache-2.0 (GPL-3.0-compatible) | ISC | ours, GPL-3.0 |
+| Self-host | one Docker command | a Node app you write | one Docker command / one binary |
+| Clients | JS, Android, Rust (libwebrtc) SDKs — the JS SDK cannot run in the Linux webview (no RTCPeerConnection), so Linux would reimplement its protocol | app-defined signaling; no Android SDK maintained | our own protocol on all three engines |
+| E2EE | yes (its frame format) | client-side only | client-side, same format |
+| Credentials | API key + secret → JWT join tokens (a key file outside the repo) | app-defined | identity certificates, no shared secret |
+| Effort for us | High on Linux | High | Medium (simulcast layer choice is the hard part) |
+
+Decision for you: str0m SFU (recommended) vs LiveKit.
+
+## 9. Android: service, battery, calls (questions 8 and 10)
+
+- **Incoming calls without push.** `LinkService` (already a foreground service) holds the signaling
+  connection: the direct TLS link to the computer's peer listener when on the same network, or a
+  TLS connection to the signaling server with a 25-minute-or-shorter keepalive (TCP keepalive ~
+  every 4–9 minutes is what NAT mappings typically need). A held, idle TLS socket costs little on
+  Wi-Fi (reasoned, ~1–2 %/day; measured in Phase 5) and more on mobile data. With no service
+  running, nothing rings. No Google/Firebase push; UnifiedPush noted as a later option.
+- **Ringing on a locked screen:** a high-priority notification with a full-screen intent
+  (`USE_FULL_SCREEN_INTENT`, which on Android 14+ is granted by default only to calling/alarm apps;
+  otherwise the user must allow it in Settings → Special app access, and the app falls back to a
+  heads-up notification with a ring and flash). `CallStyle.forIncomingCall` notification with
+  Answer/Decline.
+- **Service types:** while in a video call, `LinkService` adds `camera|microphone` (with
+  `FOREGROUND_SERVICE_CAMERA`, `FOREGROUND_SERVICE_MICROPHONE`, `CAMERA`, `RECORD_AUDIO`); while
+  sharing, `mediaProjection` (`FOREGROUND_SERVICE_MEDIA_PROJECTION`), started only after the
+  consent result arrives, and the `MediaProjection` obtained right away (Android 14 makes the
+  consent token single-use).
+- **Cellular calls:** `CallService` already sees cellular calls. A ringing or active cellular call
+  makes a new video call answer "busy"; a cellular call arriving during a video call puts the
+  video call on hold (mute both directions, show "On a phone call") and a share pauses with a
+  message; ending the cellular call offers Resume. Audio mode returns to `MODE_NORMAL` and focus is
+  abandoned when the video call ends.
+- **Screen capture:** `MediaProjectionManager.createScreenCaptureIntent()` → `ScreenCapturerAndroid`
+  (libwebrtc) feeds a `VideoTrack` from a `VirtualDisplay`; `onStop` callback (user stops from the
+  system UI) ends the track and sends `video.share {state: stopped}`; rotation: the capturer is
+  resized on configuration change; Android 14+ `MediaProjection.Callback.onCapturedContentResize`
+  handles size; Android 14 QPR2+/15 lets the user pick a single app in the system sheet (no extra
+  code beyond `createScreenCaptureIntent(MediaProjectionConfig…)` defaults). System audio
+  (`AudioPlaybackCaptureConfiguration`) works only for apps that allow capture and not for calls;
+  **recommend video-only shares** in the first version.
+
+## 10. Desktop screen capture (question 9)
+
+- **Ubuntu Wayland:** `getDisplayMedia` in WebKitGTK goes through xdg-desktop-portal ScreenCast and
+  PipeWire; the system picker chooses a screen or a window. Mock path verified; real portal path to
+  be run by you (S-1). Cursor: WebKitGTK passes the portal's cursor mode (embedded) by default;
+  hiding it depends on WebKit honoring `cursor: 'never'` (to test). Region share: no (portal offers
+  screen/window only). System audio: no.
+- **X11:** WebKitGTK uses the same portal on X11 sessions (xdg-desktop-portal-gnome/-gtk support
+  ScreenCast on X11 via PipeWire). A nested X server is available (`Xephyr` is installed), but the
+  portal belongs to the outer session, so the result would not mean much; **left as manual step S-2**
+  (log in to "Ubuntu on Xorg").
+- **Fallback if the real portal path fails in the webview:** capture in Rust with `ashpd` (portal
+  client, MIT) + PipeWire (GStreamer `pipewiresrc` or the `pipewire` crate), encode in Rust, same
+  str0m track. Only if needed.
+- **Never** the call window by default: the portal picker shows all windows; the app cannot
+  pre-exclude itself on Wayland. Stated in the UI hint.
+- "You are sharing" bar: a small always-on-top Tauri window plus the tray item "Stop sharing".
+  GNOME also shows its own screen-sharing indicator.
+
+## 11. Viewing a share (question 11)
+
+- Phone viewing a desktop share: its own full-screen view, pinch-zoom (to 5×), pan, double-tap
+  toggles fit-to-screen / fit-to-width; landscape follows the phone's rotation; a Stop viewing button.
+- Desktop viewing a phone share: letterboxed in its own tile, follows the stream's aspect ratio as
+  it rotates, Full screen, Stop viewing.
+- Encoding: `contentHint = 'detail'` (webview) / screencast mode (libwebrtc): default **15 fps**,
+  resolution cap **1920×1080** (desktop share) and the phone's native size capped at 1080p,
+  degradation preference "maintain resolution". Settings → Calls → Video calls → "Screen share:
+  frame rate (5–30), resolution cap (720p/1080p/1440p)".
+- A stopped share shows "<name> stopped sharing", never a frozen frame.
+
+## 12. Remote control
+
+Out of scope. "Remote control of a shared screen" is a possible later phase. No code, no settings.
+
+## 13. Threat model (who can see what)
+
+| Party | Can see | Cannot see |
+| --- | --- | --- |
+| Network eavesdropper | that two IP addresses exchange UDP/TLS traffic, timing, volume | SDP, media, names (TLS + DTLS-SRTP) |
+| Signaling server | IP addresses of clients connected to it, identity fingerprints of both parties, room ids, timing, envelope sizes | SDP, ICE candidates (other IPs), media, names; cannot forge or alter call setup |
+| STUN server | your public IP address and port, time of each call setup | who you call, anything else |
+| TURN relay | both parties' IP addresses (as seen by it), timing, volume | media (DTLS-SRTP keys are end to end) |
+| SFU without frame encryption | **all audio and video, including shared screens** | — |
+| SFU with frame encryption | who is in the room, timing, sizes, which tracks | media content |
+| Other participants | your audio/video, your name, your fingerprint, your IP address in a direct (non-relayed) connection | your other contacts |
+| Holder of a leaked invite | that the room exists; can knock (waiting room, on by default) | anything until the host admits them |
+| Person watching a share | everything in the shared window or screen, including notifications on a whole-screen share | other windows (window share) |
+
+Stealing the recipient's identity key later reveals recorded envelopes' SDP/candidates (IPs), not
+media (Section 4).
+
+## 14. New things, listed
+
+- **Settings** (config.rs, Settings → Calls → Video calls): `video_camera` (device id/label),
+  `video_start_camera` (bool), `video_max_res` (360/720/1080), `share_fps` (5–30, default 15),
+  `share_max_res` (720/1080/1440), `video_e2ee` (bool, on). Settings → Connection → "Video calls and
+  the internet" (Phase 3): `stun` (list, empty by default), `turn_url`, `turn_user`, `turn_pass`
+  (kept in a 0600 file, never logged, out of plain backups), `signal_url`, `ice_ports`
+  (default 47200–47299), `lan_only`, `log_unknown_callers`. Phase 4: `sfu_url`.
+- **Message types**: on the new peer listener only: `peer.pair.*`, `peer.hello`, `env`. Inside
+  envelopes: `video.ring/offer/answer/ice/hangup/busy/decline/hold/share/chat` (Phase 4 adds room
+  messages). The phone link gets none.
+- **Store**: `contacts_v` (above) and `call_log_v(id, fp, start, end, dir, kind)` — created with
+  `CREATE TABLE IF NOT EXISTS`, so an old database opens unchanged; `wipe` leaves them alone; a test
+  opens a 0.6.0 database file and checks nothing is lost.
+- **Android permissions**: `RECORD_AUDIO`, `FOREGROUND_SERVICE_CAMERA`,
+  `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `USE_FULL_SCREEN_INTENT`,
+  `MODIFY_AUDIO_SETTINGS`; CAMERA comment updated; `LinkService` types
+  `connectedDevice|camera|microphone|mediaProjection` (only the needed ones passed to
+  `startForeground` at each moment).
+- **Dependencies** (approval needed where marked):
+
+| Dependency | Where | License | Size | Approval |
+| --- | --- | --- | --- | --- |
+| `str0m` 0.26 (`rust-crypto` feature) | desktop | MIT/Apache-2.0 | pure Rust; ~150 crates in its tree; but it pulls **`aws-lc-rs`/`aws-lc-sys`** (C, statically linked, +~2–3 MB binary, ISC/Apache-2.0/OpenSSL) through `dimpl`'s certificate generation | **yes** (native code) |
+| `p256` | core | Apache-2.0/MIT | pure Rust, small | no |
+| Opus: `audiopus_sys` building libopus from source (BSD-3, ~400 kB static) **or** Opus through the webview's WebCodecs (no new library, PCM over IPC) | desktop | ISC / BSD-3 | small native | **yes** if libopus |
+| `io.github.webrtc-sdk:android` 150.x | Android | BSD-3-Clause | +5.9 MB download per ABI on Play (AAB splits); a universal APK with all four ABIs +~23 MB compressed. Proposal: arm64-v8a + armeabi-v7a only, so the release APK goes from 2.9 MB to about 15 MB | **yes** |
+| coturn (Docker image, Phase 3, optional, never bundled) | server | BSD-3 | — | **yes** before pulling |
+| `ashpd` + `pipewire` (only if the webview portal path fails) | desktop | MIT | small, links libpipewire (already on the system) | yes, if needed |
+
+## 15. Test plan
+
+- **Unit (Rust core, Kotlin `:protocol`)**: binding (valid, wrong key, wrong fingerprint, wrong room,
+  replayed nonce, expired ts), envelope (round trip, tamper, wrong recipient, replayed seq), both
+  checked against `testvectors/video-v1.json`; `contacts_v` migration from a 0.6.0 database; config
+  parse/reject.
+- **Loopback, automated**: (a) Rust: two str0m peers in one process with a synthetic VP8 source
+  (frames numbered); (b) Linux engine end to end in the real webview: the Tauri app with
+  `--video-test` and WebKit mock devices; (c) interop: Playwright Chromium (fake devices) ↔ the
+  Rust engine, as in `spikes/str0m` — stands in for Android's libwebrtc in CI; (d) Android
+  instrumented test on the emulator with libwebrtc's `FileVideoCapturer`/synthetic frames.
+  Assertions: frames arrive with the expected numbers, a tampered DTLS fingerprint is refused, a
+  non-contact is ignored, stop ends the track, cancelled consent starts nothing.
+- **Two desktop instances on this laptop**: `TETHERLINK_DIR=<tmp> tetherlink --instance b --port
+  47120 --peer-port 47121` (a new debug/test option), each with its own identity.
+- **Self-test plan** (you, alone, laptop + phone) and **beta checklist**: in docs/TESTING.md and
+  docs/VIDEO_BETA_CHECKLIST.md, written in Phases 1–2. Steps that need you now: S-1 real Wayland
+  portal picker, S-2 X11 session, S-3 a real camera on the laptop.
+
+## 16. Effort estimate (working sessions like tonight's)
+
+| Phase | Estimate | Main risk |
+| --- | --- | --- |
+| 1. 1:1 calls (contacts, signaling, binding, Linux engine, Android libwebrtc, UI) | 4–6 | Linux audio path (jitter buffer, Opus), Android call UI and services |
+| 2. Screen sharing both ways | 2–3 | real portal behavior, MediaProjection timing rules |
+| 3. Internet: STUN/TURN, signaling server | 2–3 | NAT types we cannot reproduce here |
+| 4. Group: mesh, invites, waiting room, SFU | 4–6 | SFU and simulcast |
+| 5. Quality, stats, soak, demo, screenshots | 2–3 | measurements on the phone |
+| 6. Docs | 1 | — |
