@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS contacts_v(fp TEXT PRIMARY KEY, cert BLOB NOT NULL, n
 CREATE TABLE IF NOT EXISTS call_log_v(id INTEGER PRIMARY KEY, fp TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, dir TEXT NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL);
 ";
 
+/// A logged video call: (contact fp, start, end, dir, kind, result).
+pub type VCallRow = (String, i64, i64, String, String, String);
+
 /// A video-call contact.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VContact {
@@ -177,7 +180,7 @@ impl Store {
         Ok(())
     }
     /// Recent video calls, newest first: (contact fp, start, end, dir, kind, result).
-    pub fn vcalls(&self) -> Result<Vec<(String, i64, i64, String, String, String)>> {
+    pub fn vcalls(&self) -> Result<Vec<VCallRow>> {
         let mut st = self.db.prepare("SELECT fp,start,end,dir,kind,result FROM call_log_v ORDER BY start DESC LIMIT 200")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)

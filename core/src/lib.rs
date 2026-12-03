@@ -4,6 +4,7 @@ pub mod hub;
 pub mod identity;
 pub mod pairing;
 pub mod peer;
+pub mod vlink;
 pub mod store;
 pub mod tls;
 

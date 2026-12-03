@@ -6,6 +6,9 @@ Every key here is a TEST key made from a fixed number, so the file is reproducib
 anybody's identity. core/src/peer.rs and android/protocol (VideoCrypto) check these values.
 
     python3 spikes/vectors/gen_video_vectors.py > testvectors/video-v1.json
+
+Certificates and ECDSA signatures are randomized, so a rerun makes a new, equally valid file;
+every section of one file must come from the same run.
 """
 import base64, datetime, hashlib, json, struct, sys
 from cryptography import x509
@@ -77,6 +80,16 @@ lo, hi = sorted([fpA, fpB])
 h = hashlib.sha512(b'tl-safety-v1\x00' + lo + hi).digest()
 digits = ''.join(f'{int.from_bytes(h[i*5:i*5+5], "big") % 100000:05d}' for i in range(12))
 
+# ---- contact pairing: A shows the QR or listens, B connects (labels differ from phone pairing) ----
+import hmac
+secret = bytes(range(0x70, 0x90))
+nA, nB = bytes(range(0x90, 0xb0)), bytes(range(0xb0, 0xd0))
+def mac(label): return hmac.new(secret, label + fpA + fpB, hashlib.sha256).digest()
+commitB = hashlib.sha256(b'tl1-peer-commit' + nB).digest()
+hc = hashlib.sha256(b'tl1-peer-code' + fpA + fpB + nA + nB).digest()
+peer_pairing = {'secret': b64(secret), 'proofB': b64(mac(b'tl1-peer-b')), 'proofA': b64(mac(b'tl1-peer-a')),
+                'nonceA': b64(nA), 'nonceB': b64(nB), 'commitB': b64(commitB), 'code': f'{int.from_bytes(hc[:4], "big") % 1000000:06d}'}
+
 out = {
     'note': 'TEST KEYS ONLY, generated from fixed numbers by spikes/vectors/gen_video_vectors.py. See docs/VIDEO_DESIGN.md.',
     'keyA_pkcs8': b64(pkcs8(A)), 'certA': b64(certA), 'fpA': b64(fpA),
@@ -89,6 +102,7 @@ out = {
                  'ciphertext': b64(ct), 'tamperedCiphertext': b64(bytes(tampered))},
     'bind': {'dtls': dtls.decode(), 'role': 0, 'ts': ts, 'nonce': b64(nonce16), 'blob': b64(blob), 'sig': b64(sigBind)},
     'safetyNumber': digits,
+    'peerPairing': peer_pairing,
 }
 json.dump(out, sys.stdout, indent=1)
 print()
