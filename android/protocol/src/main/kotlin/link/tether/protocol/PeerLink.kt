@@ -504,6 +504,8 @@ class Peers(
     /** Reads from the server until it goes away; true when another copy with our key replaced us. */
     private fun signalSession(t: TlsStream, s: Socket): Boolean {
         val conn = SignalConn(s, t)
+        // At once, so the server counts us as here without waiting.
+        conn.send(buildJsonObject { put("t", "ping") })
         signal = conn
         try {
             s.soTimeout = 20_000

@@ -11,7 +11,7 @@ use crate::{
     identity::{fingerprint, Fingerprint},
     pairing::{b64, random32, same, unb64_32},
     peer::{self, Channel, Refused, Replay, Room, Started},
-    proto, signal::{self, SignalUrl}, tls, Result,
+    proto, sframe, signal::{self, SignalUrl}, tls, Result,
 };
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
@@ -158,6 +158,13 @@ struct Link {
 struct SignalConn {
     tx: mpsc::Sender<Value>,
 }
+/// This device's connection to the group-call server (SFU), while the call uses one.
+struct SfuConn {
+    gen: u64,
+    tx: mpsc::Sender<Value>,
+    /// Who sits in which seat on the server (the seat decides where their media arrives).
+    seats: HashMap<Fingerprint, u32>,
+}
 /// This device joining someone's group call with a link, until it is let in.
 struct Joining {
     invite: Invite,
@@ -203,6 +210,11 @@ pub struct Peers {
     signal_url: Mutex<Option<SignalUrl>>,
     /// The signaling server to go back to when a group call joined with a link ends.
     signal_restore: Mutex<Option<Option<SignalUrl>>>,
+    /// The group-call server connection, this device's join token for it, and (host) the server
+    /// set in Settings with its secret.
+    sfu: Mutex<Option<SfuConn>>,
+    sfu_token: Mutex<Option<String>>,
+    sfu_cfg: Mutex<Option<(String, Vec<u8>)>>,
     this: std::sync::Weak<Peers>,
 }
 
@@ -249,6 +261,9 @@ impl Peers {
             joining: Default::default(),
             signal_url: Default::default(),
             signal_restore: Default::default(),
+            sfu: Default::default(),
+            sfu_token: Default::default(),
+            sfu_cfg: Default::default(),
             this: this.clone(),
         })
     }
@@ -646,6 +661,8 @@ impl Peers {
     }
     async fn signal_session(self: Arc<Self>, c: tokio_rustls::client::TlsStream<TcpStream>) -> Result<()> {
         let (tx, mut rx) = mpsc::channel::<Value>(128);
+        // At once, so the server counts us as here without waiting.
+        let _ = tx.try_send(json!({"t":"ping"}));
         *lock(&self.signal) = Some(SignalConn { tx: tx.clone() });
         let (mut r, mut w) = tokio::io::split(c);
         let writer = async {
@@ -1028,6 +1045,10 @@ impl Peers {
                 let mut e = b.clone();
                 e["t"] = json!(format!("vcall.{}", &b["t"].as_str().unwrap_or("")[6..]));
                 e["room"] = json!(r);
+                if self.sfu_leg(room) {
+                    e["room"] = json!(format!("s:{}", b64(fp)));
+                    if matches!(b["t"].as_str(), Some("video.share" | "video.state")) { self.relay(fp, &b); }
+                }
                 self.emit(e);
             }
             _ => {}
@@ -1061,11 +1082,21 @@ impl Peers {
     }
     /// What the window shows about the group call (no keys, no certificates), with each person's leg.
     pub fn conf_state(&self) -> Value {
-        let legs: HashMap<String, String> = self.legs().into_iter().map(|(r, f)| (b64(&f), b64(&r))).collect();
-        match lock(&self.conf).as_ref() {
-            Some(c) => { let mut v = c.state(now_ms()); v["legs"] = json!(legs); v }
-            None => Value::Null,
+        let mut legs: HashMap<String, String> = self.legs().into_iter().map(|(r, f)| (b64(&f), b64(&r))).collect();
+        let g = lock(&self.conf);
+        let Some(c) = g.as_ref() else { return Value::Null };
+        let mut v = c.state(now_ms());
+        if c.mode == Mode::Sfu {
+            // Through the server, each person's media arrives on their seat ("s:" and their key).
+            let seats: HashMap<String, u32> = lock(&self.sfu).as_ref().map(|s| s.seats.iter().filter(|(f, _)| **f != c.me && c.has(f)).map(|(f, n)| (b64(f), *n)).collect()).unwrap_or_default();
+            if lock(&self.sfu).is_some() { legs = seats.keys().map(|f| (f.clone(), format!("s:{f}"))).collect(); }
+            v["seats"] = json!(seats);
+            v["sfuReady"] = json!(lock(&self.sfu_token).is_some());
+            v["sfuUp"] = json!(lock(&self.sfu).is_some());
         }
+        v["sfuSet"] = json!(lock(&self.sfu_cfg).is_some());
+        v["legs"] = json!(legs);
+        v
     }
     fn emit_conf(&self) {
         let s = self.conf_state();
@@ -1213,15 +1244,22 @@ impl Peers {
     }
     /// The host tells every member who is in and the current media key.
     fn broadcast_room(&self) {
-        let (roster, key, members) = {
+        let (roster, key, members, sfu) = {
             let g = lock(&self.conf);
             let Some(c) = g.as_ref().filter(|c| c.is_host()) else { return };
-            (c.roster(), c.key_msg(), c.members.iter().map(|m| m.fp).collect::<Vec<_>>())
+            let sfu = (c.mode == Mode::Sfu).then(|| lock(&self.sfu_cfg).clone()).flatten().map(|(_, secret)| (c.id, secret));
+            (c.roster(), c.key_msg(), c.members.iter().map(|m| m.fp).collect::<Vec<_>>(), sfu)
         };
+        // Through a group-call server: everyone gets a join token for their own key, made here.
+        let token = |fp: Fingerprint, host: bool| sfu.as_ref().map(|(id, secret)| {
+            sframe::Token { room: *id, fp, expires: now_ms() + sframe::TOKEN_MS, host }.sign(secret)
+        });
+        if let Some(t) = token(self.me(), true) { *lock(&self.sfu_token) = Some(t); }
         for (room, fp) in self.legs() {
             if members.contains(&fp) {
                 self.send_body(&room, roster.clone());
                 if let Some(k) = &key { self.send_body(&room, k.clone()); }
+                if let (Some(t), Some((id, _))) = (token(fp, false), &sfu) { self.send_body(&room, json!({"t":"conf.token","conf":b64(id),"token":t})); }
             }
         }
     }
@@ -1249,6 +1287,7 @@ impl Peers {
     fn conf_over(&self, reason: &str) {
         let legs: Vec<Room> = { let id = lock(&self.conf).as_ref().map(|c| c.id); lock(&self.calls).iter().filter(|(_, c)| c.conf.is_some() && c.conf == id).map(|(r, _)| *r).collect() };
         let was = lock(&self.conf).take().is_some();
+        self.sfu_close();
         for r in legs { self.end(&r, "hangup", true); }
         self.restore_signal();
         if was {
@@ -1270,8 +1309,18 @@ impl Peers {
                 let text: String = b["text"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
                 if text.trim().is_empty() { return }
                 self.emit(json!({"t":"vconf.chat","room":b64(room),"from":b64(fp),"name":self.name_of(fp),"text":text,"ts":now_ms(),"id":short_words(&b["id"])}));
+                self.relay(fp, b);
             }
-            "conf.hand" => if leg_conf.is_some() { self.emit(json!({"t":"vconf.hand","from":b64(fp),"up":b["up"] == true})); },
+            "conf.hand" => if leg_conf.is_some() { self.emit(json!({"t":"vconf.hand","from":b64(fp),"up":b["up"] == true})); self.relay(fp, b); },
+            "conf.relay" => self.on_relay(fp, b),
+            "conf.token" => {
+                let ok = lock(&self.conf).as_ref().is_some_and(|c| leg_conf == Some(c.id) && c.host == *fp && !c.is_host() && b["conf"].as_str() == Some(&b64(&c.id)));
+                let t: String = b["token"].as_str().unwrap_or("").chars().take(2000).collect();
+                if ok && !t.is_empty() {
+                    let first = lock(&self.sfu_token).replace(t).is_none();
+                    if first { self.emit_conf(); }
+                }
+            }
             "conf.fwd" => self.on_forward(fp, b),
             "conf.leave" => {}
             _ => {
@@ -1303,6 +1352,12 @@ impl Peers {
                     Ok(Applied::RemovedMe) => self.conf_over("removed"),
                     Ok(Applied::Ended) => self.conf_over("ended"),
                     Ok(Applied::MuteAll) => self.emit(json!({"t":"vconf.muteall","words":"The host muted everyone. Unmute when you want to talk."})),
+                    Ok(Applied::Mode(Mode::Sfu)) => {
+                        // Media now goes through the server: the legs to other members are not needed.
+                        let host = lock(&self.conf).as_ref().map(|c| c.host);
+                        for (r, f) in self.legs() { if Some(f) != host { self.end(&r, "hangup", true); } }
+                        self.emit_conf();
+                    }
                     Ok(Applied::Key(_) | Applied::Locked(_) | Applied::Mode(_)) => self.emit_conf(),
                 }
             }
@@ -1357,6 +1412,140 @@ impl Peers {
         if !c.is_host() { return Err(proto("Only the host can do that.")) }
         f(c).map_err(conf::words)
     }
+    // ---- the group-call server (SFU) ----
+
+    /// Settings: the group-call server's address (HOST:PORT/FINGERPRINT) and the secret its
+    /// owner gave (read from a file outside any repository). None: no server.
+    pub fn set_sfu(&self, cfg: Option<(String, Vec<u8>)>) {
+        *lock(&self.sfu_cfg) = cfg;
+    }
+    pub fn sfu_configured(&self) -> bool {
+        lock(&self.sfu_cfg).is_some()
+    }
+    /// The host moves the call to the group-call server: everyone gets the address and a join
+    /// token of their own, and from then on sends media there, encrypted end to end.
+    pub fn conf_use_sfu(&self) -> Result<()> {
+        let (url, _) = lock(&self.sfu_cfg).clone().ok_or_else(|| proto("No group-call server is set up in Settings > Connection."))?;
+        SignalUrl::parse(&url)?;
+        let msg = self.host_conf(|c| {
+            if c.mode == Mode::Sfu { return Err("The call already uses the group-call server.") }
+            c.mode = Mode::Sfu;
+            c.sfu = url.clone();
+            Ok(c.control("conf.mode", json!({"mode":"sfu","sfu":url})))
+        })?;
+        self.to_all_legs(&msg);
+        self.broadcast_room();
+        self.emit_conf();
+        Ok(())
+    }
+    /// Whether a leg is part of a group call that goes through a server.
+    fn sfu_leg(&self, room: &Room) -> bool {
+        let id = lock(&self.calls).get(room).and_then(|c| c.conf);
+        id.is_some() && lock(&self.conf).as_ref().is_some_and(|c| Some(c.id) == id && c.mode == Mode::Sfu)
+    }
+    /// Through a server, members have a leg to the host only: the host passes chat, hands and
+    /// share notices on to everyone else (each leg still encrypted end to end).
+    fn relay(&self, from: &Fingerprint, b: &Value) {
+        let others: Vec<Room> = {
+            let g = lock(&self.conf);
+            let Some(c) = g.as_ref().filter(|c| c.is_host() && c.mode == Mode::Sfu && c.has(from)) else { return };
+            self.legs().into_iter().filter(|(_, f)| f != from && c.has(f)).map(|(r, _)| r).collect()
+        };
+        for r in others { self.send_body(&r, json!({"t":"conf.relay","from":b64(from),"m":b})); }
+    }
+    fn on_relay(&self, fp: &Fingerprint, b: &Value) {
+        let from = {
+            let g = lock(&self.conf);
+            let Some(c) = g.as_ref().filter(|c| c.host == *fp && !c.is_host()) else { return };
+            let Ok(from) = unb64_32(b["from"].as_str().unwrap_or("")) else { return };
+            if !c.has(&from) || from == c.me { return }
+            from
+        };
+        let m = &b["m"];
+        match m["t"].as_str().unwrap_or("") {
+            "conf.chat" => {
+                let text: String = m["text"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
+                if text.trim().is_empty() { return }
+                self.emit(json!({"t":"vconf.chat","from":b64(&from),"name":self.name_of(&from),"text":text,"ts":now_ms(),"id":short_words(&m["id"])}));
+            }
+            "conf.hand" => self.emit(json!({"t":"vconf.hand","from":b64(&from),"up":m["up"] == true})),
+            t @ ("video.share" | "video.state") => {
+                let mut e = m.clone();
+                e["t"] = json!(format!("vcall.{}", &t[6..]));
+                e["room"] = json!(format!("s:{}", b64(&from)));
+                self.emit(e);
+            }
+            _ => {}
+        }
+    }
+    /// Joins the group-call server with this device's token and the media session's offer;
+    /// returns the server's answer. The connection stays open for the seating plan.
+    pub async fn sfu_join(self: &Arc<Self>, offer: String) -> Result<String> {
+        let url = lock(&self.conf).as_ref().filter(|c| c.mode == Mode::Sfu).map(|c| c.sfu.clone()).ok_or_else(|| proto("The call does not use a group-call server."))?;
+        let token = lock(&self.sfu_token).clone().ok_or_else(|| proto("No join token for the group-call server yet."))?;
+        let url = SignalUrl::parse(&url)?;
+        let mut s = timeout(Duration::from_secs(10), signal::connect(&self.hub.identity, &url)).await.map_err(|_| proto("The group-call server did not answer."))??;
+        frame::write(&mut s, &json!({"t":"sfu.join","token":token,"sdp":offer})).await?;
+        let answer = timeout(Duration::from_secs(10), async {
+            loop {
+                let v = frame::read_max(&mut s, signal::MAX_MESSAGE).await?;
+                match v["t"].as_str() {
+                    Some("sfu.answer") => return Ok(v["sdp"].as_str().unwrap_or("").to_string()),
+                    Some("sfu.error") => return Err(proto(format!("The group-call server refused: {}", v["words"].as_str().unwrap_or("no reason")))),
+                    _ => {}
+                }
+            }
+        }).await.map_err(|_| proto("The group-call server did not answer."))??;
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst);
+        let (tx, mut rx) = mpsc::channel::<Value>(32);
+        *lock(&self.sfu) = Some(SfuConn { gen, tx, seats: HashMap::new() });
+        let me = self.clone();
+        tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(s);
+            let writer = async {
+                loop {
+                    match timeout(Duration::from_secs(20), rx.recv()).await {
+                        Ok(Some(v)) => frame::write(&mut w, &v).await?,
+                        Ok(None) => { let _ = frame::write(&mut w, &json!({"t":"sfu.leave"})).await; break }
+                        Err(_) => frame::write(&mut w, &json!({"t":"ping"})).await?,
+                    }
+                }
+                Ok::<_, crate::Error>(())
+            };
+            let reader = async {
+                loop {
+                    let v = frame::read_max(&mut r, signal::MAX_MESSAGE).await?;
+                    match v["t"].as_str() {
+                        Some("sfu.seats") => {
+                            let seats: HashMap<Fingerprint, u32> = v["seats"].as_object().map(|m| m.iter().filter_map(|(f, n)| Some((unb64_32(f).ok()?, n.as_u64()? as u32))).collect()).unwrap_or_default();
+                            if let Some(c) = lock(&me.sfu).as_mut().filter(|c| c.gen == gen) { c.seats = seats; }
+                            me.emit_conf();
+                        }
+                        Some("sfu.kicked") => return Ok(()),
+                        _ => {}
+                    }
+                }
+                #[allow(unreachable_code)]
+                Ok::<_, crate::Error>(())
+            };
+            let _ = tokio::select! { r = writer => r, r = reader => r };
+            let ours = { let mut g = lock(&me.sfu); if g.as_ref().is_some_and(|c| c.gen == gen) { *g = None; true } else { false } };
+            if ours {
+                me.emit(json!({"t":"vconf.sfu","state":"closed","words":"The connection to the group-call server closed."}));
+                me.emit_conf();
+            }
+        });
+        Ok(answer)
+    }
+    /// The host takes someone out of the server's room at once (they also miss the next key).
+    fn sfu_kick(&self, fp: &Fingerprint) {
+        if let Some(c) = lock(&self.sfu).as_ref() { let _ = c.tx.try_send(json!({"t":"sfu.kick","fp":b64(fp)})); }
+    }
+    fn sfu_close(&self) {
+        lock(&self.sfu).take();
+        lock(&self.sfu_token).take();
+    }
+
     /// A new invite link (also shown as a QR code), valid for `minutes`.
     pub fn conf_link(&self, minutes: u32) -> Result<String> {
         let signal = lock(&self.signal_url).as_ref().map(|u| u.to_string()).unwrap_or_default();
@@ -1408,6 +1597,7 @@ impl Peers {
         let msg = self.host_conf(|c| { c.remove(fp)?; Ok(c.control("conf.remove", json!({"fp": b64(fp)}))) })?;
         // Everyone hears it (the one removed too), then the others get the new key.
         self.to_all_legs(&msg);
+        self.sfu_kick(fp);
         if let Some(r) = self.leg_with(fp) { self.end(&r, "hangup", false); }
         self.broadcast_room();
         self.emit_conf();

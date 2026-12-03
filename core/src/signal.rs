@@ -145,7 +145,19 @@ pub struct Counters {
     pub limited: AtomicU64,
 }
 
+/// A group-call server (SFU) in the same binary: connections whose first message starts with
+/// `sfu.` go to it instead of the call-setup relay. Such a connection does not replace the same
+/// identity's signaling connection.
+pub trait SfuHook: Send + Sync {
+    /// A message on SFU connection `conn` from the identity `fp`; answers go to `tx`.
+    fn message(&self, conn: u64, fp: &Fingerprint, tx: &mpsc::Sender<Value>, v: Value);
+    /// The connection closed.
+    fn gone(&self, conn: u64);
+}
+
 pub struct Server {
+    /// The group-call server, when started with `--sfu`.
+    pub sfu: Mutex<Option<Arc<dyn SfuHook>>>,
     id: Identity,
     opts: ServerOptions,
     clients: Mutex<HashMap<Fingerprint, Client>>,
@@ -157,7 +169,7 @@ pub struct Server {
 
 impl Server {
     pub fn new(id: Identity, opts: ServerOptions) -> Arc<Self> {
-        Arc::new(Self { id, opts, clients: Default::default(), rooms: Default::default(), per_ip: Default::default(), gen: Default::default(), counters: Default::default() })
+        Arc::new(Self { sfu: Mutex::new(None), id, opts, clients: Default::default(), rooms: Default::default(), per_ip: Default::default(), gen: Default::default(), counters: Default::default() })
     }
     pub fn fingerprint(&self) -> Fingerprint {
         self.id.fingerprint()
@@ -215,11 +227,27 @@ impl Server {
         self.counters.connections.fetch_add(1, Ordering::Relaxed);
         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = mpsc::channel::<Value>(128);
+        let (mut r, mut w) = tokio::io::split(tls);
+        // Clients say something at once (a ping); one that stays quiet is taken as a signaling
+        // client after 2 seconds.
+        let first = match timeout(Duration::from_secs(2), frame::read_max(&mut r, MAX_MESSAGE)).await {
+            Ok(v) => Some(v?),
+            Err(_) => None,
+        };
+        if let Some(first) = first.as_ref().filter(|f| f["t"].as_str().is_some_and(|t| t.starts_with("sfu."))).cloned() {
+            let Some(hook) = lock(&self.sfu).clone() else {
+                frame::write(&mut w, &json!({"t":"sfu.error","words":"This server is not a group-call server."})).await?;
+                return Ok(());
+            };
+            return self.serve_sfu(hook, gen, me_fp, first, r, w, tx, rx).await;
+        }
         // A newer connection with the same key replaces the old one.
         if let Some(old) = lock(&self.clients).insert(me_fp, Client { gen, tx: tx.clone() }) {
             let _ = old.tx.try_send(json!({"t":"sig.replaced"}));
         }
-        let (mut r, mut w) = tokio::io::split(tls);
+        // The first message counts against the rate like any other.
+        let spent = if first.is_some() { 1.0 } else { 0.0 };
+        if let Some(f) = first { self.message(&me_fp, &tx, f); }
         let writer = async {
             while let Some(v) = rx.recv().await {
                 let last = v["t"] == "sig.replaced";
@@ -229,7 +257,7 @@ impl Server {
             Ok::<_, crate::Error>(())
         };
         let reader = async {
-            let (mut tokens, mut at) = (self.opts.burst, Instant::now());
+            let (mut tokens, mut at) = (self.opts.burst - spent, Instant::now());
             loop {
                 let v = timeout(self.opts.client_idle, frame::read_max(&mut r, MAX_MESSAGE)).await.map_err(|_| proto("idle"))??;
                 let now = Instant::now();
@@ -251,6 +279,38 @@ impl Server {
         if c.get(&me_fp).is_some_and(|c| c.gen == gen) {
             c.remove(&me_fp);
         }
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn serve_sfu<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(&self, hook: Arc<dyn SfuHook>, conn: u64, fp: Fingerprint, first: Value,
+        mut r: R, mut w: W, tx: mpsc::Sender<Value>, mut rx: mpsc::Receiver<Value>) -> Result<()> {
+        hook.message(conn, &fp, &tx, first);
+        let writer = async {
+            while let Some(v) = rx.recv().await {
+                let last = v["t"] == "sfu.kicked";
+                frame::write(&mut w, &v).await?;
+                if last { break }
+            }
+            Ok::<_, crate::Error>(())
+        };
+        let reader = async {
+            let (mut tokens, mut at) = (self.opts.burst, Instant::now());
+            loop {
+                let v = timeout(self.opts.client_idle, frame::read_max(&mut r, MAX_MESSAGE)).await.map_err(|_| proto("idle"))??;
+                let now = Instant::now();
+                tokens = (tokens + now.duration_since(at).as_secs_f64() * self.opts.rate).min(self.opts.burst);
+                at = now;
+                if tokens < 1.0 { continue }
+                tokens -= 1.0;
+                if v["t"] == "ping" { let _ = tx.try_send(json!({"t":"pong"})); continue }
+                hook.message(conn, &fp, &tx, v);
+            }
+            #[allow(unreachable_code)]
+            Ok::<_, crate::Error>(())
+        };
+        let res = tokio::select! { r = writer => r, r = reader => r };
+        hook.gone(conn);
         res
     }
 

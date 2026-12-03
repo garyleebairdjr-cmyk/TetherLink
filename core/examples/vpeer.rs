@@ -59,7 +59,7 @@ async fn main() {
                 "confend" => say(match p.conf_end() { Ok(()) => "ENDED".into(), Err(e) => format!("ERR {e}") }),
                 "confkey" => say(format!("KEY {}", p.conf_key().map(|k| k.1 as i64).unwrap_or(-1))),
                 "confstate" => say(format!("STATE {}", p.conf_state())),
-                "chat" => say(match p.chat(&format!("{} {}", arg(1), arg(2)).trim().to_string()) { Ok(()) => "CHATTED".into(), Err(e) => format!("ERR {e}") }),
+                "chat" => say(match p.chat(format!("{} {}", arg(1), arg(2)).trim()) { Ok(()) => "CHATTED".into(), Err(e) => format!("ERR {e}") }),
                 // A message on a leg as a misbehaving install would send it.
                 "rawbody" => say(format!("RAW {}", p.send_body_for_tests(&room_from(&arg(1)).unwrap(), serde_json::from_str(&arg(2)).unwrap()))),
                 "signal" => { let u = tetherlink_core::signal::SignalUrl::parse(&arg(1)).ok(); let _g = rt.enter(); p.set_signal(u); }

@@ -37,6 +37,8 @@ pub type InviteId = [u8; 8];
 /// A mesh holds this many people at most: everyone sends to everyone, so each one's upload grows
 /// with every person who joins.
 pub const MESH_MAX: usize = 4;
+/// People in a call through a group-call server at most (its seats; see core::sframe::SFU_SEATS).
+pub const SFU_MAX: usize = crate::sframe::SFU_SEATS;
 /// Past this many, the window warns about the upload a mesh needs.
 pub const MESH_WARN: usize = 3;
 /// An invite is valid for at most a week.
@@ -404,6 +406,8 @@ impl Conf {
     }
     /// The members this device sets up a leg to: those who joined before it.
     pub fn to_dial(&self) -> Vec<Member> {
+        // Through a group-call server, members only need their connection to the host.
+        if self.mode == Mode::Sfu { return vec![] }
         let Some(mine) = self.my_order() else { return vec![] };
         self.members.iter().filter(|m| m.fp != self.me && m.order < mine).cloned().collect()
     }
@@ -414,6 +418,9 @@ impl Conf {
         if self.locked { return Err("The call is locked: nobody new can join.") }
         if self.mode == Mode::Mesh && self.members.len() >= MESH_MAX {
             return Err("A call without a group-call server holds 4 people. Switch to the group-call server to add more.");
+        }
+        if self.mode == Mode::Sfu && self.members.len() >= SFU_MAX {
+            return Err("The call is full: the group-call server takes 8 people.");
         }
         Ok(())
     }
@@ -591,7 +598,7 @@ impl Conf {
     pub fn state(&self, now: i64) -> Value {
         json!({"conf": b64(&self.id), "host": b64(&self.host), "me": b64(&self.me), "isHost": self.is_host(), "mode": self.mode.as_str(),
                "locked": self.locked, "waitingRoom": self.waiting_room, "epoch": self.epoch, "ended": self.ended, "hostLeft": self.host_left, "sfu": self.sfu,
-               "max": if self.mode == Mode::Mesh { MESH_MAX } else { 0 }, "warnAt": MESH_WARN,
+               "max": if self.mode == Mode::Mesh { MESH_MAX } else { SFU_MAX }, "warnAt": MESH_WARN,
                "members": self.members.iter().map(|m| json!({"fp": b64(&m.fp), "name": m.name, "guest": m.guest, "host": m.fp == self.host, "me": m.fp == self.me, "order": m.order})).collect::<Vec<_>>(),
                "waiting": self.waiting.iter().map(|w| json!({"fp": b64(&w.fp), "name": w.name, "since": w.since})).collect::<Vec<_>>(),
                "invites": self.live_invites(now).iter().map(|(i, x)| json!({"id": b64(i), "expires": x})).collect::<Vec<_>>()})
