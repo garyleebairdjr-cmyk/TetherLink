@@ -16,7 +16,24 @@ export const vc = $state({
   /** Pairing in progress: { qr, link, addrs, code, name, busy, nearby, error } */
   pair: null,
   devices: { cams: [], cam: '' },
+  /** The group call this computer is in, as the app reports it: { conf, host, isHost, members, legs: {fp: room}, waiting, locked, … } */
+  conf: null,
+  /** Each leg of a group call, by room: { leg, fp, connected, remote: {cam, mic}, share, viewing, note, noteAt, stats, path, bps } */
+  legs: {},
+  /** In-call chat, this call only (never stored unless the user saves it): { from, name, text, ts, mine } */
+  chat: [],
+  unread: 0,
+  /** Raised hands, by fingerprint. */
+  hands: {},
+  /** Who is talking: fingerprint of the loudest person, and levels by fingerprint. */
+  speaking: '',
+  /** Joining someone's group call with a link: { state, words } */
+  joining: null,
+  /** Join and leave sounds in group calls (this computer only). */
+  groupSounds: (globalThis.localStorage?.getItem('tl.groupSounds') ?? '1') === '1',
 })
+/** The number of each leg's media in the app (from 'vcall.leg.id'), by room. */
+const legIds = {}
 
 
 export async function loadVideo() {
@@ -77,7 +94,7 @@ export async function acceptCall(audioOnly = false) {
   const i = vc.incoming
   if (!i) return
   stopRing(); vc.incoming = null
-  vc.call = newCall({ ...i, outgoing: false, phase: 'answering', kind: audioOnly ? 'audio' : i.kind })
+  vc.call = newCall({ ...i, outgoing: false, phase: 'answering', kind: audioOnly ? 'audio' : i.kind, group: !!i.conf, name: i.conf ? 'Group call' : i.name })
   if (audioOnly) vc.call.cam = false
   media.prepare(vc.call)
   await invoke('vc_accept', { room: i.room, audioOnly }).catch((e) => { say(String(e)); endLocal() })
@@ -89,12 +106,180 @@ export function declineCall() {
 }
 export function hangUp() {
   const c = vc.call
-  if (c?.room) invoke('vc_hangup', { room: c.room }).catch(() => {})
+  if (c?.group || vc.conf) invoke('vc_conf_leave').catch(() => {})
+  else if (c?.room) invoke('vc_hangup', { room: c.room }).catch(() => {})
   endLocal()
 }
 function endLocal() {
   if (shareStream || vc.call?.share?.mine === 'on') { shareStream?.getTracks?.().forEach((t) => t.stop()); shareStream = null; invoke('vc_sharing', { on: false }).catch(() => {}) }
   media.stop(); vc.call = null
+  vc.conf = null; vc.legs = {}; vc.chat = []; vc.unread = 0; vc.hands = {}; vc.speaking = ''
+  clearInterval(levelTimer); levelTimer = null
+}
+/** Call state, camera, microphone and sharing go to every leg in a group call. */
+function sendAll(body) {
+  const c = vc.call
+  if (c?.group) return invoke('vc_extra_all', { body }).catch(() => {})
+  if (c?.room) return invoke('vc_extra', { room: c.room, body }).catch(() => {})
+}
+
+// ---------- group calls ----------
+let levelTimer = null
+/** Starts a group call hosted here; with `fromRoom`, the call in progress becomes part of it. */
+export async function startGroup(fromRoom = null) {
+  if (vc.info?.engine === 'browser') return say('Group calls are not available on this system yet: only on Linux and Android.')
+  if ((await call('vc_conf_start', { room: fromRoom })) === undefined) return
+  applyConf(await call('vc_conf_state'))
+}
+export async function inviteToGroup(fp) {
+  try { await invoke('vc_conf_invite', { fp }) } catch (e) { say(String(e)) }
+}
+export const makeLink = (minutes) => call('vc_conf_link', { minutes })
+export const revokeLinks = (id = null) => call('vc_conf_revoke', { id })
+export const admit = (fp, yes) => call('vc_conf_admit', { fp, yes })
+export async function removeMember(m) {
+  if (await confirm(`Remove ${m.name} from the call? They cannot come back with the same link.`, 'Remove')) call('vc_conf_remove', { fp: m.fp })
+}
+export const lockRoom = (on) => call('vc_conf_lock', { on })
+export const setWaitingRoom = (on) => call('vc_conf_waiting_room', { on })
+export async function muteEveryone() { if ((await call('vc_conf_mute_all')) !== undefined) say('Everyone was asked to mute. They can unmute themselves.') }
+export async function endForAll() {
+  if (!(await confirm('End the call for everyone?', 'End for everyone'))) return
+  await call('vc_conf_end'); endLocal()
+}
+export async function sendChat(text) {
+  const t = text.trim()
+  if (!t) return true
+  try { await invoke('vc_chat', { text: t }) } catch (e) { say(String(e)); return false }
+  vc.chat.push({ from: vc.conf?.me ?? '', name: 'You', text: t, ts: Date.now(), mine: true })
+  return true
+}
+/** The chat as a text file, only when the user asks; the app keeps nothing after the call. */
+export function saveChat() {
+  const lines = vc.chat.map((m) => `[${new Date(m.ts).toLocaleTimeString()}] ${m.name}: ${m.text}`).join('\n')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([lines + '\n'], { type: 'text/plain' }))
+  a.download = `Tether Link call chat ${new Date().toISOString().slice(0, 16).replace('T', ' ')}.txt`
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+export function raiseHand(up) {
+  if (vc.conf?.me) vc.hands[vc.conf.me] = up
+  invoke('vc_conf_hand', { up }).catch(() => {})
+}
+export async function joinWithLink(link, name) {
+  if (vc.info?.engine === 'browser') return say('Group calls are not available on this system yet: only on Linux and Android.')
+  vc.joining = { state: 'knocking', words: 'Reaching the host…' }
+  try { await invoke('vc_conf_join', { link, name }) } catch (e) { vc.joining = { state: 'refused', words: String(e) } }
+}
+export function cancelJoin() { invoke('vc_conf_leave').catch(() => {}); vc.joining = null }
+/** One person's volume on this computer only (0 = muted here). */
+export function setVolume(fp, gain) {
+  const l = Object.values(vc.legs).find((x) => x.fp === fp)
+  if (!l) return
+  l.gain = gain
+  if (l.leg != null) invoke('vc_volume', { leg: l.leg, gain }).catch(() => {})
+}
+export function setGroupSounds(on) { vc.groupSounds = on; globalThis.localStorage?.setItem('tl.groupSounds', on ? '1' : '0') }
+/** A short rising (someone joined) or falling (someone left) pair of tones, made here. */
+function chime(up) {
+  try {
+    const cx = new AudioContext(), t = cx.currentTime
+    const fs = up ? [523, 784] : [784, 523]
+    fs.forEach((f, i) => {
+      const o = cx.createOscillator(), g = cx.createGain()
+      o.frequency.value = f; g.gain.setValueAtTime(0, t + i * 0.12); g.gain.linearRampToValueAtTime(0.08, t + i * 0.12 + 0.02); g.gain.linearRampToValueAtTime(0, t + i * 0.12 + 0.11)
+      o.connect(g).connect(cx.destination); o.start(t + i * 0.12); o.stop(t + i * 0.12 + 0.12)
+    })
+    setTimeout(() => cx.close().catch(() => {}), 600)
+  } catch { /* no sound */ }
+}
+function newLeg(fp, room) {
+  return { leg: legIds[room], fp, connected: false, remote: { cam: true, mic: true }, share: 'none', viewing: true, note: '', noteAt: 0, stats: null, path: '', gain: 1 }
+}
+/** The app's view of the group call changed. */
+function applyConf(st) {
+  const before = vc.conf
+  if (!st) {
+    if (vc.conf || vc.call?.group) { vc.conf = null; if (vc.call?.group) endLocal() }
+    return
+  }
+  vc.conf = st
+  vc.joining = null
+  const rooms = new Set(Object.values(st.legs ?? {}))
+  for (const [fp, room] of Object.entries(st.legs ?? {})) {
+    if (vc.legs[room]) continue
+    const l = (vc.legs[room] = newLeg(fp, room))
+    // A two-person call that became a group call: its leg is already up.
+    if (vc.call && !vc.call.group && vc.call.room === room) { l.connected = vc.call.phase === 'connected'; l.remote = { ...vc.call.remote } }
+  }
+  for (const room of Object.keys(vc.legs)) if (!rooms.has(room)) { media.legGone(vc.legs[room].leg); delete vc.legs[room] }
+  if (!vc.call) {
+    vc.call = newCall({ room: '', fp: '', name: 'Group call', kind: 'video', outgoing: true, phase: 'connecting', group: true })
+    media.prepare(vc.call)
+  } else if (!vc.call.group) {
+    vc.call.group = true; vc.call.name = 'Group call'
+  }
+  if (Object.values(vc.legs).some((l) => l.connected) && vc.call.phase !== 'connected') { vc.call.phase = 'connected'; vc.call.since ||= Date.now() }
+  if (before && vc.groupSounds) {
+    const n0 = before.members.length, n1 = st.members.length
+    if (n1 > n0) chime(true); else if (n1 < n0) chime(false)
+  }
+  if (!levelTimer) levelTimer = setInterval(pollLevels, 300)
+}
+let speakingSince = 0
+async function pollLevels() {
+  if (!vc.call?.group) return
+  const lv = await invoke('vc_levels').catch(() => null)
+  if (!lv) return
+  let best = '', db = -45
+  for (const l of Object.values(vc.legs)) { const v = lv[String(l.leg)]; if (v != null && v > db) { db = v; best = l.fp } }
+  // Hold the highlight a moment, so it does not flicker between people.
+  if (best && best !== vc.speaking) { vc.speaking = best; speakingSince = Date.now() }
+  else if (!best && Date.now() - speakingSince > 1500) vc.speaking = ''
+}
+/** Events that belong to a group call. Returns true when handled. */
+function groupEvent(e) {
+  const t = e.t
+  switch (t) {
+    case 'vconf': applyConf(e.state); return true
+    case 'vconf.ended': say(e.words); if (vc.call?.group || vc.conf) endLocal(); return true
+    case 'vconf.chat': vc.chat.push({ from: e.from, name: e.name, text: e.text, ts: e.ts, mine: false }); vc.unread++; return true
+    case 'vconf.hand': vc.hands[e.from] = e.up; return true
+    case 'vconf.muteall': if (vc.call) setMic(false); say(e.words); return true
+    case 'vconf.knock': say(`${e.name} is waiting to join. Open People to let them in.`); if (vc.groupSounds) chime(true); return true
+    case 'vconf.note': say(e.words); return true
+    case 'vconf.join': if (vc.joining || e.state !== 'cancelled') vc.joining = { state: e.state, words: e.words }; return true
+  }
+  const l = vc.legs[e.room]
+  if (!l && !(e.conf && t.startsWith('vcall'))) return false
+  if (!vc.call?.group && !l) return false
+  switch (t) {
+    case 'vcall.media':
+      if (l) l.connected = true
+      if (vc.call && vc.call.phase !== 'connected') { vc.call.phase = 'connected'; vc.call.words = 'Connected'; vc.call.since ||= Date.now(); vc.call.connectMs = e.connectMs }
+      media.connected()
+      // Tell the newcomer whether our camera and microphone are on.
+      if (vc.call) invoke('vc_extra', { room: e.room, body: { t: 'video.state', camera: vc.call.cam, mic: vc.call.mic } }).catch(() => {})
+      break
+    case 'vcall.state': if (l) l.remote = { cam: e.camera !== false, mic: e.mic !== false }; break
+    case 'vcall.share':
+      if (!l) break
+      if (e.state === 'on') { l.share = 'on'; l.viewing = true; l.note = '' }
+      else { if (l.share === 'on') media.e.remoteShareGone?.(l.leg); l.share = e.state; l.note = shareWords(e.state, nameOf(l.fp)); l.noteAt = Date.now() }
+      break
+    case 'vcall.stats': if (l) l.stats = e; break
+    case 'vcall.path': if (l) l.path = e.words; break
+    case 'vcall.bitrate': media.bitrate(e.bps, e.leg); break
+    case 'vcall.keyframe': media.keyframe(!!e.screen); break
+    case 'vcall.ended': if (l) { media.legGone(l.leg); delete vc.legs[e.room] } break
+    case 'vcall.problem': case 'vcall.note': break
+    default: break
+  }
+  return true
+}
+/** A member's name, from the group call's list. */
+export function nameOf(fp) {
+  return vc.conf?.members?.find((m) => m.fp === fp)?.name ?? vc.contacts.find((c) => c.fp === fp)?.name ?? 'Someone'
 }
 
 // ---------- screen sharing ----------
@@ -110,7 +295,7 @@ export async function toggleShare() {
   const cfg = { fps: vc.info?.share?.fps ?? 15, maxRes: vc.info?.share?.maxRes ?? 1080, cursor: vc.info?.share?.cursor ?? true }
   const room = c.room
   c.share.mine = 'asking'
-  const send = (body) => invoke('vc_extra', { room, body }).catch(() => {})
+  const send = (body) => sendAll(body)
   let r
   try { r = await media.e.shareStart(cfg, send) } catch (e) { r = { ok: false, error: String(e?.message || e) } }
   if (vc.call?.room !== room) { if (r.ok) { media.e.shareStop?.(); r.stream?.getTracks?.().forEach((t) => t.stop()) } return }
@@ -127,7 +312,7 @@ export function endShare() {
   const c = vc.call
   if (!shareStream && c?.share.mine !== 'on') return
   media.e.shareStop?.()
-  stopShare({ stream: shareStream, send: (body) => { if (c?.room) invoke('vc_extra', { room: c.room, body }).catch(() => {}) } })
+  stopShare({ stream: shareStream, send: (body) => { if (c) sendAll(body) } })
   shareStream = null
   invoke('vc_sharing', { on: false }).catch(() => {})
   if (c) c.share.mine = 'off'
@@ -146,7 +331,7 @@ export function setCam(on) {
 }
 function sendState() {
   const c = vc.call
-  if (c?.room) invoke('vc_extra', { room: c.room, body: { t: 'video.state', camera: c.cam, mic: c.mic } }).catch(() => {})
+  if (c) sendAll({ t: 'video.state', camera: c.cam, mic: c.mic })
 }
 export async function pickCamera(id) {
   vc.devices.cam = id
@@ -162,8 +347,10 @@ export async function listCameras() {
 // ---------- events from the app ----------
 export function videoEvent(e) {
   const t = e.t ?? ''
-  if (!t.startsWith('vcall') && !t.startsWith('vpair') && t !== 'vcontacts') return
-  const mine = (x) => vc.call && (!vc.call.room || vc.call.room === x.room)
+  if (!t.startsWith('vcall') && !t.startsWith('vpair') && !t.startsWith('vconf') && t !== 'vcontacts') return
+  if (t === 'vcall.leg.id') { legIds[e.room] = e.leg; if (vc.legs[e.room]) vc.legs[e.room].leg = e.leg; return }
+  if (t !== 'vcall.incoming' && groupEvent(e)) return
+  const mine = (x) => vc.call && !vc.call.group && (!vc.call.room || vc.call.room === x.room)
   switch (t) {
     case 'vcontacts': loadVideo(); break
     case 'vpair.code': if (vc.pair) vc.pair.code = { code: e.code, name: e.name }; else vc.pair = { code: { code: e.code, name: e.name }, busy: 'code', error: '' }; break
@@ -172,7 +359,7 @@ export function videoEvent(e) {
     case 'vcall.progress': if (mine(e)) { vc.call.room = e.room; vc.call.phase = e.state; vc.call.words = PHASE_WORDS[e.state] } break
     case 'vcall.incoming':
       if (vc.call || vc.incoming) break // the app answers "busy" itself only when it knows; one at a time here
-      vc.incoming = { room: e.room, fp: e.fp, name: e.name, kind: e.kind }
+      vc.incoming = { room: e.room, fp: e.fp, name: e.name, kind: e.kind, conf: e.conf ?? null }
       startRing()
       break
     case 'vcall.answer.ui': if (vc.incoming?.room === e.room) { if (e.how === 'decline') declineCall(); else acceptCall(e.how === 'audio') } break
@@ -206,7 +393,7 @@ export function videoEvent(e) {
         }
       }
       break
-    case 'vcall.bitrate': media.bitrate(e.bps); break
+    case 'vcall.bitrate': media.bitrate(e.bps, e.leg); break
     case 'vcall.state': if (mine(e)) vc.call.remote = { cam: e.camera !== false, mic: e.mic !== false }; break
     case 'vcall.hold': if (vc.call) { vc.call.hold = e.on; media.mic(vc.call.mic && !e.on); vc.call.words = e.on ? 'On hold during a phone call' : 'Connected' } break
     case 'vcall.problem': say(e.words); break
@@ -245,7 +432,7 @@ function stopRing() { clearInterval(ringTimer); ringCtx?.close().catch(() => {})
 
 // ---------- media ----------
 // Elements the call screen gives us: where to draw the other side, our own picture, and a share.
-export const surfaces = { remote: null, self: null, share: null, remoteVideo: null, selfVideo: null, shareVideo: null }
+export const surfaces = { remote: null, self: null, share: null, remoteVideo: null, selfVideo: null, shareVideo: null, tiles: {} }
 /** Counters for the self-test and the Devices panel. */
 export const counts = { sent: 0, shown: 0, delays: [], shareSent: 0, shareShown: 0, shareDelays: [], shareStates: [], shareSessions: [], session: null }
 // The test pattern carries the time it was drawn in 32 black or white blocks, so the other copy
@@ -266,7 +453,7 @@ const SIZES = { 360: [640, 360], 540: [960, 540], 720: [1280, 720], 1080: [1920,
 let cancelNextPick = false
 
 /** A decoder for one incoming track that draws into the canvas `target()` gives. */
-function drawer(screen, target, measure) {
+function drawer(screen, target, measure, leg) {
   let dec = null, haveKey = false, asked = 0
   function fresh() {
     try { dec?.close() } catch { /* closed */ }
@@ -283,7 +470,7 @@ function drawer(screen, target, measure) {
         if (screen) counts.shareShown++; else counts.shown++
         frame.close()
       },
-      error: () => { invoke('vc_keyframe', { screen }).catch(() => {}); setTimeout(fresh) },
+      error: () => { invoke('vc_keyframe', { screen, leg }).catch(() => {}); setTimeout(fresh) },
     })
     dec.configure({ codec: 'vp8', optimizeForLatency: true })
   }
@@ -293,11 +480,11 @@ function drawer(screen, target, measure) {
       if (!dec || dec.state !== 'configured') return
       if (!haveKey && !key) {
         // A picture can only start at a keyframe; a screen encoder sends one only when asked.
-        if (performance.now() - asked > 1000) { asked = performance.now(); invoke('vc_keyframe', { screen }).catch(() => {}) }
+        if (performance.now() - asked > 1000) { asked = performance.now(); invoke('vc_keyframe', { screen, leg }).catch(() => {}) }
         return
       }
       haveKey = true
-      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })) } catch { invoke('vc_keyframe', { screen }).catch(() => {}); fresh() }
+      try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })) } catch { invoke('vc_keyframe', { screen, leg }).catch(() => {}); fresh() }
     },
     /** The other side stopped: forget the last picture so it can never stay on screen. */
     clear() { const r = target(); if (r) { r.width = 2; r.height = 2 } haveKey = false },
@@ -346,8 +533,25 @@ function nativeMedia() {
   let stream = null, video = null, loop = null, t0 = 0, sink = null, pattern = 0, size = [640, 360], bwe = 1_500_000
   const canvas = new OffscreenCanvas(640, 360), cx = canvas.getContext('2d')
   const cam = encoder(false)
-  const camIn = drawer(false, () => surfaces.remote, (late) => { if (late >= 0 && late < 5000) counts.delays.push(late) })
-  const shareIn = drawer(true, () => surfaces.share, (late) => { if (late >= 0 && late < 5000) counts.shareDelays.push(late) })
+  // One camera and one screen decoder for each leg: in a two-person call they draw into the call
+  // screen's canvases, in a group call into that person's tile.
+  const inByLeg = new Map()
+  const target = (leg, screen) => {
+    if (vc.conf) { const t = surfaces.tiles[leg]; return t ? (screen ? t.share : t.cam) : null }
+    return screen ? surfaces.share : surfaces.remote
+  }
+  function ins(leg) {
+    let d = inByLeg.get(leg)
+    if (!d) {
+      d = { cam: drawer(false, () => target(leg, false), (late) => { if (late >= 0 && late < 5000) counts.delays.push(late) }, leg),
+            share: drawer(true, () => target(leg, true), (late) => { if (late >= 0 && late < 5000) counts.shareDelays.push(late) }, leg) }
+      d.cam.fresh(); d.share.fresh()
+      inByLeg.set(leg, d)
+    }
+    return d
+  }
+  // Each leg has its own estimate; one encoder feeds them all, so it follows the slowest.
+  const bweByLeg = new Map()
   // The share being sent: { track, video, canvas, cx, enc, loop, size, n, cfg, stream }
   let sh = null
   const budget = () => {
@@ -405,10 +609,13 @@ function nativeMedia() {
     sink = new Channel()
     sink.onmessage = (buf) => {
       const b = new Uint8Array(buf)
-      if (b.length < 10) return
+      if (b.length < 14) return
+      // flags (1 keyframe, 2 screen), the leg's number, RTP time (90 kHz), the frame
       const key = (b[0] & 1) === 1, screen = (b[0] & 2) === 2
-      const ts = Number(new DataView(b.buffer, b.byteOffset + 1, 8).getBigUint64(0)) * 1000 / 90
-      ;(screen ? shareIn : camIn).take(key, ts, b.subarray(9))
+      const dv = new DataView(b.buffer, b.byteOffset + 1, 12)
+      const leg = dv.getUint32(0), ts = Number(dv.getBigUint64(4)) * 1000 / 90
+      const d = ins(leg)
+      ;(screen ? d.share : d.cam).take(key, ts, b.subarray(13))
     }
     await invoke('vc_subscribe', { channel: sink })
   }
@@ -423,7 +630,6 @@ function nativeMedia() {
       if (!vc.info?.fakeMedia) size = SIZES[Math.min(vc.info?.maxRes ?? 720, 720)] // cameras rarely give more without a stall
       canvas.width = size[0]; canvas.height = size[1]
       t0 = performance.now()
-      camIn.fresh(); shareIn.fresh()
       await subscribe()
       if (c.cam) await this.camera(true)
       loop = setInterval(() => draw(performance.now()), 33)
@@ -446,7 +652,12 @@ function nativeMedia() {
     mic(on) { invoke('vc_mute', { on: !on }).catch(() => {}) },
     connected() { cam.key() },
     keyframe(screen) { if (screen) sh?.enc.key(); else cam.key() },
-    bitrate(b) { bwe = b; const x = budget(); cam.rate(x.cam); if (sh) sh.enc.rate(x.share) },
+    bitrate(b, leg) {
+      bweByLeg.set(leg ?? 0, b)
+      bwe = Math.min(...bweByLeg.values())
+      const x = budget(); cam.rate(x.cam); if (sh) sh.enc.rate(x.share)
+    },
+    legGone(leg) { const d = inByLeg.get(leg); if (d) { d.cam.close(); d.share.close(); inByLeg.delete(leg) } bweByLeg.delete(leg) },
     signal() {},
     async shareStart(cfg, send) {
       const fake = vc.info?.fakeMedia
@@ -482,12 +693,13 @@ function nativeMedia() {
       sh = null
       cam.rate(budget().cam)
     },
-    remoteShareGone() { shareIn.clear() },
+    remoteShareGone(leg) { for (const [l, d] of inByLeg) if (leg == null || l === leg) d.share.clear() },
     stop() {
       clearInterval(loop); loop = null
       this.shareStop()
       this.camera(false)
-      camIn.close(); shareIn.close()
+      for (const d of inByLeg.values()) { d.cam.close(); d.share.close() }
+      inByLeg.clear(); bweByLeg.clear()
       if (sink) sink.onmessage = () => {}
       sink = null
     },
@@ -594,7 +806,8 @@ const media = {
   mic: (on) => media.e.mic(on),
   connected: () => media.e.connected(),
   keyframe: (screen) => media.e.keyframe(screen),
-  bitrate: (b) => media.e.bitrate(b),
+  bitrate: (b, leg) => media.e.bitrate(b, leg),
+  legGone: (leg) => media.e.legGone?.(leg),
   signal: (e) => media.e.signal(e),
   stop: () => { for (const k in engines) engines[k].stop() },
 }

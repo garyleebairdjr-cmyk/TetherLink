@@ -281,13 +281,106 @@ pub fn vc_frame(_v: V, request: Request) -> Res<()> {
     Ok(())
 }
 #[tauri::command]
-pub fn vc_keyframe(_v: V, screen: Option<bool>) {
+pub fn vc_keyframe(_v: V, screen: Option<bool>, leg: Option<u32>) {
     #[cfg(target_os = "linux")]
-    _v.engine.want_keyframe(screen.unwrap_or(false));
-    let _ = screen;
+    _v.engine.want_keyframe(screen.unwrap_or(false), leg);
+    let _ = (screen, leg);
 }
-/// Where the other side's encoded frames go: 1 byte of flags (1 keyframe, 2 shared screen), 8 bytes
-/// RTP time (90 kHz), the frame.
+/// One person's volume on this computer only, by the number of their leg (0 mutes them here).
+#[tauri::command]
+pub fn vc_volume(_v: V, leg: u32, gain: f32) {
+    #[cfg(target_os = "linux")]
+    _v.engine.set_volume(leg, gain);
+    let _ = (leg, gain);
+}
+/// How loud each person is now, by leg (dBFS), for the active speaker.
+#[tauri::command]
+pub fn vc_levels(_v: V) -> Value {
+    #[cfg(target_os = "linux")]
+    return json!(_v.engine.levels().into_iter().map(|(k, v)| (k.to_string(), v)).collect::<std::collections::HashMap<_, _>>());
+    #[cfg(not(target_os = "linux"))]
+    json!({})
+}
+
+// ---- group calls ----
+fn words(e: tetherlink_core::Error) -> String {
+    e.to_string().trim_start_matches("protocol: ").to_string()
+}
+#[tauri::command]
+pub fn vc_conf_state(v: V) -> Value {
+    v.peers.conf_state()
+}
+/// Starts a group call hosted here; with `room`, the call in progress becomes its first leg.
+#[tauri::command]
+pub fn vc_conf_start(v: V, room: Option<String>) -> Res<String> {
+    let r = room.as_deref().map(parse_room).transpose()?;
+    v.peers.conf_start(r.as_ref()).map_err(words)
+}
+#[tauri::command(async)]
+pub async fn vc_conf_invite(v: V<'_>, fp: String) -> Res<()> {
+    v.peers.conf_invite(&parse_fp(&fp)?).await.map_err(words)
+}
+/// A new invite link and its QR code, valid for `minutes`.
+#[tauri::command]
+pub fn vc_conf_link(v: V, minutes: u32) -> Res<Value> {
+    let link = v.peers.conf_link(minutes).map_err(words)?;
+    let svg = qrcode::QrCode::new(link.as_bytes()).map_err(|e| e.to_string())?.render::<qrcode::render::svg::Color>().min_dimensions(260, 260).build();
+    Ok(json!({"link": link, "qr": format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))}))
+}
+#[tauri::command]
+pub fn vc_conf_revoke(v: V, id: Option<String>) -> Res<()> {
+    v.peers.conf_revoke(id.as_deref()).map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_admit(v: V, fp: String, yes: bool) -> Res<()> {
+    let f = parse_fp(&fp)?;
+    if yes { v.peers.conf_admit(&f) } else { v.peers.conf_refuse(&f) }.map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_remove(v: V, fp: String) -> Res<()> {
+    v.peers.conf_remove(&parse_fp(&fp)?).map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_lock(v: V, on: bool) -> Res<()> {
+    v.peers.conf_lock(on).map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_waiting_room(v: V, on: bool) -> Res<()> {
+    v.peers.conf_waiting_room(on).map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_mute_all(v: V) -> Res<()> {
+    v.peers.conf_mute_all().map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_end(v: V) -> Res<()> {
+    v.peers.conf_end().map_err(words)
+}
+#[tauri::command]
+pub fn vc_conf_leave(v: V) {
+    v.peers.conf_leave()
+}
+#[tauri::command]
+pub fn vc_conf_hand(v: V, up: bool) {
+    v.peers.conf_hand(up)
+}
+/// A chat message to everyone in the call, encrypted on each leg. Not stored by the app.
+#[tauri::command]
+pub fn vc_chat(v: V, text: String) -> Res<()> {
+    v.peers.chat(&text).map_err(words)
+}
+/// Joins a group call with an invite link (pasted or read from a QR code), under `name`.
+#[tauri::command(async)]
+pub async fn vc_conf_join(v: V<'_>, link: String, name: String) -> Res<()> {
+    v.peers.conf_join(link.trim(), &name).await.map_err(words)
+}
+/// Camera, microphone and sharing state to everyone in the call.
+#[tauri::command]
+pub fn vc_extra_all(v: V, body: Value) -> Res<()> {
+    v.peers.send_extra_all(body).then_some(()).ok_or_else(|| "The call is over.".into())
+}
+/// Where the other side's encoded frames go: 1 byte of flags (1 keyframe, 2 shared screen), 4 bytes
+/// the leg's number, 8 bytes RTP time (90 kHz), the frame.
 #[tauri::command]
 pub fn vc_subscribe(_v: V, channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) {
     #[cfg(target_os = "linux")]

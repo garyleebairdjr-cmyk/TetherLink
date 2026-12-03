@@ -2,14 +2,34 @@
 //! the level control to Opus, and the other side's Opus through a small jitter buffer to the
 //! speaker. 16 kHz mono like the phone-call chain, 20 ms packets. The webview never touches audio,
 //! so only one echo canceller runs. Nothing is recorded or written anywhere.
+//!
+//! In a group call the microphone is encoded once and the packets go to every leg ([`Fan`]); what
+//! arrives from each person has its own jitter buffer and decoder, and the speaker plays the sum,
+//! each person at the volume chosen on this computer.
 use super::rtc::Cmd;
 use crate::{callaudio::{is_headphones, pactl, pulse}, voice::{self, CallOpts}};
 use std::{
-    collections::BTreeMap,
-    sync::{atomic::{AtomicBool, AtomicU32, Ordering}, mpsc::{self, Receiver, Sender}, Arc},
+    collections::{BTreeMap, HashMap},
+    sync::{atomic::{AtomicBool, AtomicU32, Ordering}, mpsc::{self, Receiver, Sender}, Arc, Mutex},
     thread::JoinHandle,
     time::Duration,
 };
+
+/// Where our encoded sound goes: one sender per leg of the call, by the leg's number.
+pub type Fan = Arc<Mutex<Vec<(u32, Sender<Cmd>)>>>;
+/// Per person (by leg number): the volume chosen here (1.0 normal, 0.0 muted here), and how loud
+/// they were in the last 20 ms (dBFS), for the active speaker.
+pub type Gains = Arc<Mutex<HashMap<u32, f32>>>;
+pub type Levels = Arc<Mutex<HashMap<u32, f32>>>;
+fn send_all(fan: &Fan, data: &[u8], samples: u64) -> bool {
+    let mut f = fan.lock().unwrap_or_else(|e| e.into_inner());
+    f.retain(|(_, tx)| tx.send(Cmd::Audio { data: data.to_vec(), samples }).is_ok());
+    true
+}
+enum Play {
+    Packet(u32, u64, Vec<u8>),
+    Forget(u32),
+}
 
 const RATE: u32 = 16000;
 /// 10 ms blocks from the sound system, Opus packets of two blocks.
@@ -88,7 +108,9 @@ pub struct Audio {
     threads: Vec<JoinHandle<()>>,
     modules: Vec<String>,
     pub muted: Arc<AtomicBool>,
-    play: Sender<(u64, Vec<u8>)>,
+    play: Sender<Play>,
+    pub gains: Gains,
+    pub levels: Levels,
     /// Levels for the meter, dBFS × 10 offset by 1000 (0 = silent).
     pub mic_level: Arc<AtomicU32>,
     pub jitter_ms: Arc<AtomicU32>,
@@ -96,9 +118,13 @@ pub struct Audio {
     pub label: String,
 }
 impl Audio {
-    /// One Opus packet from the other side.
-    pub fn received(&self, ts48: u64, data: Vec<u8>) {
-        let _ = self.play.send((ts48, data));
+    /// One Opus packet from the person on leg `leg`.
+    pub fn received(&self, leg: u32, ts48: u64, data: Vec<u8>) {
+        let _ = self.play.send(Play::Packet(leg, ts48, data));
+    }
+    /// That leg is gone: drop its buffer and decoder.
+    pub fn forget(&self, leg: u32) {
+        let _ = self.play.send(Play::Forget(leg));
     }
 }
 impl Drop for Audio {
@@ -113,8 +139,8 @@ impl Drop for Audio {
     }
 }
 
-/// Starts the call's sound. Encoded packets go to `net`.
-pub fn start(o: &CallOpts, net: Sender<Cmd>) -> Result<Audio, String> {
+/// Starts the call's sound. Encoded packets go to every leg in `net`.
+pub fn start(o: &CallOpts, net: Fan) -> Result<Audio, String> {
     let ds = pactl(&["get-default-sink"]).unwrap_or_default();
     let dm = pactl(&["get-default-source"]).unwrap_or_default();
     let mic = if o.mic.is_empty() { dm } else { o.mic.clone() };
@@ -165,11 +191,13 @@ pub fn start(o: &CallOpts, net: Sender<Cmd>) -> Result<Audio, String> {
     let (s1, m1, l1) = (stop.clone(), muted.clone(), mic_level.clone());
     let t1 = std::thread::Builder::new().name("tl-video-mic".into()).spawn(move || mic_loop(rec, net, o2, s1, m1, l1)).map_err(|e| e.to_string())?;
     let (s2, j2, l2) = (stop.clone(), jitter_ms.clone(), lost.clone());
-    let t2 = std::thread::Builder::new().name("tl-video-spk".into()).spawn(move || speaker_loop(out, play_rx, s2, j2, l2)).map_err(|e| e.to_string())?;
-    Ok(Audio { stop, threads: vec![t1, t2], modules, muted, play: play_tx, mic_level, jitter_ms, lost, label })
+    let (gains, levels): (Gains, Levels) = Default::default();
+    let (g2, lv2) = (gains.clone(), levels.clone());
+    let t2 = std::thread::Builder::new().name("tl-video-spk".into()).spawn(move || speaker_loop(out, play_rx, s2, j2, l2, g2, lv2)).map_err(|e| e.to_string())?;
+    Ok(Audio { stop, threads: vec![t1, t2], modules, muted, play: play_tx, gains, levels, mic_level, jitter_ms, lost, label })
 }
 
-fn mic_loop(rec: pulse::Stream, net: Sender<Cmd>, o: CallOpts, stop: Arc<AtomicBool>, muted: Arc<AtomicBool>, level: Arc<AtomicU32>) {
+fn mic_loop(rec: pulse::Stream, net: Fan, o: CallOpts, stop: Arc<AtomicBool>, muted: Arc<AtomicBool>, level: Arc<AtomicU32>) {
     let Ok(mut enc) = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip) else { return };
     let _ = enc.set_bitrate(opus::Bitrate::Bits(24_000));
     let _ = enc.set_inband_fec(true);
@@ -192,7 +220,7 @@ fn mic_loop(rec: pulse::Stream, net: Sender<Cmd>, o: CallOpts, stop: Arc<AtomicB
         pcm.extend_from_slice(&b);
         if pcm.len() >= PACKET {
             if let Ok(n) = enc.encode_float(&pcm[..PACKET], &mut out) {
-                if net.send(Cmd::Audio { data: out[..n].to_vec(), samples }).is_err() { break; }
+                send_all(&net, &out[..n], samples);
             }
             samples += TICKS;
             pcm.drain(..PACKET);
@@ -200,26 +228,84 @@ fn mic_loop(rec: pulse::Stream, net: Sender<Cmd>, o: CallOpts, stop: Arc<AtomicB
     }
 }
 
-fn speaker_loop(out: pulse::Stream, rx: Receiver<(u64, Vec<u8>)>, stop: Arc<AtomicBool>, depth: Arc<AtomicU32>, lost: Arc<AtomicU32>) {
-    let Ok(mut dec) = opus::Decoder::new(RATE, opus::Channels::Mono) else { return };
-    let mut j = Jitter::new(2, 10);
-    let mut pcm = vec![0f32; PACKET];
-    let silence = vec![0f32; BLOCK];
-    while !stop.load(Ordering::Relaxed) {
-        while let Ok((ts, d)) = rx.try_recv() { j.push(ts, d); }
-        let n = match j.pop() {
-            Slot::Packet(p) => dec.decode_float(&p, &mut pcm, false).unwrap_or(0),
-            Slot::Lost => dec.decode_float(&[], &mut pcm, false).unwrap_or(0),
-            Slot::Silence => {
-                // Nothing to play: write 10 ms of silence (paces this loop), then look again.
-                if !pulse::write_frame(&out, &silence) { break; }
-                continue;
-            }
+/// One person's sound on its way to the speaker.
+struct Voice {
+    j: Jitter,
+    dec: opus::Decoder,
+}
+/// Mixes everyone's sound into 20 ms slots: each person through their own jitter buffer and
+/// decoder, at their volume here, summed and kept from clipping.
+pub struct Mixer {
+    voices: HashMap<u32, Voice>,
+    pcm: Vec<f32>,
+    pub lost: u32,
+}
+impl Default for Mixer {
+    fn default() -> Self {
+        Self { voices: HashMap::new(), pcm: vec![0f32; PACKET], lost: 0 }
+    }
+}
+impl Mixer {
+    pub fn push(&mut self, leg: u32, ts: u64, data: Vec<u8>) {
+        let v = match self.voices.entry(leg) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => match opus::Decoder::new(RATE, opus::Channels::Mono) {
+                Ok(dec) => e.insert(Voice { j: Jitter::new(2, 10), dec }),
+                Err(_) => return,
+            },
         };
-        depth.store(j.depth_ms(), Ordering::Relaxed);
-        lost.store(j.lost, Ordering::Relaxed);
+        v.j.push(ts, data);
+    }
+    pub fn forget(&mut self, leg: u32) {
+        self.voices.remove(&leg);
+    }
+    /// The next 20 ms, or None when nobody has anything to play. `levels` gets each person's level.
+    pub fn next(&mut self, gains: &HashMap<u32, f32>, levels: &mut HashMap<u32, f32>) -> Option<Vec<f32>> {
+        let mut mix = vec![0f32; PACKET];
+        let mut any = false;
+        let mut lost = 0;
+        for (leg, v) in self.voices.iter_mut() {
+            let n = match v.j.pop() {
+                Slot::Packet(p) => v.dec.decode_float(&p, &mut self.pcm, false).unwrap_or(0),
+                Slot::Lost => v.dec.decode_float(&[], &mut self.pcm, false).unwrap_or(0),
+                Slot::Silence => { levels.insert(*leg, -100.0); continue }
+            };
+            lost += v.j.lost;
+            any = true;
+            let g = gains.get(leg).copied().unwrap_or(1.0);
+            levels.insert(*leg, voice::db(voice::power(&self.pcm[..n])));
+            for (m, s) in mix.iter_mut().zip(&self.pcm[..n]) { *m += s * g; }
+        }
+        self.lost = lost;
+        if !any { return None }
+        // Several people at once must not clip: soft-limit the sum.
+        for m in mix.iter_mut() { if m.abs() > 0.9 { *m = m.signum() * (0.9 + (m.abs() - 0.9).tanh() * 0.1); } }
+        Some(mix)
+    }
+    pub fn depth_ms(&self) -> u32 {
+        self.voices.values().map(|v| v.j.depth_ms()).max().unwrap_or(0)
+    }
+}
+
+fn speaker_loop(out: pulse::Stream, rx: Receiver<Play>, stop: Arc<AtomicBool>, depth: Arc<AtomicU32>, lost: Arc<AtomicU32>, gains: Gains, levels: Levels) {
+    let mut mixer = Mixer::default();
+    let silence = vec![0f32; BLOCK];
+    let mut lv = HashMap::new();
+    while !stop.load(Ordering::Relaxed) {
+        while let Ok(p) = rx.try_recv() {
+            match p { Play::Packet(l, ts, d) => mixer.push(l, ts, d), Play::Forget(l) => { mixer.forget(l); lv.remove(&l); } }
+        }
+        let g = gains.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(pcm) = mixer.next(&g, &mut lv) else {
+            // Nothing to play: write 10 ms of silence (paces this loop), then look again.
+            if !pulse::write_frame(&out, &silence) { break; }
+            continue;
+        };
+        *levels.lock().unwrap_or_else(|e| e.into_inner()) = lv.clone();
+        depth.store(mixer.depth_ms(), Ordering::Relaxed);
+        lost.store(mixer.lost, Ordering::Relaxed);
         // The write blocks for as long as the sound takes to play, which paces this loop.
-        for c in pcm[..n].chunks(BLOCK) {
+        for c in pcm.chunks(BLOCK) {
             if !pulse::write_frame(&out, c) { return; }
         }
     }
@@ -231,10 +317,12 @@ pub struct Tone {
     stop: Arc<AtomicBool>,
     pub muted: Arc<AtomicBool>,
     pub heard: Arc<AtomicU32>,
-    dec: std::sync::Mutex<Option<opus::Decoder>>,
+    /// What arrived from each leg, for tests of group calls.
+    pub heard_from: Arc<Mutex<HashMap<u32, u32>>>,
+    dec: std::sync::Mutex<HashMap<u32, opus::Decoder>>,
 }
 impl Tone {
-    pub fn start(net: Sender<Cmd>) -> Self {
+    pub fn start(net: Fan) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
         let (s, m) = (stop.clone(), muted.clone());
@@ -250,21 +338,25 @@ impl Tone {
                     if quiet { 0.0 } else { 0.2 * (t * 440.0 * std::f32::consts::TAU).sin() }
                 }).collect();
                 if let Ok(n) = enc.encode_float(&pcm, &mut out) {
-                    if net.send(Cmd::Audio { data: out[..n].to_vec(), samples: k * TICKS }).is_err() { break; }
+                    send_all(&net, &out[..n], k * TICKS);
                 }
                 k += 1;
                 let due = begin + Duration::from_millis(k * 20);
                 std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
             }
         });
-        Self { stop, muted, heard: Default::default(), dec: std::sync::Mutex::new(opus::Decoder::new(RATE, opus::Channels::Mono).ok()) }
+        Self { stop, muted, heard: Default::default(), heard_from: Default::default(), dec: Default::default() }
     }
-    pub fn received(&self, _ts48: u64, data: Vec<u8>) {
+    pub fn received(&self, leg: u32, _ts48: u64, data: Vec<u8>) {
         let mut pcm = vec![0f32; PACKET * 3];
-        if let Some(d) = self.dec.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            if d.decode_float(&data, &mut pcm, false).is_ok_and(|n| n > 0) {
-                self.heard.fetch_add(1, Ordering::Relaxed);
-            }
+        let mut decs = self.dec.lock().unwrap_or_else(|e| e.into_inner());
+        let d = match decs.entry(leg) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => match opus::Decoder::new(RATE, opus::Channels::Mono) { Ok(d) => e.insert(d), Err(_) => return },
+        };
+        if d.decode_float(&data, &mut pcm, false).is_ok_and(|n| n > 0) {
+            self.heard.fetch_add(1, Ordering::Relaxed);
+            *self.heard_from.lock().unwrap_or_else(|e| e.into_inner()).entry(leg).or_default() += 1;
         }
     }
 }
@@ -302,6 +394,27 @@ mod tests {
         j.push(40 * TICKS, vec![40]);
         for _ in 15..20 { j.pop(); }
         assert_eq!(n(j.pop()), 40, "a long gap is skipped, not concealed");
+    }
+    #[test]
+    fn the_mixer_plays_everyone_at_their_own_volume() {
+        let mut e = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        let mut out = vec![0u8; 400];
+        let tone = |f: f32, k: usize| -> Vec<f32> { (0..PACKET).map(|i| 0.3 * (((k * PACKET + i) as f32 / RATE as f32) * f * std::f32::consts::TAU).sin()).collect() };
+        let mut m = Mixer::default();
+        for k in 0..6 {
+            for (leg, f) in [(1u32, 300.0), (2, 500.0)] {
+                let n = e.encode_float(&tone(f, k), &mut out).unwrap();
+                m.push(leg, k as u64 * TICKS, out[..n].to_vec());
+            }
+        }
+        let mut lv = HashMap::new();
+        let both = (0..4).filter_map(|_| m.next(&HashMap::new(), &mut lv)).last().unwrap();
+        assert!(lv[&1] > -20.0 && lv[&2] > -20.0, "both are heard: {lv:?}");
+        let muted_two: HashMap<u32, f32> = [(2, 0.0)].into();
+        let one = m.next(&muted_two, &mut lv).unwrap();
+        assert!(voice::db(voice::power(&one)) < voice::db(voice::power(&both)) - 1.0, "person 2 muted here");
+        m.forget(1);
+        assert!(m.next(&muted_two, &mut lv).is_some_and(|p| voice::db(voice::power(&p)) < -60.0), "only the muted one is left");
     }
     #[test]
     fn opus_round_trip_at_16khz() {

@@ -997,7 +997,7 @@ impl Peers {
                 if ok {
                     let conf = lock(&self.calls).get(room).and_then(|c| c.conf);
                     self.emit(json!({"t":"vcall.accepted","room":r,"fp":b64(fp),"name":name,"audioOnly":b["audioOnly"] == true,"conf":conf.map(|c| b64(&c))}));
-                    if let Some(id) = conf { self.conf_leg_accepted(&id, fp, room); }
+                    if let Some(id) = conf { self.conf_leg_accepted(&id, fp, room); self.emit_conf(); }
                 }
             }
             "video.decline" | "video.busy" | "video.hangup" => {
@@ -1456,6 +1456,17 @@ impl Peers {
         if rooms.is_empty() { return Err(proto("The call is over.")) }
         for r in rooms { self.send_body(&r, body.clone()); }
         Ok(())
+    }
+    /// Camera, microphone and sharing state to everyone in the call: every leg of the group call,
+    /// or the one call in progress.
+    pub fn send_extra_all(&self, body: Value) -> bool {
+        let mut rooms: Vec<Room> = self.legs().into_iter().map(|(r, _)| r).collect();
+        if rooms.is_empty() {
+            rooms = lock(&self.calls).iter().filter(|(_, c)| c.chan.is_some() && c.conf.is_none()).map(|(r, _)| *r).collect();
+        }
+        let mut any = false;
+        for r in rooms { any |= self.send_extra(&r, body.clone()); }
+        any
     }
     pub fn conf_hand(&self, up: bool) {
         self.to_all_legs(&json!({"t":"conf.hand","up":up}));

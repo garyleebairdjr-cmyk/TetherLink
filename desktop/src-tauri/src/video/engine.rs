@@ -1,9 +1,11 @@
-//! Runs the media of a video call on Linux. core::vlink says who is calling and carries the bound
-//! offer and answer; this starts a str0m session for the call, feeds it the webview's encoded
-//! video and our own Opus audio, and hands what arrives back. One call at a time.
+//! Runs the media of video calls on Linux. core::vlink says who is calling and carries the bound
+//! offer and answer; this starts a str0m session for each leg of the call (one in a two-person
+//! call, one per other person in a group call), feeds every leg the webview's encoded video and
+//! our own Opus audio, and hands what arrives back, marked with the leg it came from.
 use super::{audio, rtc};
 use serde_json::{json, Value};
-use std::sync::{atomic::Ordering, mpsc, Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{atomic::{AtomicU32, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tetherlink_core::{pairing::b64, peer::Room, vlink::{room_from, Peers}};
 
@@ -18,24 +20,33 @@ pub enum Sound {
 
 pub type Ui = Arc<dyn Fn(Value) + Send + Sync>;
 /// Encoded video for the webview: one byte of flags (1 = keyframe, 2 = shared screen rather than
-/// camera), 8 bytes RTP time at 90 kHz, the frame.
+/// camera), 4 bytes the leg's number (big-endian), 8 bytes RTP time at 90 kHz, the frame.
 pub type Sink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 
+/// One leg: the network side of the call with one other person.
 struct Live {
-    room: Room,
+    leg: u32,
     net: rtc::Session,
-    audio: Option<audio::Audio>,
-    tone: Option<audio::Tone>,
     started: Instant,
     /// When the first picture or sound arrived, for the setup time in the report.
     first_media: Option<Duration>,
+    up: bool,
+}
+/// The call's sound, shared by every leg: started with the first leg, stopped with the last.
+#[derive(Default)]
+struct SoundNow {
+    audio: Option<audio::Audio>,
+    tone: Option<audio::Tone>,
 }
 
 pub struct Engine {
     peers: Arc<Peers>,
     ui: Ui,
     sink: Mutex<Option<Sink>>,
-    live: Arc<Mutex<Option<Live>>>,
+    live: Arc<Mutex<HashMap<Room, Live>>>,
+    fan: audio::Fan,
+    snd: Mutex<SoundNow>,
+    next_leg: AtomicU32,
     /// Ports, STUN, TURN and the relay-only policy for the next call (from Settings).
     pub net: Mutex<rtc::NetCfg>,
     pub sound: Mutex<Sound>,
@@ -55,7 +66,8 @@ pub fn path_words(path: &str) -> &'static str {
 
 impl Engine {
     pub fn new(peers: Arc<Peers>, ui: Ui) -> Arc<Self> {
-        Arc::new(Self { peers, ui, sink: Mutex::new(None), live: Arc::new(Mutex::new(None)), net: Mutex::new(rtc::NetCfg { ports: (47200, 47299), ..Default::default() }), sound: Mutex::new(Sound::None) })
+        Arc::new(Self { peers, ui, sink: Mutex::new(None), live: Arc::new(Mutex::new(HashMap::new())), fan: Default::default(), snd: Default::default(),
+            next_leg: AtomicU32::new(1), net: Mutex::new(rtc::NetCfg { ports: (47200, 47299), ..Default::default() }), sound: Mutex::new(Sound::None) })
     }
     pub fn set_sink(&self, s: Option<Sink>) {
         *lock(&self.sink) = s;
@@ -70,7 +82,8 @@ impl Engine {
                     self.fail(&room, &e);
                 }
             }
-            // Callee: the offer arrived after we accepted.
+            // Callee: the offer arrived after we accepted (or, in a group call, the leg was taken
+            // at once because the other person is in the room).
             ("vcall.offer", Some(room)) => {
                 let sdp = v["sdp"].as_str().unwrap_or("").to_string();
                 let r = self.start(room).and_then(|_| self.ask(&room, |tx| rtc::Cmd::Answer(sdp, tx)));
@@ -103,32 +116,34 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         {
             let l = lock(&self.live);
-            let live = l.as_ref().filter(|l| &l.room == room).ok_or("the call is over")?;
+            let live = l.get(room).ok_or("the call is over")?;
             live.net.tx.send(make(tx)).map_err(|_| "the call is over")?;
         }
         rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "the network side did not answer".to_string())?
     }
-    /// Starts the call's network side if it is not running yet.
+    /// Starts a leg's network side if it is not running yet.
     fn start(self: &Arc<Self>, room: Room) -> Result<(), String> {
         let mut l = lock(&self.live);
-        if l.as_ref().is_some_and(|x| x.room == room) {
+        if l.contains_key(&room) {
             return Ok(());
         }
         let (tx, rx) = mpsc::channel();
         let cfg = lock(&self.net).clone();
         let net = rtc::start(&cfg, tx)?;
-        *l = Some(Live { room, net, audio: None, tone: None, started: Instant::now(), first_media: None });
+        let leg = self.next_leg.fetch_add(1, Ordering::Relaxed);
+        l.insert(room, Live { leg, net, started: Instant::now(), first_media: None, up: false });
         drop(l);
+        (self.ui)(json!({"t":"vcall.leg.id","room":b64(&room),"leg":leg}));
         let me = self.clone();
-        std::thread::Builder::new().name("tl-video-ev".into()).spawn(move || me.pump(room, rx)).map_err(|e| e.to_string())?;
+        std::thread::Builder::new().name("tl-video-ev".into()).spawn(move || me.pump(room, leg, rx)).map_err(|e| e.to_string())?;
         Ok(())
     }
-    /// What the network side reports, until it closes.
-    fn pump(self: Arc<Self>, room: Room, rx: mpsc::Receiver<rtc::Ev>) {
+    /// What a leg's network side reports, until it closes.
+    fn pump(self: Arc<Self>, room: Room, leg: u32, rx: mpsc::Receiver<rtc::Ev>) {
         let r = b64(&room);
         let mut path = String::new();
         let mut up = false;
-        // Since when the connection is gone; the call ends after 30 seconds of that.
+        // Since when the connection is gone; the leg ends after 30 seconds of that.
         let mut lost: Option<Instant> = None;
         while let Ok(ev) = rx.recv() {
             match ev {
@@ -136,10 +151,10 @@ impl Engine {
                     if !up {
                         up = true;
                         self.peers.media_up(&room);
-                        self.start_sound(&room);
-                        let ms = lock(&self.live).as_ref().map(|l| l.started.elapsed().as_millis() as u64).unwrap_or(0);
+                        self.leg_up(&room, leg);
+                        let ms = lock(&self.live).get(&room).map(|l| l.started.elapsed().as_millis() as u64).unwrap_or(0);
                         eprintln!("video: connected in {ms} ms");
-                        (self.ui)(json!({"t":"vcall.media","room":r,"connectMs":ms}));
+                        (self.ui)(json!({"t":"vcall.media","room":r,"connectMs":ms,"leg":leg}));
                     }
                     if !p.is_empty() && p != path {
                         path = p;
@@ -149,8 +164,9 @@ impl Engine {
                 rtc::Ev::Video { data, key, ts90, screen } => {
                     self.first(&room);
                     if let Some(s) = lock(&self.sink).clone() {
-                        let mut f = Vec::with_capacity(data.len() + 9);
+                        let mut f = Vec::with_capacity(data.len() + 13);
                         f.push(key as u8 | (screen as u8) << 1);
+                        f.extend_from_slice(&leg.to_be_bytes());
                         f.extend_from_slice(&ts90.to_be_bytes());
                         f.extend_from_slice(&data);
                         s(f);
@@ -158,13 +174,11 @@ impl Engine {
                 }
                 rtc::Ev::Audio { data, ts48 } => {
                     self.first(&room);
-                    let l = lock(&self.live);
-                    if let Some(live) = l.as_ref() {
-                        if let Some(a) = &live.audio { a.received(ts48, data); } else if let Some(t) = &live.tone { t.received(ts48, data); }
-                    }
+                    let s = lock(&self.snd);
+                    if let Some(a) = &s.audio { a.received(leg, ts48, data); } else if let Some(t) = &s.tone { t.received(leg, ts48, data); }
                 }
-                rtc::Ev::KeyframeWanted(screen) => (self.ui)(json!({"t":"vcall.keyframe","room":r,"screen":screen})),
-                rtc::Ev::Bitrate(b) => (self.ui)(json!({"t":"vcall.bitrate","room":r,"bps":b})),
+                rtc::Ev::KeyframeWanted(screen) => (self.ui)(json!({"t":"vcall.keyframe","room":r,"screen":screen,"leg":leg})),
+                rtc::Ev::Bitrate(b) => (self.ui)(json!({"t":"vcall.bitrate","room":r,"bps":b,"leg":leg})),
                 rtc::Ev::Stats(mut s) => {
                     if lost.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
                         eprintln!("video: no connection for 30 seconds, ending the call");
@@ -173,15 +187,16 @@ impl Engine {
                         self.stop(&room);
                         continue;
                     }
-                    if let Some(live) = lock(&self.live).as_ref() {
-                        if let Some(a) = &live.audio {
-                            s["jitterMs"] = json!(a.jitter_ms.load(Ordering::Relaxed));
-                            s["audioLost"] = json!(a.lost.load(Ordering::Relaxed));
-                        }
+                    if let Some(a) = &lock(&self.snd).audio {
+                        s["jitterMs"] = json!(a.jitter_ms.load(Ordering::Relaxed));
+                        s["audioLost"] = json!(a.lost.load(Ordering::Relaxed));
+                    }
+                    if let Some(live) = lock(&self.live).get(&room) {
                         s["firstMediaMs"] = json!(live.first_media.map(|d| d.as_millis() as u64));
                     }
                     s["t"] = json!("vcall.stats");
                     s["room"] = json!(r);
+                    s["leg"] = json!(leg);
                     (self.ui)(s);
                 }
                 rtc::Ev::Note(w) => (self.ui)(json!({"t":"vcall.note","room":r,"words":w})),
@@ -199,7 +214,7 @@ impl Engine {
                     (self.ui)(json!({"t":"vcall.net","room":r,"words":words}));
                 }
                 rtc::Ev::Closed(why) => {
-                    let ours = lock(&self.live).as_ref().is_some_and(|l| l.room == room);
+                    let ours = lock(&self.live).get(&room).is_some_and(|l| l.leg == leg);
                     if ours && why != "stopped" {
                         eprintln!("video: the call's network side closed: {why}");
                         self.peers.hangup(&room);
@@ -211,91 +226,135 @@ impl Engine {
         }
     }
     fn first(&self, room: &Room) {
-        if let Some(l) = lock(&self.live).as_mut().filter(|l| &l.room == room) {
+        if let Some(l) = lock(&self.live).get_mut(room) {
             if l.first_media.is_none() {
                 l.first_media = Some(l.started.elapsed());
             }
         }
     }
-    fn start_sound(&self, room: &Room) {
+    /// A leg connected: it gets our sound from now on (the sound starts with the first leg).
+    fn leg_up(&self, room: &Room, leg: u32) {
+        let tx = {
+            let mut l = lock(&self.live);
+            let Some(live) = l.get_mut(room) else { return };
+            live.up = true;
+            live.net.tx.clone()
+        };
+        lock(&self.fan).push((leg, tx));
+        self.ensure_sound(room);
+    }
+    fn ensure_sound(&self, room: &Room) {
         let sound = lock(&self.sound).clone();
-        let mut l = lock(&self.live);
-        let Some(live) = l.as_mut().filter(|l| &l.room == room) else { return };
+        let mut s = lock(&self.snd);
+        if s.audio.is_some() || s.tone.is_some() { return }
         match sound {
-            Sound::Real(o) => match audio::start(&o, live.net.tx.clone()) {
+            Sound::Real(o) => match audio::start(&o, self.fan.clone()) {
                 Ok(a) => {
                     eprintln!("{}", a.label);
-                    live.audio = Some(a);
+                    s.audio = Some(a);
                 }
                 Err(e) => {
                     eprintln!("video: no sound: {e}");
                     (self.ui)(json!({"t":"vcall.problem","room":b64(room),"words":format!("No sound on this computer: {e}")}));
                 }
             },
-            Sound::Synthetic => live.tone = Some(audio::Tone::start(live.net.tx.clone())),
+            Sound::Synthetic => s.tone = Some(audio::Tone::start(self.fan.clone())),
             Sound::None => {}
         }
     }
+    /// Ends one leg; the sound stops with the last one.
     pub fn stop(&self, room: &Room) {
-        let old = {
+        let (old, empty) = {
             let mut l = lock(&self.live);
-            if l.as_ref().is_some_and(|x| &x.room == room) { l.take() } else { None }
+            let old = l.remove(room);
+            (old, l.is_empty())
         };
-        drop(old); // stops audio, then the network thread
+        if let Some(o) = &old {
+            lock(&self.fan).retain(|(leg, _)| *leg != o.leg);
+            let s = lock(&self.snd);
+            if let Some(a) = &s.audio { a.forget(o.leg); a.gains.lock().unwrap_or_else(|e| e.into_inner()).remove(&o.leg); }
+        }
+        drop(old); // stops that leg's network thread
+        if empty {
+            let s = std::mem::take(&mut *lock(&self.snd));
+            drop(s); // stops the microphone and the speaker
+        }
     }
     /// The callee pressed Answer: start listening before the offer arrives.
     pub fn accept(self: &Arc<Self>, room: Room, audio_only: bool) -> Result<(), String> {
         self.start(room)?;
         if self.peers.accept(&room, audio_only) { Ok(()) } else { self.stop(&room); Err("The call is no longer there.".into()) }
     }
-    /// One encoded frame from the webview's camera or screen encoder.
+    /// One encoded frame from the webview's camera or screen encoder: to every leg that is up.
     pub fn frame(&self, data: Vec<u8>, ts_us: u64, screen: bool) {
-        if let Some(l) = lock(&self.live).as_ref() {
-            let _ = l.net.tx.send(rtc::Cmd::Video { data, ts_us, screen });
+        let l = lock(&self.live);
+        for live in l.values().filter(|l| l.up) {
+            let _ = live.net.tx.send(rtc::Cmd::Video { data: data.clone(), ts_us, screen });
         }
     }
-    pub fn want_keyframe(&self, screen: bool) {
-        if let Some(l) = lock(&self.live).as_ref() {
-            let _ = l.net.tx.send(rtc::Cmd::WantKeyframe(screen));
+    /// Ask for a keyframe from one leg (`leg`), or from all.
+    pub fn want_keyframe(&self, screen: bool, leg: Option<u32>) {
+        for live in lock(&self.live).values().filter(|l| leg.is_none_or(|x| x == l.leg)) {
+            let _ = live.net.tx.send(rtc::Cmd::WantKeyframe(screen));
         }
     }
     pub fn mute(&self, on: bool) {
-        if let Some(l) = lock(&self.live).as_ref() {
-            if let Some(a) = &l.audio { a.muted.store(on, Ordering::Relaxed); }
-            if let Some(t) = &l.tone { t.muted.store(on, Ordering::Relaxed); }
+        let s = lock(&self.snd);
+        if let Some(a) = &s.audio { a.muted.store(on, Ordering::Relaxed); }
+        if let Some(t) = &s.tone { t.muted.store(on, Ordering::Relaxed); }
+    }
+    /// The volume of one person on this computer only (0 mutes them here, 1 is normal, up to 2).
+    pub fn set_volume(&self, leg: u32, gain: f32) {
+        if let Some(a) = &lock(&self.snd).audio {
+            a.gains.lock().unwrap_or_else(|e| e.into_inner()).insert(leg, gain.clamp(0.0, 2.0));
         }
     }
+    /// How loud each person is now (dBFS by leg), for the active speaker.
+    pub fn levels(&self) -> HashMap<u32, f32> {
+        lock(&self.snd).audio.as_ref().map(|a| a.levels.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default()
+    }
     pub fn mic_db(&self) -> Option<f32> {
-        lock(&self.live).as_ref().and_then(|l| l.audio.as_ref().map(|a| audio::level_db(&a.mic_level)))
+        lock(&self.snd).audio.as_ref().map(|a| audio::level_db(&a.mic_level))
     }
     /// The microphone or speaker was changed during the call: open the new ones.
     pub fn sound_again(&self) {
-        let room = {
-            let mut l = lock(&self.live);
-            let Some(live) = l.as_mut() else { return };
-            let muted = live.audio.as_ref().map(|a| a.muted.load(Ordering::Relaxed));
-            drop(live.audio.take());
-            (live.room, muted)
+        let (muted, gains) = {
+            let mut s = lock(&self.snd);
+            let m = s.audio.as_ref().map(|a| (a.muted.load(Ordering::Relaxed), a.gains.lock().unwrap_or_else(|e| e.into_inner()).clone()));
+            drop(s.audio.take());
+            m.unzip()
         };
-        self.start_sound(&room.0);
-        if let (Some(m), Some(l)) = (room.1, lock(&self.live).as_ref()) {
-            if let Some(a) = &l.audio { a.muted.store(m, Ordering::Relaxed); }
+        let Some(room) = lock(&self.live).keys().next().copied() else { return };
+        self.ensure_sound(&room);
+        if let Some(a) = &lock(&self.snd).audio {
+            if let Some(m) = muted { a.muted.store(m, Ordering::Relaxed); }
+            if let Some(g) = gains { *a.gains.lock().unwrap_or_else(|e| e.into_inner()) = g; }
         }
     }
     #[cfg(test)]
     pub fn in_call(&self) -> bool {
-        lock(&self.live).is_some()
+        !lock(&self.live).is_empty()
     }
     /// For tests: Opus packets the synthetic sound heard.
     #[cfg(test)]
     pub fn tone_heard(&self) -> u32 {
-        lock(&self.live).as_ref().and_then(|l| l.tone.as_ref().map(|t| t.heard.load(Ordering::Relaxed))).unwrap_or(0)
+        lock(&self.snd).tone.as_ref().map(|t| t.heard.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+    /// For tests: Opus packets heard from each leg.
+    #[cfg(test)]
+    pub fn tone_heard_from(&self) -> HashMap<u32, u32> {
+        lock(&self.snd).tone.as_ref().map(|t| t.heard_from.lock().unwrap().clone()).unwrap_or_default()
+    }
+    #[cfg(test)]
+    pub fn legs(&self) -> HashMap<Room, u32> {
+        lock(&self.live).iter().map(|(r, l)| (*r, l.leg)).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use tetherlink_core::hub::Hub;
     use tokio::{net::TcpListener, sync::broadcast::Receiver};
 
@@ -375,7 +434,7 @@ mod tests {
         let got_b: Vec<Vec<u8>> = b.frames.try_iter().collect();
         let got_a: Vec<Vec<u8>> = a.frames.try_iter().collect();
         assert!(got_b.len() >= 20 && got_a.len() >= 20, "pictures both ways: {} and {}", got_b.len(), got_a.len());
-        assert_eq!((got_b[0][0], got_b[0][20]), (1, 1), "the first picture is the keyframe, intact");
+        assert_eq!((got_b[0][0], got_b[0][24]), (1, 1), "the first picture is the keyframe, intact");
         assert!(a.engine.tone_heard() > 20 && b.engine.tone_heard() > 20, "sound both ways");
         eprintln!("call setup (ring answered at once, until media flows): {} ms", setup.as_millis());
         a.peers.hangup(&room);
@@ -419,8 +478,8 @@ mod tests {
                 if !more.is_empty() { quiet = Instant::now(); got.extend(more); }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let screen: Vec<u8> = got.iter().filter(|f| flags(f).1).map(|f| f[20]).collect();
-            let camera: Vec<u8> = got.iter().filter(|f| !flags(f).1).map(|f| f[20]).collect();
+            let screen: Vec<u8> = got.iter().filter(|f| flags(f).1).map(|f| f[24]).collect();
+            let camera: Vec<u8> = got.iter().filter(|f| !flags(f).1).map(|f| f[24]).collect();
             assert!(screen.len() >= 15, "share {round}: screen frames arrived: {screen:?}");
             assert_eq!(screen[0], 101 + base, "share {round} starts with its first frame");
             assert!(flags(got.iter().find(|f| flags(f).1).unwrap()).0, "share {round} starts with a keyframe");
@@ -434,6 +493,113 @@ mod tests {
         }
         a.peers.hangup(&room);
         until(&mut ea, "vcall.ended").await;
+    }
+
+    /// Waits until `f` holds, polling.
+    async fn eventually(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if f() { return }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never: {what}");
+    }
+    fn conf_legs(s: &Side) -> HashMap<String, u32> {
+        // fingerprint of the other person -> the number of our leg with them
+        let st = s.peers.conf_state();
+        let legs = s.engine.legs();
+        st["legs"].as_object().map(|m| m.iter().filter_map(|(fp, r)| Some((fp.clone(), *legs.get(&room_from(r.as_str()?)?)?))).collect()).unwrap_or_default()
+    }
+
+    /// Acceptance test (Phase 4, loopback): four installs in one group call, a mesh of real str0m
+    /// sessions on this computer. Every one sends numbered synthetic pictures and a test tone, and
+    /// every one gets them from all three others, each on its own leg. One shares a synthetic
+    /// screen; the others get it as a screen; after Stop no more screen frames come. The host then
+    /// removes one: its legs end everywhere and it receives nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn four_in_a_group_call_get_everyones_media_and_a_removed_one_gets_nothing_more() {
+        let h = side("Host laptop").await;
+        let mut others = vec![side("Laptop A").await, side("Laptop B").await, side("Laptop C").await];
+        for o in &others {
+            let q = h.peers.open_pairing();
+            o.peers.pair_qr(&q).await.unwrap();
+        }
+        h.peers.conf_start(None).unwrap();
+        for o in &mut others {
+            let mut ev = o.peers.events();
+            h.peers.conf_invite(&o.peers.hub.identity.fingerprint()).await.unwrap();
+            let ring = until(&mut ev, "vcall.incoming").await;
+            assert!(ring["conf"].is_object());
+            o.engine.accept(room_from(ring["room"].as_str().unwrap()).unwrap(), false).unwrap();
+        }
+        let all: Vec<&Side> = std::iter::once(&h).chain(others.iter()).collect();
+        for s in &all {
+            eventually("every leg of the mesh connected", || conf_legs(s).len() == 3 && s.engine.legs().len() == 3).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for s in &all { while s.frames.try_recv().is_ok() {} }
+        // Pictures: install i sends frames carrying 10*i + n.
+        for n in 1..=25u8 {
+            for (i, s) in all.iter().enumerate() {
+                s.engine.frame(frame(10 * (i as u8 + 1) + (n % 10), n == 1), n as u64 * 40_000, false);
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let fps: Vec<String> = all.iter().map(|s| b64(&s.peers.hub.identity.fingerprint())).collect();
+        for (i, s) in all.iter().enumerate() {
+            let got: Vec<Vec<u8>> = s.frames.try_iter().collect();
+            let legs = conf_legs(s);
+            for (j, fp) in fps.iter().enumerate().filter(|(j, _)| *j != i) {
+                let leg = legs[fp];
+                let from: Vec<u8> = got.iter().filter(|f| u32::from_be_bytes(f[1..5].try_into().unwrap()) == leg).map(|f| f[24]).collect();
+                assert!(from.len() >= 15, "install {i} got {} pictures from install {j}", from.len());
+                assert!(from.iter().all(|&x| x / 10 == j as u8 + 1), "each leg carries only its own person's pictures: {from:?}");
+            }
+            let heard = s.engine.tone_heard_from();
+            assert_eq!(heard.len(), 3, "install {i} hears three people: {heard:?}");
+            assert!(heard.values().all(|&n| n > 20), "install {i}: {heard:?}");
+        }
+        // A shares a synthetic screen: B, C and the host see it on A's leg, as a screen.
+        let a = &others[0];
+        assert!(a.peers.send_extra_all(json!({"t":"video.share","state":"on","w":1280,"h":720})));
+        for n in 1..=15u8 {
+            a.engine.frame(frame(200 + n, n == 1), n as u64 * 66_666, true);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let afp = b64(&a.peers.hub.identity.fingerprint());
+        for s in all.iter().filter(|s| !Arc::ptr_eq(&s.peers, &a.peers)) {
+            let leg = conf_legs(s)[&afp];
+            let screen: Vec<u8> = s.frames.try_iter().filter(|f| f[0] & 2 == 2 && u32::from_be_bytes(f[1..5].try_into().unwrap()) == leg).map(|f| f[24]).collect();
+            assert!(screen.len() >= 10 && screen.iter().all(|&x| x > 200), "the share arrived as a screen from A: {screen:?}");
+        }
+        assert!(a.peers.send_extra_all(json!({"t":"video.share","state":"off"})));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for s in &all { while s.frames.try_recv().is_ok() {} }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for s in &all { assert!(s.frames.try_iter().all(|f| f[0] & 2 == 0), "no screen frames after Stop"); }
+        // The host removes C.
+        let c = &others[2];
+        let cfp = c.peers.hub.identity.fingerprint();
+        let epoch = h.peers.conf_key().unwrap().1;
+        h.peers.conf_remove(&cfp).unwrap();
+        eventually("C's legs all ended", || !c.engine.in_call()).await;
+        for s in all.iter().take(3) {
+            eventually("the others dropped their leg with C", || s.engine.legs().len() == 2 && conf_legs(s).len() == 2).await;
+            assert_eq!(s.peers.conf_key().unwrap().1, epoch + 1, "a new key for those still in");
+        }
+        assert!(c.peers.conf_key().is_none());
+        while c.frames.try_recv().is_ok() {}
+        for n in 1..=10u8 {
+            for s in all.iter().take(3) { s.engine.frame(frame(n, n == 1), n as u64 * 40_000, false); }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(c.frames.try_iter().count(), 0, "the removed one receives no media");
+        assert_eq!(c.engine.tone_heard(), 0, "and hears nothing");
+        h.peers.conf_end().unwrap();
+        for s in all.iter().take(3) { eventually("everyone let go", || !s.engine.in_call()).await; }
     }
 
     #[tokio::test]
