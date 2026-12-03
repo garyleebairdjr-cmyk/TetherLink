@@ -21,6 +21,8 @@ use str0m::{
     Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
 };
 use super::turn::{self, Relay};
+use std::sync::{Arc, RwLock};
+use tetherlink_core::sframe::{FrameCrypt, Kind, SFU_SEATS};
 pub use super::turn::{NetCfg, TurnCfg};
 
 pub enum Cmd {
@@ -37,6 +39,14 @@ pub enum Cmd {
     Audio { data: Vec<u8>, samples: u64 },
     /// Ask the other side for a keyframe of the camera or the screen (our decoder lost one).
     WantKeyframe(bool),
+    /// Group-call server: make the offer with the fixed layout (our sound, camera and screen, then
+    /// a sound, camera and screen to receive for every seat).
+    SfuOffer(Sender<Result<String, String>>),
+    /// Group-call server: ask for a keyframe from the person in `seat`.
+    WantKeyframeFrom { seat: u32, screen: bool },
+    /// Encrypt every frame sent and decrypt every frame received with these keys (end to end
+    /// through a group-call server); frames that do not decrypt are dropped.
+    Crypt(Arc<RwLock<FrameCrypt>>),
     Stop,
 }
 pub enum Ev {
@@ -44,8 +54,9 @@ pub enum Ev {
     Connected(String),
     /// Something about STUN or TURN that did not work, in words (the call may still connect).
     Note(String),
-    Video { data: Vec<u8>, key: bool, ts90: u64, screen: bool },
-    Audio { data: Vec<u8>, ts48: u64 },
+    /// `seat`: through a group-call server, whose media it is; None in a direct call.
+    Video { data: Vec<u8>, key: bool, ts90: u64, screen: bool, seat: Option<u32> },
+    Audio { data: Vec<u8>, ts48: u64, seat: Option<u32> },
     /// The other side lost a frame of the camera (false) or the screen (true): send a keyframe.
     KeyframeWanted(bool),
     /// How fast we may send, bits per second.
@@ -162,6 +173,8 @@ struct Mids {
     audio: Option<Mid>,
     video: Option<Mid>,
     screen: Option<Mid>,
+    /// Group-call server: each seat's sound, camera and screen.
+    seats: Vec<[Mid; 3]>,
 }
 impl Mids {
     /// The answerer learns which line is which from the offer: the first audio line, the first
@@ -188,6 +201,10 @@ impl Mids {
     fn video_for(&self, screen: bool) -> Option<Mid> {
         if screen { self.screen } else { self.video }
     }
+    /// Which seat, and which of its lines (0 sound, 1 camera, 2 screen), a mid is.
+    fn seat_of(&self, mid: Mid) -> Option<(u32, usize)> {
+        self.seats.iter().enumerate().find_map(|(s, g)| g.iter().position(|m| *m == mid).map(|k| (s as u32, k)))
+    }
 }
 
 fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd>, ev: Sender<Ev>) {
@@ -197,6 +214,7 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
     let mut mids = Mids::default();
     let mut pending: Option<SdpPendingOffer> = None;
     let mut connected = false;
+    let mut crypt: Option<Arc<RwLock<FrameCrypt>>> = None;
     let start = Instant::now();
     let reason;
     'outer: loop {
@@ -232,7 +250,33 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
                     };
                     let _ = reply.send(r);
                 }
+                Ok(Cmd::SfuOffer(reply)) => {
+                    let mut api = rtc.sdp_api();
+                    mids.audio = Some(api.add_media(MediaKind::Audio, Direction::SendOnly, Some("tl".into()), Some("tl-a".into()), None));
+                    mids.video = Some(api.add_media(MediaKind::Video, Direction::SendOnly, Some("tl".into()), Some("tl-v".into()), None));
+                    mids.screen = Some(api.add_media(MediaKind::Video, Direction::SendOnly, Some("tl-screen".into()), Some("tl-s".into()), None));
+                    mids.seats = (0..SFU_SEATS).map(|_| [
+                        api.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None),
+                        api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None),
+                        api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None),
+                    ]).collect();
+                    match api.apply() {
+                        Some((offer, p)) => { pending = Some(p); let _ = reply.send(Ok(offer.to_sdp_string())); }
+                        None => { let _ = reply.send(Err("could not make an offer".into())); }
+                    }
+                }
+                Ok(Cmd::WantKeyframeFrom { seat, screen }) => {
+                    let mid = mids.seats.get(seat as usize).map(|g| g[if screen { 2 } else { 1 }]);
+                    if let Some(mut w) = mid.and_then(|m| rtc.writer(m)) {
+                        let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
+                    }
+                }
+                Ok(Cmd::Crypt(c)) => crypt = Some(c),
                 Ok(Cmd::Video { data, ts_us, screen }) => {
+                    let data = match &crypt {
+                        Some(c) => match c.read().unwrap_or_else(|e| e.into_inner()).encrypt(Kind::Video, &data) { Some(d) => d, None => continue },
+                        None => data,
+                    };
                     if let Some(w) = mids.video_for(screen).and_then(|m| rtc.writer(m)) {
                         let pt = w.payload_params().find(|p| p.spec().codec == Codec::Vp8).map(|p| p.pt());
                         if let Some(pt) = pt {
@@ -241,6 +285,10 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
                     }
                 }
                 Ok(Cmd::Audio { data, samples }) => {
+                    let data = match &crypt {
+                        Some(c) => match c.read().unwrap_or_else(|e| e.into_inner()).encrypt(Kind::Audio, &data) { Some(d) => d, None => continue },
+                        None => data,
+                    };
                     if let Some(w) = mids.audio.and_then(|m| rtc.writer(m)) {
                         let pt = w.payload_params().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt());
                         if let Some(pt) = pt {
@@ -284,12 +332,21 @@ fn run(mut rtc: Rtc, sock: UdpSocket, mut relay: Option<Relay>, rx: Receiver<Cmd
                         }
                     },
                     Event::MediaData(d) => {
-                        if Some(d.mid) == mids.video || Some(d.mid) == mids.screen {
+                        let open = |kind: Kind, data: &[u8]| -> Option<Vec<u8>> {
+                            match &crypt { Some(c) => c.read().unwrap_or_else(|e| e.into_inner()).decrypt(kind, data), None => Some(data.to_vec()) }
+                        };
+                        if let Some((seat, k)) = mids.seat_of(d.mid) {
+                            if k == 0 {
+                                if let Some(data) = open(Kind::Audio, &d.data) { let _ = ev.send(Ev::Audio { data, ts48: d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer(), seat: Some(seat) }); }
+                            } else if let Some(data) = open(Kind::Video, &d.data) {
+                                let _ = ev.send(Ev::Video { data, key: d.is_keyframe(), ts90: d.time.rebase(Frequency::NINETY_KHZ).numer(), screen: k == 2, seat: Some(seat) });
+                            }
+                        } else if Some(d.mid) == mids.video || Some(d.mid) == mids.screen {
                             let key = d.is_keyframe();
                             let screen = Some(d.mid) == mids.screen;
-                            let _ = ev.send(Ev::Video { data: d.data.to_vec(), key, ts90: d.time.rebase(Frequency::NINETY_KHZ).numer(), screen });
+                            if let Some(data) = open(Kind::Video, &d.data) { let _ = ev.send(Ev::Video { data, key, ts90: d.time.rebase(Frequency::NINETY_KHZ).numer(), screen, seat: None }); }
                         } else if Some(d.mid) == mids.audio {
-                            let _ = ev.send(Ev::Audio { data: d.data.to_vec(), ts48: d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer() });
+                            if let Some(data) = open(Kind::Audio, &d.data) { let _ = ev.send(Ev::Audio { data, ts48: d.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer(), seat: None }); }
                         }
                     }
                     Event::KeyframeRequest(k) => { let _ = ev.send(Ev::KeyframeWanted(Some(k.mid) == mids.screen)); }

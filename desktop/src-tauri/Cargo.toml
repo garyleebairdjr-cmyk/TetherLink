@@ -47,6 +47,8 @@ default = []
 custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
+# Tests only: the group-call server from tools/, run in process for the SFU tests.
+tetherlink-signal = { path = "../../tools/tetherlink-signal" }
 # Tests only: an independent TURN server (webrtc-rs, pure Rust, MIT/Apache-2.0) for the
 # forced-relay tests and examples/turn-test-server.rs. Never in the app.
 turn = "0.17"

@@ -5,7 +5,8 @@
 use super::{audio, rtc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{atomic::{AtomicU32, Ordering}, mpsc, Arc, Mutex};
+use std::sync::{atomic::{AtomicU32, AtomicU64, Ordering}, mpsc, Arc, Mutex, RwLock};
+use tetherlink_core::sframe::{self, FrameCrypt};
 use std::time::{Duration, Instant};
 use tetherlink_core::{pairing::b64, peer::Room, vlink::{room_from, Peers}};
 
@@ -34,6 +35,21 @@ struct Live {
     /** The other side does not show our camera now ("video.view"): send it no camera frames. */
     cam_paused: bool,
 }
+/// A group call through a group-call server: one session for everyone, frames encrypted end to end.
+struct SfuLive {
+    gen: u64,
+    net: rtc::Session,
+    /// Our number in the sound fan-out.
+    leg: u32,
+    up: bool,
+    crypt: Arc<RwLock<FrameCrypt>>,
+    epoch: Option<u32>,
+    /// Seat on the server -> the leg number the window knows that person's media by.
+    seat_legs: HashMap<u32, u32>,
+    /// Seat -> whose it is (from the room's seating plan).
+    seat_fp: HashMap<u32, String>,
+    shown: std::collections::HashSet<u32>,
+}
 /// The call's sound, shared by every leg: started with the first leg, stopped with the last.
 #[derive(Default)]
 struct SoundNow {
@@ -49,6 +65,8 @@ pub struct Engine {
     fan: audio::Fan,
     snd: Mutex<SoundNow>,
     next_leg: AtomicU32,
+    sfu: Mutex<Option<SfuLive>>,
+    sfu_gen: AtomicU64,
     /// Ports, STUN, TURN and the relay-only policy for the next call (from Settings).
     pub net: Mutex<rtc::NetCfg>,
     pub sound: Mutex<Sound>,
@@ -69,7 +87,7 @@ pub fn path_words(path: &str) -> &'static str {
 impl Engine {
     pub fn new(peers: Arc<Peers>, ui: Ui) -> Arc<Self> {
         Arc::new(Self { peers, ui, sink: Mutex::new(None), live: Arc::new(Mutex::new(HashMap::new())), fan: Default::default(), snd: Default::default(),
-            next_leg: AtomicU32::new(1), net: Mutex::new(rtc::NetCfg { ports: (47200, 47299), ..Default::default() }), sound: Mutex::new(Sound::None) })
+            next_leg: AtomicU32::new(1), sfu: Mutex::new(None), sfu_gen: AtomicU64::new(1), net: Mutex::new(rtc::NetCfg { ports: (47200, 47299), ..Default::default() }), sound: Mutex::new(Sound::None) })
     }
     pub fn set_sink(&self, s: Option<Sink>) {
         *lock(&self.sink) = s;
@@ -101,6 +119,7 @@ impl Engine {
                 }
             }
             ("vcall.ended", Some(room)) => self.stop(&room),
+            ("vconf", _) => self.conf_changed(&v["state"]),
             ("vcall.view", Some(room)) => {
                 let on = v["cam"] != false;
                 if let Some(l) = lock(&self.live).get_mut(&room) {
@@ -171,7 +190,7 @@ impl Engine {
                         (self.ui)(json!({"t":"vcall.path","room":r,"path":path,"words":path_words(&path)}));
                     }
                 }
-                rtc::Ev::Video { data, key, ts90, screen } => {
+                rtc::Ev::Video { data, key, ts90, screen, .. } => {
                     self.first(&room);
                     if let Some(s) = lock(&self.sink).clone() {
                         let mut f = Vec::with_capacity(data.len() + 13);
@@ -182,7 +201,7 @@ impl Engine {
                         s(f);
                     }
                 }
-                rtc::Ev::Audio { data, ts48 } => {
+                rtc::Ev::Audio { data, ts48, .. } => {
                     self.first(&room);
                     let s = lock(&self.snd);
                     if let Some(a) = &s.audio { a.received(leg, ts48, data); } else if let Some(t) = &s.tone { t.received(leg, ts48, data); }
@@ -250,6 +269,8 @@ impl Engine {
             live.up = true;
             live.net.tx.clone()
         };
+        // Through a group-call server, the legs carry only the call's messages.
+        if lock(&self.sfu).as_ref().is_some_and(|s| s.up) { return }
         lock(&self.fan).push((leg, tx));
         self.ensure_sound(room);
     }
@@ -285,7 +306,7 @@ impl Engine {
             if let Some(a) = &s.audio { a.forget(o.leg); a.gains.lock().unwrap_or_else(|e| e.into_inner()).remove(&o.leg); }
         }
         drop(old); // stops that leg's network thread
-        if empty {
+        if empty && lock(&self.sfu).is_none() {
             let s = std::mem::take(&mut *lock(&self.snd));
             drop(s); // stops the microphone and the speaker
         }
@@ -297,6 +318,10 @@ impl Engine {
     }
     /// One encoded frame from the webview's camera or screen encoder: to every leg that is up.
     pub fn frame(&self, data: Vec<u8>, ts_us: u64, screen: bool) {
+        if let Some(s) = lock(&self.sfu).as_ref().filter(|s| s.up) {
+            let _ = s.net.tx.send(rtc::Cmd::Video { data, ts_us, screen });
+            return;
+        }
         let l = lock(&self.live);
         for live in l.values().filter(|l| l.up && (screen || !l.cam_paused)) {
             let _ = live.net.tx.send(rtc::Cmd::Video { data: data.clone(), ts_us, screen });
@@ -304,6 +329,11 @@ impl Engine {
     }
     /// Ask for a keyframe from one leg (`leg`), or from all.
     pub fn want_keyframe(&self, screen: bool, leg: Option<u32>) {
+        if let Some(s) = lock(&self.sfu).as_ref() {
+            for (seat, l) in &s.seat_legs {
+                if leg.is_none_or(|x| x == *l) { let _ = s.net.tx.send(rtc::Cmd::WantKeyframeFrom { seat: *seat, screen }); }
+            }
+        }
         for live in lock(&self.live).values().filter(|l| leg.is_none_or(|x| x == l.leg)) {
             let _ = live.net.tx.send(rtc::Cmd::WantKeyframe(screen));
         }
@@ -341,6 +371,188 @@ impl Engine {
             if let Some(g) = gains { *a.gains.lock().unwrap_or_else(|e| e.into_inner()) = g; }
         }
     }
+    // ---- group calls through a group-call server ----
+
+    /// The room changed: join or leave the server, take the room's new key, follow the seats.
+    fn conf_changed(self: &Arc<Self>, st: &Value) {
+        if st.is_null() || st["mode"] != "sfu" || st["ended"] == true {
+            self.sfu_stop();
+            return;
+        }
+        if st["sfuReady"] == true && lock(&self.sfu).is_none() {
+            if let Err(e) = self.sfu_start() {
+                eprintln!("video: the group-call server could not be used: {e}");
+                (self.ui)(json!({"t":"vconf.note","words":format!("The group-call server could not be used: {e}")}));
+            }
+        }
+        self.sfu_key();
+        // Who sits where: each seated person is a "leg" for the window ("s:" and their key).
+        let seats: HashMap<u32, String> = st["seats"].as_object().map(|m| m.iter().filter_map(|(f, n)| Some((n.as_u64()? as u32, f.clone()))).collect()).unwrap_or_default();
+        let mut news = vec![];
+        let mut gone = vec![];
+        if let Some(s) = lock(&self.sfu).as_mut() {
+            for (seat, fp) in &seats {
+                if s.seat_fp.get(seat) != Some(fp) {
+                    if let Some(old) = s.seat_legs.remove(seat) { gone.push(old); }
+                    let leg = self.next_leg.fetch_add(1, Ordering::Relaxed);
+                    s.seat_legs.insert(*seat, leg);
+                    s.seat_fp.insert(*seat, fp.clone());
+                    news.push((fp.clone(), leg));
+                }
+            }
+            let left: Vec<u32> = s.seat_fp.keys().filter(|k| !seats.contains_key(k)).copied().collect();
+            for k in left {
+                s.seat_fp.remove(&k);
+                if let Some(old) = s.seat_legs.remove(&k) { gone.push(old); s.shown.remove(&old); }
+            }
+        }
+        let snd = lock(&self.snd);
+        for leg in gone { if let Some(a) = &snd.audio { a.forget(leg); } }
+        drop(snd);
+        for (fp, leg) in news { (self.ui)(json!({"t":"vcall.leg.id","room":format!("s:{fp}"),"leg":leg})); }
+    }
+    /// The room's current media key, for the frames' end-to-end encryption.
+    fn sfu_key(&self) {
+        let Some((id, epoch, key)) = self.peers.conf_key() else { return };
+        let crypt = {
+            let g = lock(&self.sfu);
+            match g.as_ref() { Some(s) if s.epoch != Some(epoch) => s.crypt.clone(), _ => return }
+        };
+        let k = sframe::frame_key(&key, &id, epoch);
+        crypt.write().unwrap_or_else(|e| e.into_inner()).set_key(epoch, &k);
+        if let Some(s) = lock(&self.sfu).as_mut() { s.epoch = Some(epoch); }
+    }
+    fn sfu_start(self: &Arc<Self>) -> Result<(), String> {
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| "no runtime".to_string())?;
+        let (tx, rx) = mpsc::channel();
+        let cfg = lock(&self.net).clone();
+        let net = rtc::start(&cfg, tx)?;
+        let crypt = Arc::new(RwLock::new(FrameCrypt::new()));
+        net.tx.send(rtc::Cmd::Crypt(crypt.clone())).map_err(|_| "the call is over")?;
+        let (otx, orx) = mpsc::channel();
+        net.tx.send(rtc::Cmd::SfuOffer(otx)).map_err(|_| "the call is over")?;
+        let gen = self.sfu_gen.fetch_add(1, Ordering::Relaxed);
+        let leg = self.next_leg.fetch_add(1, Ordering::Relaxed);
+        let ntx = net.tx.clone();
+        *lock(&self.sfu) = Some(SfuLive { gen, net, leg, up: false, crypt, epoch: None, seat_legs: HashMap::new(), seat_fp: HashMap::new(), shown: Default::default() });
+        let me = self.clone();
+        std::thread::Builder::new().name("tl-sfu-ev".into()).spawn(move || me.pump_sfu(gen, rx)).map_err(|e| e.to_string())?;
+        let me = self.clone();
+        std::thread::Builder::new().name("tl-sfu-join".into()).spawn(move || {
+            let r = orx.recv_timeout(Duration::from_secs(3)).map_err(|_| "the network side did not answer".to_string()).and_then(|r| r)
+                .and_then(|offer| handle.block_on(me.peers.sfu_join(offer)).map_err(|e| e.to_string()))
+                .and_then(|answer| {
+                    let (t, r) = mpsc::channel();
+                    ntx.send(rtc::Cmd::Remote(answer, t)).map_err(|_| "the call is over".to_string())?;
+                    r.recv_timeout(Duration::from_secs(3)).map_err(|_| "the network side did not answer".to_string())?
+                });
+            if let Err(e) = r {
+                eprintln!("video: could not join the group-call server: {e}");
+                (me.ui)(json!({"t":"vconf.note","words":format!("Could not join the group-call server: {e}")}));
+                if lock(&me.sfu).as_ref().is_some_and(|s| s.gen == gen) { me.sfu_stop(); }
+            }
+        }).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn sfu_stop(&self) {
+        let Some(old) = lock(&self.sfu).take() else { return };
+        lock(&self.fan).retain(|(l, _)| *l != old.leg);
+        {
+            let s = lock(&self.snd);
+            if let Some(a) = &s.audio { for l in old.seat_legs.values() { a.forget(*l); } }
+        }
+        drop(old);
+        if lock(&self.live).is_empty() {
+            let s = std::mem::take(&mut *lock(&self.snd));
+            drop(s);
+        } else {
+            // Back to the legs (a call that left the server keeps going person to person).
+            let legs: Vec<(u32, mpsc::Sender<rtc::Cmd>)> = lock(&self.live).values().filter(|l| l.up).map(|l| (l.leg, l.net.tx.clone())).collect();
+            let mut f = lock(&self.fan);
+            for (l, tx) in legs { if !f.iter().any(|(x, _)| *x == l) { f.push((l, tx)); } }
+        }
+    }
+    fn pump_sfu(self: Arc<Self>, gen: u64, rx: mpsc::Receiver<rtc::Ev>) {
+        let ours = |me: &Self| lock(&me.sfu).as_ref().is_some_and(|s| s.gen == gen);
+        let conf = self.peers.conf_key().map(|k| k.0).unwrap_or_default();
+        let r = b64(&conf);
+        while let Ok(ev) = rx.recv() {
+            if !ours(&self) { break }
+            match ev {
+                rtc::Ev::Connected(_) => {
+                    let (leg, tx, first) = {
+                        let mut g = lock(&self.sfu);
+                        let Some(s) = g.as_mut() else { break };
+                        let first = !s.up;
+                        s.up = true;
+                        (s.leg, s.net.tx.clone(), first)
+                    };
+                    if first {
+                        eprintln!("video: connected to the group-call server");
+                        // Media now goes only to the server.
+                        let mut f = lock(&self.fan);
+                        f.clear();
+                        f.push((leg, tx));
+                        drop(f);
+                        self.ensure_sound(&conf);
+                        (self.ui)(json!({"t":"vconf.sfu","state":"up","words":"Connected to the group-call server"}));
+                    }
+                }
+                rtc::Ev::Video { data, key, ts90, screen, seat: Some(seat) } => {
+                    let Some(leg) = self.seat_leg(seat) else { continue };
+                    if let Some(sink) = lock(&self.sink).clone() {
+                        let mut f = Vec::with_capacity(data.len() + 13);
+                        f.push(key as u8 | (screen as u8) << 1);
+                        f.extend_from_slice(&leg.to_be_bytes());
+                        f.extend_from_slice(&ts90.to_be_bytes());
+                        f.extend_from_slice(&data);
+                        sink(f);
+                    }
+                }
+                rtc::Ev::Audio { data, ts48, seat: Some(seat) } => {
+                    let Some(leg) = self.seat_leg(seat) else { continue };
+                    let s = lock(&self.snd);
+                    if let Some(a) = &s.audio { a.received(leg, ts48, data); } else if let Some(t) = &s.tone { t.received(leg, ts48, data); }
+                }
+                rtc::Ev::KeyframeWanted(screen) => (self.ui)(json!({"t":"vcall.keyframe","room":r,"conf":true,"screen":screen,"leg":0})),
+                rtc::Ev::Bitrate(b) => {
+                    let leg = lock(&self.sfu).as_ref().map(|s| s.leg).unwrap_or(0);
+                    (self.ui)(json!({"t":"vcall.bitrate","room":r,"conf":true,"bps":b,"leg":leg}));
+                }
+                rtc::Ev::Closed(why) => {
+                    if why != "stopped" {
+                        eprintln!("video: the group-call server connection closed: {why}");
+                        (self.ui)(json!({"t":"vconf.note","words":"The connection to the group-call server was lost."}));
+                        self.sfu_stop();
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    /// The window's leg number for a seat; the first media from it tells the window it is connected.
+    fn seat_leg(&self, seat: u32) -> Option<u32> {
+        let (leg, fp, first) = {
+            let mut g = lock(&self.sfu);
+            let s = g.as_mut()?;
+            let leg = *s.seat_legs.get(&seat)?;
+            let first = s.shown.insert(leg);
+            (leg, s.seat_fp.get(&seat).cloned().unwrap_or_default(), first)
+        };
+        if first { (self.ui)(json!({"t":"vcall.media","room":format!("s:{fp}"),"leg":leg,"connectMs":0})); }
+        Some(leg)
+    }
+    /// Whether media goes through a group-call server now.
+    #[cfg(test)]
+    pub fn via_server(&self) -> bool {
+        lock(&self.sfu).as_ref().is_some_and(|s| s.up)
+    }
+    #[cfg(test)]
+    pub fn seat_legs(&self) -> HashMap<String, u32> {
+        lock(&self.sfu).as_ref().map(|s| s.seat_legs.iter().filter_map(|(seat, l)| Some((s.seat_fp.get(seat)?.clone(), *l))).collect()).unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub fn in_call(&self) -> bool {
         !lock(&self.live).is_empty()
@@ -610,6 +822,160 @@ mod tests {
         assert_eq!(c.engine.tone_heard(), 0, "and hears nothing");
         h.peers.conf_end().unwrap();
         for s in all.iter().take(3) { eventually("everyone let go", || !s.engine.in_call()).await; }
+    }
+
+    /// A group-call server on this computer: the signaling server with `--sfu`, in process.
+    async fn sfu_server(secret: &[u8]) -> (String, Arc<tetherlink_signal::sfu::Sfu>) {
+        use tetherlink_core::signal::{Server, ServerOptions};
+        let srv = Server::new(tetherlink_core::identity::Identity::generate().unwrap(), ServerOptions::default());
+        let sfu = tetherlink_signal::sfu::Sfu::start("127.0.0.1:0", None, secret.to_vec()).unwrap();
+        *srv.sfu.lock().unwrap() = Some(sfu.clone());
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("127.0.0.1:{}/{}", l.local_addr().unwrap().port(), b64(&srv.fingerprint()));
+        tokio::spawn(srv.run(l));
+        (url, sfu)
+    }
+    /// Sets up a group call of `n` installs hosted by the first, through a group-call server.
+    async fn sfu_call(n: usize, secret: &[u8]) -> (Vec<Side>, Arc<tetherlink_signal::sfu::Sfu>) {
+        let (url, sfu) = sfu_server(secret).await;
+        let mut all = vec![side("Host laptop").await];
+        for i in 1..n { all.push(side(&format!("Laptop {i}")).await); }
+        for o in &all[1..] {
+            let q = all[0].peers.open_pairing();
+            o.peers.pair_qr(&q).await.unwrap();
+        }
+        let h = &all[0];
+        h.peers.set_sfu(Some((url, secret.to_vec())));
+        h.peers.conf_start(None).unwrap();
+        // Straight to the server, before anyone joins: nobody sets up legs with anyone but the host.
+        h.peers.conf_use_sfu().unwrap();
+        for o in &all[1..] {
+            let mut ev = o.peers.events();
+            h.peers.conf_invite(&o.peers.hub.identity.fingerprint()).await.unwrap();
+            let ring = until(&mut ev, "vcall.incoming").await;
+            o.engine.accept(room_from(ring["room"].as_str().unwrap()).unwrap(), false).unwrap();
+        }
+        for s in &all {
+            eventually("everyone is on the group-call server and sees everyone else", || s.engine.via_server() && s.engine.seat_legs().len() == n - 1).await;
+        }
+        (all, sfu)
+    }
+    /// Sends `rounds` numbered synthetic pictures from everyone in `who`; install i's carry 10*(i+1)+k.
+    async fn send_round(all: &[&Side], rounds: u8) {
+        for k in 1..=rounds {
+            for (i, s) in all.iter().enumerate() {
+                s.engine.frame(frame(10 * (i as u8 + 1) + (k % 10), k == 1), k as u64 * 40_000, false);
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    /// Acceptance test (Phase 4, group-call server): three installs through the SFU with frame
+    /// encryption. Everyone gets everyone's pictures and sound on that person's seat. Every frame
+    /// the server forwards is recorded there: none carries the picture in clear, none opens with
+    /// another key, and they open with the room's key (so it is the real thing). The host removes
+    /// one: the room gets a new key, the server drops them, and frames under the new key do not
+    /// open with the key they had.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn three_through_the_group_call_server_and_the_server_cannot_read_the_frames() {
+        let secret = b"CHANGE_ME-not-a-real-secret-only-for-tests";
+        let (all, sfu) = sfu_call(3, secret).await;
+        let (rec_tx, rec) = std::sync::mpsc::channel();
+        *sfu.record.lock().unwrap() = Some(rec_tx);
+        let sides: Vec<&Side> = all.iter().collect();
+        for s in &sides { while s.frames.try_recv().is_ok() {} }
+        send_round(&sides, 25).await;
+        let fps: Vec<String> = sides.iter().map(|s| b64(&s.peers.hub.identity.fingerprint())).collect();
+        for (i, s) in sides.iter().enumerate() {
+            let got: Vec<Vec<u8>> = s.frames.try_iter().collect();
+            let legs = s.engine.seat_legs();
+            for (j, fp) in fps.iter().enumerate().filter(|(j, _)| *j != i) {
+                let leg = legs[fp];
+                let from: Vec<u8> = got.iter().filter(|f| u32::from_be_bytes(f[1..5].try_into().unwrap()) == leg).map(|f| f[24]).collect();
+                assert!(from.len() >= 15, "install {i} got {} pictures from install {j}", from.len());
+                assert!(from.iter().all(|&x| x / 10 == j as u8 + 1), "each seat carries only its own person's pictures: {from:?}");
+            }
+            let heard = s.engine.tone_heard_from();
+            assert_eq!(heard.values().filter(|&&n| n > 20).count(), 2, "install {i} hears two people: {heard:?}");
+        }
+        // What the server saw.
+        let seen: Vec<Vec<u8>> = rec.try_iter().collect();
+        assert!(seen.len() >= 3 * 20, "the server forwarded {} pictures", seen.len());
+        let (id, epoch, key) = all[0].peers.conf_key().unwrap();
+        let mut right = FrameCrypt::new();
+        right.set_key(epoch, &sframe::frame_key(&key, &id, epoch));
+        let mut wrong = FrameCrypt::new();
+        wrong.set_key(epoch, &sframe::frame_key(&[0x5a; 32], &id, epoch));
+        let mut opened = 0;
+        for f in &seen {
+            // The picture's bytes (2500 copies of one number) never appear in clear.
+            assert!(!f.windows(16).any(|w| w.iter().all(|&b| b == w[0]) && (11..=39).contains(&w[0])), "a frame on the server carries the picture in clear");
+            assert!(wrong.decrypt(sframe::Kind::Video, f).is_none(), "a frame opens with a key that is not the room's");
+            if let Some(p) = right.decrypt(sframe::Kind::Video, f) {
+                assert_eq!(p.len(), 2510);
+                opened += 1;
+            }
+        }
+        assert_eq!(opened, seen.len(), "every frame opens with the room's key");
+        // The host removes install 2.
+        let gone = &all[2];
+        let gone_fp = gone.peers.hub.identity.fingerprint();
+        let old = right;
+        all[0].peers.conf_remove(&gone_fp).unwrap();
+        eventually("the removed one is out of the call", || gone.peers.conf_key().is_none()).await;
+        for s in &sides[..2] {
+            eventually("a new key and one other person left", || s.peers.conf_key().is_some_and(|k| k.1 == epoch + 1) && s.engine.seat_legs().len() == 1).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while rec.try_recv().is_ok() {}
+        for s in &sides { while s.frames.try_recv().is_ok() {} }
+        send_round(&sides[..2], 15).await;
+        let after: Vec<Vec<u8>> = rec.try_iter().collect();
+        assert!(after.len() >= 2 * 10, "still forwarding for the two left: {}", after.len());
+        assert!(after.iter().all(|f| old.decrypt(sframe::Kind::Video, f).is_none()), "the removed one's key opens nothing sent after the removal");
+        assert!(after.iter().all(|f| *f.last().unwrap() == ((epoch + 1) % 256) as u8), "all under the new key");
+        assert_eq!(gone.frames.try_iter().count(), 0, "the removed one receives nothing");
+        for (i, s) in sides[..2].iter().enumerate() {
+            let n = s.frames.try_iter().filter(|f| f[24] / 10 == (1 - i) as u8 + 1).count();
+            assert!(n >= 10, "install {i} still gets the other's pictures: {n}");
+        }
+        all[0].peers.conf_end().unwrap();
+    }
+
+    /// The tested maximum (docs/LIMITS.md): eight installs, every seat of the server taken, all
+    /// sending pictures and sound at once on this one computer; a ninth is refused by the room.
+    /// Heavy, so not in the default run: `cargo test -- --ignored eight_`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[ignore]
+    async fn eight_through_the_group_call_server_is_the_most_and_a_ninth_is_refused() {
+        let (all, sfu) = sfu_call(8, b"CHANGE_ME-not-a-real-secret-only-for-tests").await;
+        let sides: Vec<&Side> = all.iter().collect();
+        for s in &sides { while s.frames.try_recv().is_ok() {} }
+        send_round(&sides, 25).await;
+        let fps: Vec<String> = sides.iter().map(|s| b64(&s.peers.hub.identity.fingerprint())).collect();
+        let mut least = usize::MAX;
+        for (i, s) in sides.iter().enumerate() {
+            let got: Vec<Vec<u8>> = s.frames.try_iter().collect();
+            let legs = s.engine.seat_legs();
+            for (j, fp) in fps.iter().enumerate().filter(|(j, _)| *j != i) {
+                let from: Vec<u8> = got.iter().filter(|f| u32::from_be_bytes(f[1..5].try_into().unwrap()) == legs[fp]).map(|f| f[24]).collect();
+                assert!(from.iter().all(|&x| x / 10 == j as u8 + 1));
+                least = least.min(from.len());
+            }
+            // (A few packets may come on the leg to the host before the server takes over.)
+            let heard = s.engine.tone_heard_from().values().filter(|&&n| n > 20).count();
+            assert_eq!(heard, 7, "install {i} hears seven people: {:?}", s.engine.tone_heard_from());
+        }
+        eprintln!("eight through the server: the fewest pictures any install got from any other was {least} of 25; {} forwarded",
+            sfu.counters.frames.load(Ordering::Relaxed));
+        assert!(least >= 15, "fewest pictures from one person: {least}");
+        let ninth = side("Laptop 9").await;
+        let q = all[0].peers.open_pairing();
+        ninth.peers.pair_qr(&q).await.unwrap();
+        let e = all[0].peers.conf_invite(&ninth.peers.hub.identity.fingerprint()).await.unwrap_err().to_string();
+        assert!(e.contains("full"), "{e}");
+        all[0].peers.conf_end().unwrap();
     }
 
     #[tokio::test]
