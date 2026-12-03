@@ -241,6 +241,20 @@ impl Engine {
     pub fn mic_db(&self) -> Option<f32> {
         lock(&self.live).as_ref().and_then(|l| l.audio.as_ref().map(|a| audio::level_db(&a.mic_level)))
     }
+    /// The microphone or speaker was changed during the call: open the new ones.
+    pub fn sound_again(&self) {
+        let room = {
+            let mut l = lock(&self.live);
+            let Some(live) = l.as_mut() else { return };
+            let muted = live.audio.as_ref().map(|a| a.muted.load(Ordering::Relaxed));
+            drop(live.audio.take());
+            (live.room, muted)
+        };
+        self.start_sound(&room.0);
+        if let (Some(m), Some(l)) = (room.1, lock(&self.live).as_ref()) {
+            if let Some(a) = &l.audio { a.muted.store(m, Ordering::Relaxed); }
+        }
+    }
     pub fn in_call(&self) -> bool {
         lock(&self.live).is_some()
     }

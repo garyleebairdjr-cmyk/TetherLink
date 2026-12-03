@@ -12,6 +12,9 @@
   import CallBar from './CallBar.svelte'
   import BtCalls from './BtCalls.svelte'
   import Icon from './Icon.svelte'
+  import Video from './Video.svelte'
+  import VideoCall from './VideoCall.svelte'
+  import { vc, videoEvent, loadVideo, selftest } from './video.svelte.js'
   import { demo } from './backend.js'
   // A reminder that this is the fictional phone, in development builds only and never in screenshots.
   const demoTag = demo && import.meta.env.DEV && !new URLSearchParams(location.search).has('shots')
@@ -19,9 +22,10 @@
   let chats = $state()
   const unread = $derived(app.threads.reduce((n, t) => n + (t.unread > 0 ? 1 : 0), 0))
   const busy = $derived(app.status.call?.state === 'ringing' || app.status.call?.state === 'active')
-  const nav = $derived([['chats', 'Chats', 'chat', unread], ['calls', 'Calls', 'phone', 0], ['contacts', 'Contacts', 'people', 0], ['notifs', 'Notifications', 'bell', app.status.notifs.length]])
+  const nav = $derived([['chats', 'Chats', 'chat', unread], ['calls', 'Calls', 'phone', 0], ['contacts', 'Contacts', 'people', 0], ['video', 'Video', 'video', vc.incoming ? 1 : 0], ['notifs', 'Notifications', 'bell', app.status.notifs.length]])
   const go = (v) => (v === 'calls' ? openCalls() : (app.view = v))
-  const pairing = $derived(app.pairStep || app.code || (!app.status.peer && app.view !== 'settings'))
+  // Video calls need no phone, so that view stays reachable before one is paired.
+  const pairing = $derived(app.pairStep || app.code || (!app.status.peer && !['settings', 'video'].includes(app.view)))
 
   function keys(e) {
     if (e.key === 'Escape' && app.ask) { app.ask.done(false); return }
@@ -33,10 +37,11 @@
     else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); chats?.step(e.key === 'ArrowDown' ? 1 : -1) }
     else if (e.key === 'Escape' && app.view !== 'chats') app.view = 'chats'
   }
-  onMount(() => { loadLocal() })
+  onMount(() => { loadLocal(); loadVideo().then(selftest) })
   onMount(() => start((e) => {
     chats?.event(e)
     peopleEvent(e)
+    videoEvent(e)
     if (e.t === 'open') {
       const t = app.threads.find((t) => t.id === e.thread)
       // A phone notification goes where its best link goes, such as its chat.
@@ -60,12 +65,14 @@
   {#if pairing}<Pair />
   {:else if app.view === 'calls'}<Calls />
   {:else if app.view === 'contacts'}<Contacts />
+  {:else if app.view === 'video'}<Video />
   {:else if app.view === 'notifs'}<Notifs />
   {:else if app.view === 'settings'}<Settings />{/if}
   <!-- Kept alive so a draft survives switching views. -->
   <div class="chats" hidden={pairing || !['chats', 'new'].includes(app.view)}><Chats bind:this={chats} /></div>
 </main>
 <ContactCard />
+<VideoCall />
 {#if demoTag}<div class="demotag" title="Fictional data. Remove ?demo, or start without --demo, for the real phone.">Demo</div>{/if}
 {#if app.ask}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label={app.ask.text}><p>{app.ask.text}</p><div><button onclick={() => app.ask.done(false)}>Cancel</button><button class="danger" onclick={() => app.ask.done(true)}>{app.ask.yes}</button></div></div></div>{/if}
 {#if app.bt?.code}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label="Bluetooth pairing code"><p><b>{app.bt.name || 'A device'}</b> wants to pair by Bluetooth. Does it show this code?</p><p class="btcode">{app.bt.code.slice(0, 3)} {app.bt.code.slice(3)}</p><div><button onclick={() => btAnswer(false)}>No, cancel</button><button class="primary" onclick={() => btAnswer(true)}>They match</button></div></div></div>{/if}

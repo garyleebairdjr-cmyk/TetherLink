@@ -1,0 +1,231 @@
+//! What the window can ask about video calls: contacts, pairing, calls, and (on Linux) the
+//! encoded frames between the webview and the call's network side.
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tauri::{ipc::Request, AppHandle, Manager, State};
+use tetherlink_core::{pairing::{b64, unb64_32}, peer, vlink::{room_from, Peers}};
+
+pub struct Video {
+    pub peers: Arc<Peers>,
+    #[cfg(target_os = "linux")]
+    pub engine: Arc<super::engine::Engine>,
+    /// Announces this computer nearby while its pairing window is open.
+    pub mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
+    pub port: Mutex<u16>,
+    pub listen_error: Mutex<String>,
+}
+type V<'a> = State<'a, Video>;
+type Res<T> = Result<T, String>;
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn parse_fp(s: &str) -> Res<[u8; 32]> {
+    unb64_32(s).map_err(|_| "Unknown contact".to_string())
+}
+fn parse_room(s: &str) -> Res<peer::Room> {
+    room_from(s).ok_or_else(|| "Unknown call".to_string())
+}
+
+/// "native" where the call's network side runs in Rust (Linux), "browser" where the webview's own
+/// WebRTC does it (Windows, macOS).
+pub fn engine_kind() -> &'static str {
+    if cfg!(target_os = "linux") { "native" } else { "browser" }
+}
+
+#[tauri::command]
+pub fn vc_info(v: V, s: State<crate::Settings>) -> Value {
+    let me = v.peers.hub.identity.fingerprint();
+    let c = s.cfg.borrow().clone();
+    json!({"engine": engine_kind(), "short": peer::short_fp(&me), "port": *lock(&v.port), "error": *lock(&v.listen_error),
+           "addrs": *lock(&v.peers.addrs), "pairing": v.peers.pairing_open(), "e2ee": c.video_e2ee, "startCamera": c.video_start_camera,
+           "camera": c.video_camera, "maxRes": c.video_max_res, "fakeMedia": fake_media(), "selftest": selftest()})
+}
+/// Two copies on one computer and tests use a test pattern and a tone, never the camera or microphone.
+pub fn fake_media() -> bool {
+    std::env::var_os("TETHERLINK_FAKE_MEDIA").is_some_and(|v| v == "1")
+}
+/// Debug builds only, and only with the test pattern: TETHERLINK_SELFTEST=callee, or caller:ADDRESS,
+/// makes the window pair, call and answer by itself, then print what it measured (docs/TESTING.md).
+pub fn selftest() -> Option<String> {
+    if !cfg!(debug_assertions) || !fake_media() { return None }
+    std::env::var("TETHERLINK_SELFTEST").ok().filter(|s| s == "callee" || s.starts_with("caller:"))
+}
+#[tauri::command]
+pub fn vc_selftest_report(report: Value) {
+    if selftest().is_some() {
+        println!("SELFTEST {report}");
+    }
+}
+#[tauri::command]
+pub fn vc_contacts(v: V) -> Value {
+    v.peers.contacts()
+}
+#[tauri::command]
+pub fn vc_calls(v: V) -> Value {
+    let names: std::collections::HashMap<String, String> = v.peers.hub.store().vcontacts().unwrap_or_default().into_iter().map(|c| (c.fp, c.name)).collect();
+    json!(v.peers.hub.store().vcalls().unwrap_or_default().into_iter().take(50).map(|(f, start, end, dir, kind, result)| {
+        json!({"fp": f, "name": names.get(&f).cloned().unwrap_or_else(|| "Removed contact".into()), "start": start, "end": end, "dir": dir, "kind": kind, "result": result})
+    }).collect::<Vec<_>>())
+}
+#[tauri::command]
+pub fn vc_rename(v: V, fp: String, name: String) -> Res<()> {
+    v.peers.rename(&parse_fp(&fp)?, &name).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn vc_verify(v: V, fp: String, yes: bool) -> Res<()> {
+    v.peers.set_verified(&parse_fp(&fp)?, yes).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn vc_remove(v: V, fp: String) -> Res<()> {
+    v.peers.remove(&parse_fp(&fp)?).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn vc_pair_open(v: V) -> Res<Value> {
+    let link = v.peers.open_pairing();
+    *lock(&v.mdns) = crate::lan::announce_as(crate::lan::PEER_SERVICE, *lock(&v.port));
+    let svg = qrcode::QrCode::new(link.as_bytes()).map_err(|e| e.to_string())?.render::<qrcode::render::svg::Color>().min_dimensions(260, 260).build();
+    Ok(json!({"qr": format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)), "link": link, "addrs": *lock(&v.peers.addrs)}))
+}
+#[tauri::command]
+pub fn vc_pair_close(v: V) {
+    v.peers.close_pairing();
+    if let Some(d) = lock(&v.mdns).take() {
+        let _ = d.shutdown();
+    }
+}
+#[tauri::command]
+pub fn vc_pair_answer(v: V, yes: bool) {
+    v.peers.answer_code(yes)
+}
+/// The other install's pairing link (pasted, or read from its QR code).
+#[tauri::command(async)]
+pub async fn vc_pair_link(v: V<'_>, text: String) -> Res<String> {
+    v.peers.pair_qr(text.trim()).await.map_err(|e| e.to_string())
+}
+/// Pairs with the install at `addr` by comparing a six-digit code on both screens.
+#[tauri::command(async)]
+pub async fn vc_pair_code(v: V<'_>, addr: String) -> Res<String> {
+    let addr = if addr.contains(':') { addr } else { format!("{}:{}", addr.trim(), tetherlink_core::vlink::DEFAULT_PEER_PORT) };
+    v.peers.pair_code_with(addr.trim()).await.map_err(|e| e.to_string())
+}
+/// Installs nearby whose pairing window is open, with the name each one shows.
+#[tauri::command(async)]
+pub async fn vc_nearby(v: V<'_>) -> Res<Value> {
+    let mine = lock(&v.peers.addrs).clone();
+    let mut out = vec![];
+    for a in crate::lan::browse_peers(3).await {
+        if mine.contains(&a) { continue }
+        if let Some(name) = v.peers.who(&a).await {
+            out.push(json!({"addr": a, "name": name}));
+        }
+    }
+    Ok(json!(out))
+}
+#[tauri::command(async)]
+pub async fn vc_call(v: V<'_>, fp: String, kind: String) -> Res<String> {
+    v.peers.call(&parse_fp(&fp)?, &kind).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn vc_accept(v: V, room: String, audio_only: bool) -> Res<()> {
+    let r = parse_room(&room)?;
+    #[cfg(target_os = "linux")]
+    return v.engine.accept(r, audio_only);
+    #[cfg(not(target_os = "linux"))]
+    if v.peers.accept(&r, audio_only) { Ok(()) } else { Err("The call is no longer there.".into()) }
+}
+#[tauri::command]
+pub fn vc_decline(v: V, room: String) -> Res<()> {
+    v.peers.decline(&parse_room(&room)?);
+    Ok(())
+}
+#[tauri::command]
+pub fn vc_hangup(v: V, room: String) -> Res<()> {
+    v.peers.hangup(&parse_room(&room)?);
+    Ok(())
+}
+/// Browser engine: our offer or answer, to be bound to this install's identity and sent.
+#[tauri::command]
+pub fn vc_sdp(v: V, room: String, sdp: String) -> Res<()> {
+    v.peers.send_sdp(&parse_room(&room)?, &sdp).map_err(|e| e.to_string())
+}
+/// Trickled candidates (browser engine) and camera, microphone and sharing state (both engines).
+#[tauri::command]
+pub fn vc_extra(v: V, room: String, body: Value) -> Res<()> {
+    v.peers.send_extra(&parse_room(&room)?, body).then_some(()).ok_or_else(|| "The call is over.".into())
+}
+#[tauri::command]
+pub fn vc_media_up(v: V, room: String) -> Res<()> {
+    v.peers.media_up(&parse_room(&room)?);
+    Ok(())
+}
+#[tauri::command]
+pub fn vc_mute(_v: V, on: bool) {
+    #[cfg(target_os = "linux")]
+    _v.engine.mute(on);
+    let _ = on;
+}
+#[tauri::command(async)]
+pub fn vc_sound_again(_v: V) {
+    #[cfg(target_os = "linux")]
+    _v.engine.sound_again();
+}
+#[tauri::command]
+pub fn vc_level(_v: V) -> Option<f32> {
+    #[cfg(target_os = "linux")]
+    return _v.engine.mic_db();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+/// One encoded VP8 frame from the webview, as raw bytes; header x-ts is its time in microseconds.
+#[tauri::command]
+pub fn vc_frame(_v: V, request: Request) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("expected raw bytes".into()) };
+    let _ts: u64 = request.headers().get("x-ts").and_then(|h| h.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(0);
+    #[cfg(target_os = "linux")]
+    _v.engine.frame(data.clone(), _ts);
+    let _ = data;
+    Ok(())
+}
+#[tauri::command]
+pub fn vc_keyframe(_v: V) {
+    #[cfg(target_os = "linux")]
+    _v.engine.want_keyframe();
+}
+/// Where the other side's encoded frames go: 1 byte keyframe flag, 8 bytes RTP time (90 kHz), the frame.
+#[tauri::command]
+pub fn vc_subscribe(_v: V, channel: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>) {
+    #[cfg(target_os = "linux")]
+    _v.engine.set_sink(Some(Arc::new(move |f| { let _ = channel.send(tauri::ipc::InvokeResponseBody::Raw(f)); })));
+    #[cfg(not(target_os = "linux"))]
+    let _ = channel;
+}
+
+/// Starts listening for contacts and follows their events. Called once at startup.
+pub fn start(app: &AppHandle, peers: Arc<Peers>, port: u16) {
+    let v = app.state::<Video>();
+    *lock(&v.port) = port;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let v = handle.state::<Video>();
+        match crate::lan::bind(port).await {
+            Ok(l) => {
+                *lock(&v.peers.addrs) = crate::lan::addresses(port);
+                tauri::async_runtime::spawn(peers.clone().run(l));
+            }
+            Err(e) => {
+                eprintln!("video: {e}");
+                *lock(&v.listen_error) = e;
+            }
+        }
+    });
+    // Addresses change when Wi-Fi does.
+    let p2 = app.state::<Video>().peers.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let now = crate::lan::addresses(port);
+            if !now.is_empty() { *lock(&p2.addrs) = now; }
+        }
+    });
+}

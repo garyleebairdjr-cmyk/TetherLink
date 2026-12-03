@@ -96,7 +96,7 @@ async fn a_full_call_setup_with_bound_sdp() {
     let room = b.call(&fp(&a), "video").await.unwrap();
     let inc = until(&mut ea, "vcall.incoming").await;
     assert_eq!((inc["name"].as_str(), inc["kind"].as_str(), inc["room"].as_str()), (Some("Laptop B"), Some("video"), Some(room.as_str())));
-    until(&mut eb, "vcall.state").await; // connecting
+    until(&mut eb, "vcall.progress").await; // connecting
     let r = room_from(&room).unwrap();
     // Media may not start before the user answers: an early offer is ignored.
     assert!(a.accept(&r, false));

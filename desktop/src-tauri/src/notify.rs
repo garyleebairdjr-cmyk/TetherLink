@@ -75,6 +75,59 @@ fn toast(app: &AppHandle, title: String, body: String, open: Value, mute: bool) 
     });
 }
 
+static VCALL_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// A video or audio call from a contact: a notification that rings until it is answered or ends.
+pub fn video(app: &AppHandle, v: &Value) {
+    let t = v["t"].as_str().unwrap_or("").to_string();
+    if !["vcall.incoming", "vcall.ended", "vcall.media"].contains(&t.as_str()) {
+        return;
+    }
+    let cfg = app.state::<crate::Settings>().cfg.borrow().clone();
+    let (app, v) = (app.clone(), v.clone());
+    std::thread::spawn(move || {
+        let mut n = Notification::new();
+        n.appname("Tether Link").icon("tether-link");
+        let id = VCALL_ID.load(Ordering::SeqCst);
+        if t != "vcall.incoming" {
+            if id != 0 {
+                VCALL_ID.store(0, Ordering::SeqCst);
+                #[cfg(target_os = "linux")]
+                n.id(id);
+                sound(&mut n, alert_sound(true, "ended"));
+                let _ = n.summary(if t == "vcall.media" { "Call answered" } else { v["words"].as_str().unwrap_or("Call ended") }).timeout(3000).show();
+            }
+            return;
+        }
+        let who = if cfg.hide_content { "A contact".to_string() } else { plain(v["name"].as_str().unwrap_or("A contact")) };
+        let video = v["kind"] != "audio";
+        n.summary(if video { "Incoming video call" } else { "Incoming audio call" }).body(&who).timeout(0);
+        sound(&mut n, alert_sound(cfg.mute_sounds, "ringing"));
+        #[cfg(target_os = "linux")]
+        {
+            if video { n.action("video", "Answer"); }
+            n.action("audio", if video { "Answer audio only" } else { "Answer" }).action("decline", "Decline").action("default", "Open");
+            n.urgency(notify_rust::Urgency::Critical);
+            if let Ok(h) = n.show() {
+                let mine = h.id();
+                VCALL_ID.store(mine, Ordering::SeqCst);
+                let room = v["room"].as_str().unwrap_or("").to_string();
+                h.wait_for_action(|a| {
+                    if VCALL_ID.load(Ordering::SeqCst) != mine && a != "default" { return }
+                    crate::show(&app);
+                    // The window takes it from here, so the camera starts where the user can see it.
+                    if a == "video" || a == "audio" || a == "decline" {
+                        let _ = app.emit("hub", json!({"t":"vcall.answer.ui","room":room,"how":a}));
+                    }
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (n.show(), app);
+        }
+    });
+}
+
 fn call(app: &AppHandle, hub: &Arc<Hub>, v: &Value, mute: bool) {
     let who = ["name", "number"].iter().filter_map(|k| v[*k].as_str()).find(|s| !s.is_empty()).unwrap_or("Unknown number").to_string();
     let (app, hub, state) = (app.clone(), hub.clone(), v["state"].as_str().unwrap_or("").to_string());

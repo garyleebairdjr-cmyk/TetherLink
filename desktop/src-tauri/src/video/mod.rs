@@ -5,3 +5,4 @@ pub mod rtc;
 pub mod audio;
 #[cfg(target_os = "linux")]
 pub mod engine;
+pub mod cmds;

@@ -146,6 +146,7 @@ fn apply_config(app: &AppHandle, s: &Settings, h: &Hub, config: config::Config) 
         h.request(json!({"t":"addrs","addrs":lan::addresses(config.port)}));
     }
     backup::snapshot(&s.dir, &config, &app.package_info().version.to_string(), now_ms());
+    video_config(app, &config);
     s.cfg.send_replace(config);
     // A new rule applies to what is already on the phone.
     tidy(app, h);
@@ -840,27 +841,124 @@ fn run_demo() {
         });
 }
 
+/// The name of an extra copy, from TETHERLINK_INSTANCE: letters and digits only.
+fn instance() -> Option<String> {
+    let n = std::env::var("TETHERLINK_INSTANCE").ok()?;
+    (!n.is_empty() && n.len() <= 20 && n.chars().all(|c| c.is_ascii_alphanumeric())).then_some(n)
+}
+
+/// Contacts, pairing and calls between Tether Link installs (docs/VIDEO_DESIGN.md).
+fn start_video(app: &AppHandle, hub: &Arc<Hub>) {
+    let peers = tetherlink_core::vlink::Peers::new(hub.clone());
+    let cfg = app.state::<Settings>().cfg.borrow().clone();
+    #[cfg(target_os = "linux")]
+    let engine = {
+        let h = app.clone();
+        video::engine::Engine::new(peers.clone(), Arc::new(move |v| { let _ = h.emit("hub", v); }))
+    };
+    app.manage(video::cmds::Video {
+        peers: peers.clone(),
+        #[cfg(target_os = "linux")]
+        engine,
+        mdns: Default::default(),
+        port: Default::default(),
+        listen_error: Default::default(),
+    });
+    video_config(app, &cfg);
+    // A second copy on this computer takes the port after the usual one unless told otherwise.
+    let port = std::env::var("TETHERLINK_PEER_PORT").ok().and_then(|p| p.parse().ok())
+        .unwrap_or(if instance().is_some() { cfg.peer_port + 1 } else { cfg.peer_port });
+    video::cmds::start(app, peers.clone(), port);
+    let handle = app.clone();
+    let mut events = peers.events();
+    tauri::async_runtime::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match events.recv().await {
+                Ok(v) => {
+                    #[cfg(target_os = "linux")]
+                    handle.state::<video::cmds::Video>().engine.on_event(&v);
+                    if v["t"] == "vcall.incoming" {
+                        show(&handle);
+                    }
+                    notify::video(&handle, &v);
+                    let _ = handle.emit("hub", v);
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+/// Settings that the running video-call side follows at once.
+fn video_config(app: &AppHandle, c: &config::Config) {
+    let Some(v) = app.try_state::<video::cmds::Video>() else { return };
+    v.peers.log_unknown.store(c.log_unknown_callers, Ordering::SeqCst);
+    #[cfg(target_os = "linux")]
+    {
+        *v.engine.ports.lock().unwrap_or_else(|e| e.into_inner()) = (c.ice_port_min, c.ice_port_max);
+        *v.engine.sound.lock().unwrap_or_else(|e| e.into_inner()) =
+            if video::cmds::fake_media() { video::engine::Sound::Synthetic } else { video::engine::Sound::Real(call_opts(c)) };
+    }
+}
+/// WebKitGTK keeps the camera off unless asked, and asks the app before each use. The window only
+/// ever shows Tether Link's own pages, so the camera is allowed; the microphone is not, because
+/// call sound goes through this program's own echo canceller instead.
+#[cfg(target_os = "linux")]
+fn camera_in_webview(win: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let fake = video::cmds::fake_media();
+    win.with_webview(move |wv| {
+        use webkit2gtk::{glib::prelude::{Cast, ObjectExt}, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+        let v = wv.inner();
+        if let Some(s) = WebViewExt::settings(&v) {
+            s.set_enable_media_stream(true);
+            s.set_enable_mock_capture_devices(fake);
+        }
+        v.connect_permission_request(move |_, req| {
+            match req.downcast_ref::<UserMediaPermissionRequest>() {
+                Some(m) if m.is_for_video_device() && !m.is_for_audio_device() => req.allow(),
+                _ if req.is::<webkit2gtk::DeviceInfoPermissionRequest>() => req.allow(),
+                _ => req.deny(),
+            }
+            true
+        });
+    })
+}
+
 fn main() {
     if demo_requested() {
         return run_demo();
     }
-    tauri::Builder::default()
-        // A second launch shows the window, or quits the running copy when asked to, as the launcher's Quit does.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app.clone()) } else { show(app) }))
+    let mut builder = tauri::Builder::default();
+    // A second launch shows the window, or quits the running copy when asked to, as the launcher's Quit does.
+    // A named extra copy (TETHERLINK_INSTANCE, for trying video calls on one computer) runs beside it.
+    if instance().is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app.clone()) } else { show(app) }));
+    }
+    builder
         .invoke_handler(tauri::generate_handler![
             status, threads, messages, older, send, dismiss, notif_reply, notif_dismiss, notif_dismiss_all, notif_open, notif_used, notif_patterns, notif_patterns_clear,
             settings_export, settings_import, backups_list, backup_restore, open_on_phone,
             bt_settings_on_phone, quit, answer_call, call_meter, call_steps, measure_call_delay, test_mics, play_mic_test, delete_messages, delete_chats, undelete_chats, mark_read, save_export, show_file, call_action, calls_get, dial, contacts_get, contact_change, contact_photos,
             local_photos, local_photo_set, part, save_part,
             pair_open, pair_close, pair_answer, forget, open_url, settings_get, settings_set, autostart_set, net_info,
-            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune
+            firewall_fix, restart, bt_start, bt_stop, bt_pick, bt_forget, bt_state, bt_answer, audio_devices, audio_test, echo_tune,
+            video::cmds::vc_info, video::cmds::vc_contacts, video::cmds::vc_calls, video::cmds::vc_rename, video::cmds::vc_verify, video::cmds::vc_remove,
+            video::cmds::vc_pair_open, video::cmds::vc_pair_close, video::cmds::vc_pair_answer, video::cmds::vc_pair_link, video::cmds::vc_pair_code,
+            video::cmds::vc_nearby, video::cmds::vc_call, video::cmds::vc_accept, video::cmds::vc_decline, video::cmds::vc_hangup, video::cmds::vc_sdp,
+            video::cmds::vc_extra, video::cmds::vc_media_up, video::cmds::vc_mute, video::cmds::vc_level, video::cmds::vc_frame, video::cmds::vc_keyframe,
+            video::cmds::vc_subscribe, video::cmds::vc_sound_again, video::cmds::vc_selftest_report
         ])
         .setup(|app| {
             // Asked to quit, but no copy was running: there is nothing to do.
             if std::env::args().any(|a| a == "--quit") {
                 std::process::exit(0);
             }
-            let dir = app.path().app_data_dir()?;
+            let mut dir = app.path().app_data_dir()?;
+            if let Some(name) = instance() {
+                // Its own contacts, settings and identity, beside the normal ones.
+                dir = dir.with_file_name(format!("{}-{name}", dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+            }
             std::fs::create_dir_all(&dir)?;
             #[cfg(unix)]
             {
@@ -877,7 +975,7 @@ fn main() {
             app.manage(Settings { dir: dir.clone(), cfg, net_error: Default::default() });
             app.manage(Learn { book: std::sync::Mutex::new(patterns::Book::load(&dir)), sweeper: Default::default() });
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("Tether Link")
+                .title(match instance() { Some(n) => format!("Tether Link ({n})"), None => "Tether Link".into() })
                 .inner_size(1000.0, 680.0)
                 .min_inner_size(640.0, 420.0)
                 .visible(!hidden)
@@ -909,7 +1007,13 @@ fn main() {
                 })
                 .build(app)?;
 
-            tauri::async_runtime::spawn(net::run(app.handle().clone(), hub.clone(), cfg_rx));
+            #[cfg(target_os = "linux")]
+            camera_in_webview(&win)?;
+            start_video(app.handle(), &hub);
+            // An extra copy leaves the phone to the normal one.
+            if instance().is_none() {
+                tauri::async_runtime::spawn(net::run(app.handle().clone(), hub.clone(), cfg_rx));
+            }
             tauri::async_runtime::spawn(watch_update(app.handle().clone()));
 
             // Timed auto-dismiss rules, and saving what was learned.
@@ -953,6 +1057,13 @@ fn main() {
                             }
                             notify::event(&handle, &hub, &v);
                             if v["t"] == "call" {
+                                // A phone call makes new video calls hear "busy", and holds the current one.
+                                let st = v["state"].as_str().unwrap_or("");
+                                let v2 = handle.state::<video::cmds::Video>();
+                                v2.peers.busy_elsewhere.store(st == "ringing" || st == "active", Ordering::SeqCst);
+                                if !v2.peers.active_rooms().is_empty() {
+                                    let _ = handle.emit("hub", json!({"t":"vcall.hold","on": st == "active"}));
+                                }
                                 follow_call(&handle, &hub, &v);
                             }
                             if v["t"] == "call.result" && v["action"] != "dial" {

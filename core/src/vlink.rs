@@ -548,7 +548,7 @@ impl Peers {
         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
         lock(&self.calls).insert(room, Call { peer: *fp, outgoing: true, kind: if kind == "audio" { "audio".into() } else { "video".into() },
             phase: Phase::Setup, started: None, chan: None, since: now_ms(), answered: 0, gen });
-        self.emit(json!({"t":"vcall.state","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"connecting","outgoing":true,"kind":kind}));
+        self.emit(json!({"t":"vcall.progress","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"connecting","outgoing":true,"kind":kind}));
         if self.connect(fp).await.is_err() {
             self.end(&room, "offline", false);
             return Err(proto("not online"));
@@ -666,7 +666,7 @@ impl Peers {
                             c.kind.clone()
                         };
                         self.send_body(&room, json!({"t":"video.ring","kind":kind,"name":self.hub.name}));
-                        self.emit(json!({"t":"vcall.state","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"ringing","outgoing":true,"kind":kind}));
+                        self.emit(json!({"t":"vcall.progress","room":b64(&room),"fp":b64(fp),"name":self.name_of(fp),"state":"ringing","outgoing":true,"kind":kind}));
                     }
                     Err(e) => { self.refuse(&room, e); self.end(&room, "verify", false); }
                 }

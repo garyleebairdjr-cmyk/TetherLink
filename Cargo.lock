@@ -5101,6 +5101,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tetherlink-core",
  "tokio",
+ "webkit2gtk",
 ]
 
 [[package]]

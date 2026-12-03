@@ -25,10 +25,15 @@ pub fn addresses(port: u16) -> Vec<String> {
 }
 
 pub fn announce(port: u16) -> Option<ServiceDaemon> {
+    announce_as("_tetherlink._tcp.local.", port)
+}
+/// Video-call contacts announce themselves only while their pairing window is open.
+pub const PEER_SERVICE: &str = "_tetherlink-peer._tcp.local.";
+pub fn announce_as(ty: &str, port: u16) -> Option<ServiceDaemon> {
     let d = ServiceDaemon::new().ok()?;
     // A random name each start: nothing identifying is broadcast.
     let id = pairing::b64(&pairing::random32()[..9]).replace(['-', '_'], "x").to_lowercase();
-    let s = ServiceInfo::new("_tetherlink._tcp.local.", &id, &format!("{id}.local."), "", port, None::<std::collections::HashMap<String, String>>)
+    let s = ServiceInfo::new(ty, &id, &format!("{id}.local."), "", port, None::<std::collections::HashMap<String, String>>)
         .ok()?
         .enable_addr_auto();
     d.register(s).ok()?;
@@ -50,4 +55,22 @@ pub async fn run(hub: Arc<Hub>, l: TcpListener) {
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
         }
     }
+}
+
+/// Addresses of Tether Link installs nearby with their pairing window open, found for `secs`.
+pub async fn browse_peers(secs: u64) -> Vec<String> {
+    let Ok(d) = ServiceDaemon::new() else { return vec![] };
+    let Ok(rx) = d.browse(PEER_SERVICE) else { return vec![] };
+    let mut found = Vec::new();
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while let Ok(Ok(ev)) = tokio::time::timeout_at(end, rx.recv_async()).await {
+        if let mdns_sd::ServiceEvent::ServiceResolved(info) = ev {
+            for ip in info.get_addresses_v4() {
+                let a = format!("{ip}:{}", info.get_port());
+                if !found.contains(&a) { found.push(a); }
+            }
+        }
+    }
+    let _ = d.shutdown();
+    found
 }

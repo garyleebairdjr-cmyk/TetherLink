@@ -88,8 +88,12 @@ pub fn start(range: (u16, u16), events: Sender<Ev>) -> Result<Session, String> {
 /// Addresses to offer: every IPv4 and IPv6 address of an interface that is up, except loopback and
 /// IPv6 link-local. Loopback only when there is nothing else (two copies on one computer, offline).
 fn local_ips() -> Vec<IpAddr> {
-    let all: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().map(|i| i.ip()).collect();
-    let mut v: Vec<IpAddr> = all.iter().copied().filter(|ip| !ip.is_loopback() && !matches!(ip, IpAddr::V6(a) if (a.segments()[0] & 0xffc0) == 0xfe80)).collect();
+    let mut v: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
+        // Container and VM bridges lead nowhere the other side can reach.
+        .filter(|i| !["docker", "br-", "veth", "virbr", "vmnet", "lxc"].iter().any(|p| i.name.starts_with(p)))
+        .map(|i| i.ip())
+        .filter(|ip| !ip.is_loopback() && !matches!(ip, IpAddr::V6(a) if (a.segments()[0] & 0xffc0) == 0xfe80))
+        .collect();
     if v.is_empty() {
         v.push(IpAddr::from([127, 0, 0, 1]));
     }

@@ -104,6 +104,14 @@
           <p class="dim">Headphones skip echo cancelling and Reduce echo. On speakers, the microphone is lowered and the speaker is capped for the call, then both are put back.</p>
           {#if audio.chain}<p class="dim">{audio.chain}</p>{/if}
         {:else}<p class="dim">Checking…</p>{/if}</div>
+      <div class="card"><h2>Video calls</h2>
+        <p class="dim">Calls with your video contacts, directly between your devices. They use the microphone, speaker, noise and echo settings above.</p>
+        <Toggle label="Turn on the camera when a video call starts" on={c.video_start_camera ?? true} change={set('video_start_camera')} />
+        <div class="row"><span class="lbl"><b>Largest picture to send</b><small>Less uses less of your connection and computer.</small></span>
+          <span class="seg" role="radiogroup" aria-label="Largest picture">{#each [[360, '360p'], [540, '540p'], [720, '720p'], [1080, '1080p']] as [k, t]}<button role="radio" class:on={(c.video_max_res ?? 720) === k} aria-checked={(c.video_max_res ?? 720) === k} onclick={() => saveConfig({ video_max_res: k })}>{t}</button>{/each}</span></div>
+        <Toggle label="Note ignored callers in the log" note="When someone who is not your contact tries to call, nothing rings. With this on, the system log says “unknown caller, ignored”, without who it was." on={c.log_unknown_callers ?? true} change={set('log_unknown_callers')} />
+        <Toggle label="Extra encryption of each picture and sound" note="Calls between two devices are always encrypted end to end. This adds a second layer for group calls, which are not available yet." on={c.video_e2ee ?? true} change={set('video_e2ee')} />
+        <p class="dim">Other devices reach this computer for calls on TCP port {c.peer_port ?? 47111}, and the call itself uses UDP ports {c.ice_port_min ?? 47200} to {c.ice_port_max ?? 47299}. If a firewall blocks them, calls cannot connect.</p></div>
       <div class="card"><h2>Recent call steps</h2>
         <p class="dim">What happened on recent calls, for when one does not go as expected. Times only, never numbers.</p>
         {#if steps.length}<pre>{steps.join('\n')}</pre>{:else}<p class="dim">No calls since Tether Link started.</p>{/if}</div>
