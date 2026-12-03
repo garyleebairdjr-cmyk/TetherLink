@@ -8,4 +8,7 @@ publish = false
 
 [dependencies]
 tetherlink-core = { path = "../../core" }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "signal", "sync"] }
+serde_json = "1"
+# The group-call server (--sfu): the same WebRTC crate as the desktop app (approved in Phase 0).
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }

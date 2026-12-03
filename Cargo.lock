@@ -5204,6 +5204,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tetherlink-core",
+ "tetherlink-signal",
  "tokio",
  "turn",
  "webkit2gtk",
@@ -5235,6 +5236,8 @@ dependencies = [
 name = "tetherlink-signal"
 version = "0.6.0"
 dependencies = [
+ "serde_json",
+ "str0m",
  "tetherlink-core",
  "tokio",
 ]
