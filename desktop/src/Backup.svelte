@@ -1,5 +1,5 @@
 <script>
-  import { invoke } from '@tauri-apps/api/core'
+  import { invoke } from './backend.js'
   import { call, say, loadSettings, confirm } from './state.svelte.js'
   import { when } from './lib.js'
   let format = $state('json'), withPatterns = $state(true), pw = $state(''), pw2 = $state('')

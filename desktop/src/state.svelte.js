@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { invoke, listen, demo } from './backend.js'
 import { dialable } from './lib.js'
 
 export const app = $state({
@@ -183,3 +182,6 @@ export function start(extra) {
   })
   return () => { clearInterval(tick); clearInterval(audioTick); window.removeEventListener('focus', audioCheck); off.then((f) => f()) }
 }
+
+// Demo mode only: lets the screenshot script open screens directly.
+if (demo && typeof window !== 'undefined') window.__app = { app, pair, openCalls, openChat, loadSettings, saveConfig }

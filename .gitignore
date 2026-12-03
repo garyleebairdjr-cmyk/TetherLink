@@ -17,3 +17,4 @@ build/
 desktop/src-tauri/gen/
 # local material for the intro video
 /voice/
+__pycache__/

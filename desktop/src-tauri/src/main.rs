@@ -807,7 +807,39 @@ fn badge(app: &AppHandle, hub: &Hub) {
     }
 }
 
+/// Demo mode: `--demo` or TETHERLINK_DEMO=1. The window shows a fictional phone from demo/fixture.json.
+/// Nothing real starts: no data folder, no network listener, no Bluetooth, no tray, no cache, and
+/// the browser storage lives in a temporary folder. It can run next to the real app.
+fn demo_requested() -> bool {
+    std::env::args().any(|a| a == "--demo") || std::env::var("TETHERLINK_DEMO").is_ok_and(|v| v == "1")
+}
+fn run_demo() {
+    let scratch = std::env::temp_dir().join(format!("tetherlink-demo-{}", std::process::id()));
+    let webview_dir = scratch.clone();
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![quit])
+        .setup(move |app| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+                .title("Tether Link (demo)")
+                .inner_size(1000.0, 680.0)
+                .min_inner_size(640.0, 420.0)
+                .data_directory(webview_dir.clone())
+                .initialization_script("window.__TETHERLINK_DEMO__ = true;")
+                .build()?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("could not start Tether Link")
+        .run(move |_, e| {
+            // The demo's browser storage goes away with it.
+            if let tauri::RunEvent::Exit = e { let _ = std::fs::remove_dir_all(&scratch); }
+        });
+}
+
 fn main() {
+    if demo_requested() {
+        return run_demo();
+    }
     tauri::Builder::default()
         // A second launch shows the window, or quits the running copy when asked to, as the launcher's Quit does.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { quit(app.clone()) } else { show(app) }))

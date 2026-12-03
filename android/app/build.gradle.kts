@@ -22,6 +22,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // Demo mode's fictional data, in debug builds only (see Demo.kt).
+    sourceSets { getByName("debug") { assets.srcDir("../../demo") } }
     // The default debug block embeds a list of dependencies readable only by Google Play.
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }

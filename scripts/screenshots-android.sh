@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Android screenshots from demo mode on an emulator. Run by scripts/screenshots.sh.
+#   scripts/screenshots-android.sh <emulator serial> <out dir>
+# Installs the debug build on the emulator only (never on a real phone), sets a clean status bar
+# (9:41, full battery and signal, no notifications), and shoots each demo scene in light and dark.
+set -euo pipefail
+S=${1:?emulator serial, for example emulator-5554}
+OUT=${2:-docs/screenshots/android}
+case "$S" in emulator-*) ;; *) echo "Refusing $S: screenshots run on an emulator only." >&2; exit 1 ;; esac
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+A="adb -s $S"
+mkdir -p "$OUT"
+
+(cd "$ROOT/android" && ./gradlew -q :app:assembleDebug)
+$A install -r "$ROOT/android/app/build/outputs/apk/debug/app-debug.apk" >/dev/null
+
+demo() { $A shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
+$A shell settings put global sysui_demo_allowed 1
+demo enter
+demo clock -e hhmm 0941
+demo battery -e level 100 -e plugged false
+demo network -e wifi show -e level 4 -e fully true
+demo network -e mobile hide
+demo notifications -e visible false
+
+n=0
+TEXTS=$(mktemp)
+trap 'rm -f "$TEXTS"' EXIT
+shot() { # scene name caption group [scroll: 0 none, 1 a little, 2 to the end]
+  local scene=$1 name=$2 caption=$3 group=$4 scroll=${5:-0}
+  n=$((n + 1))
+  local file
+  file=$(printf 'android-%02d-%s.png' "$n" "$name")
+  $A shell am start -S -W -n link.tether.app/.MainActivity --es demo "$scene" >/dev/null
+  sleep 2.5
+  if [ "$scroll" -gt 0 ]; then
+    if [ "$scroll" = 1 ]; then $A shell input swipe 540 1700 540 1050 600
+    else for _ in 1 2 3; do $A shell input swipe 540 1900 540 500 300; done; fi
+    sleep 1
+  fi
+  $A exec-out screencap -p > "$OUT/$file"
+  # The exact text on screen, for the scrub check.
+  $A shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  local text
+  text=$($A shell cat /sdcard/ui.xml 2>/dev/null | grep -o 'text="[^"]*"' | sed 's/^text="//; s/"$//' | tr '\n' ' ' || true)
+  python3 -c 'import json,sys; print(json.dumps({"file": sys.argv[1], "caption": sys.argv[2], "group": sys.argv[3], "text": sys.argv[4]}))' \
+    "$file" "$caption" "$group" "$text" >> "$TEXTS"
+  echo "  $file"
+}
+
+for theme in light dark; do
+  if [ $theme = dark ]; then $A shell cmd uimode night yes >/dev/null; p='dark-'; c='Dark theme: '; g='Dark theme'; else $A shell cmd uimode night no >/dev/null; p=''; c=''; g='Phone app'; fi
+  shot unpaired    "${p}not-paired"        "${c}Not paired yet: scan the computer's code" "$g"
+  shot unpaired-bt "${p}pair-bluetooth"    "${c}Pairing by Bluetooth, with the computer listed" "$g" 1
+  shot code        "${p}pair-code"         "${c}Comparing the 6-digit code" "$g"
+  shot connected   "${p}connected"         "${c}Connected, everything allowed" "$g"
+  shot connected   "${p}connected-more"    "${c}Call audio, in-call controls and the computer" "$g" 2
+  if [ $theme = light ]; then
+    shot setup     "setup-needed"          "Setup with some permissions still to allow" "$g"
+    shot setup     "setup-needed-more"     "Call audio switches off" "$g" 2
+    shot unpair    "unpair"                "Unpairing asks first" "$g"
+  fi
+done
+$A shell cmd uimode night no >/dev/null
+demo exit
+$A shell am force-stop link.tether.app
+
+python3 - "$OUT" "$TEXTS" <<'EOF'
+import json, sys
+out, texts = sys.argv[1], sys.argv[2]
+shots = [json.loads(l) for l in open(texts)]
+json.dump({'shots': shots, 'failed': []}, open(f'{out}/shots.json', 'w'), indent=2)
+print(f'{len(shots)} android screenshots')
+EOF

@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Demo.start(this)
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) DARK else LIGHT) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Screen(this) }
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        if (Demo.on) return
         Bt.bounced(this)
         LinkService.messages(this).forgetNames()
         try { LinkService.start(this) } catch (_: Exception) {}
@@ -76,7 +78,7 @@ private fun Screen(a: MainActivity) {
     LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
     var busy by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var ask by remember { mutableStateOf<Triple<String, String, CompletableFuture<Boolean>>?>(null) }
+    var ask by remember { mutableStateOf(Demo.ask()) }
     var manual by remember { mutableStateOf("") }
 
     fun pairing(what: String, f: () -> Unit) {
@@ -112,9 +114,10 @@ private fun Screen(a: MainActivity) {
         // Reconnect so the computer asks again for what could not be read before.
         if (r.values.any { it }) thread { LinkService.session?.close() }
     }
-    fun has(p: Array<String>) = p.all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    fun has(p: Array<String>) = if (Demo.on) Demo.allowed || p !== CALLS else p.all { a.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    val computerName = if (Demo.on) Demo.computer else prefs.name
 
-    var askUnpair by remember { mutableStateOf(false) }
+    var askUnpair by remember { mutableStateOf(Demo.scene == "unpair") }
 
     Column(
         Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -129,14 +132,14 @@ private fun Screen(a: MainActivity) {
         run {
             // Read so this part redraws every second with fresh permission states, without being rebuilt.
             @Suppress("UNUSED_VARIABLE") val second = tick
-            val paired = prefs.fingerprint != null
-            val up = LinkService.session != null && LinkService.state.startsWith("Connected")
+            val paired = if (Demo.on) Demo.paired else prefs.fingerprint != null
+            val up = if (Demo.on) Demo.connected else LinkService.session != null && LinkService.state.startsWith("Connected")
             Panel(if (up) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.size(12.dp).background(if (up) Color(0xFF1E9E50) else MaterialTheme.colorScheme.outline, CircleShape))
                     Text(if (up) "Connected" else if (paired) "Not connected" else "Not paired yet", style = MaterialTheme.typography.titleLarge)
                 }
-                Text(if (paired) LinkService.state else "Connect this phone to your computer to read and answer texts, notifications and calls there.")
+                Text(if (paired) (if (Demo.on) Demo.state else LinkService.state) else "Connect this phone to your computer to read and answer texts, notifications and calls there.")
                 if (busy.isNotEmpty()) { Text(busy); LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
@@ -148,14 +151,15 @@ private fun Screen(a: MainActivity) {
                     Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text("Scan code") }
                 HorizontalDivider()
                 Text("By Bluetooth", style = MaterialTheme.typography.titleSmall)
-                val found = Bt.computers(a)
-                val radio = a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true
+                val found = if (Demo.on) emptyList() else Bt.computers(a)
+                val shown = if (Demo.on) Demo.computers else found.map(Bt::name)
+                val radio = Demo.on || a.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true
                 Text("Only if you choose Bluetooth on the computer.", style = MaterialTheme.typography.bodySmall)
-                Check(Bt.allowed(a), "Nearby devices allowed", "Allow it under Setup below.")
+                Check(Demo.on || Bt.allowed(a), "Nearby devices allowed", "Allow it under Setup below.")
                 Check(radio, "Bluetooth is on", "Open Bluetooth settings and turn it on.")
-                Check(found.isNotEmpty(), "Paired with a computer by Bluetooth", "Open Bluetooth settings and stay on that page while the computer looks for this phone.")
+                Check(shown.isNotEmpty(), "Paired with a computer by Bluetooth", "Open Bluetooth settings and stay on that page while the computer looks for this phone.")
                 TextButton({ a.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) { Text("Open Bluetooth settings") }
-                if (found.isNotEmpty()) Text("Then scan the code above, or tap your computer while it shows its code:", style = MaterialTheme.typography.bodySmall)
+                if (shown.isNotEmpty()) Text("Then scan the code above, or tap your computer while it shows its code:", style = MaterialTheme.typography.bodySmall)
                 found.forEach { d ->
                     OutlinedButton({
                         pairing("Connecting by Bluetooth. The computer must be showing its code.") {
@@ -170,6 +174,7 @@ private fun Screen(a: MainActivity) {
                         }
                     }, Modifier.fillMaxWidth(), enabled = busy.isEmpty()) { Text(Bt.name(d)) }
                 }
+                if (Demo.on) shown.forEach { OutlinedButton({}, Modifier.fillMaxWidth()) { Text(it) } }
                 HorizontalDivider()
                 Text("By address", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(manual, { manual = it }, Modifier.fillMaxWidth(), label = { Text("Address shown on the computer") }, singleLine = true)
@@ -190,9 +195,9 @@ private fun Screen(a: MainActivity) {
                 }, Modifier.fillMaxWidth(), enabled = busy.isEmpty() && manual.isNotBlank()) { Text("Pair with a 6-digit code") }
             }
 
-            val listener = Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
+            val listener = if (Demo.on) Demo.allowed else Settings.Secure.getString(a.contentResolver, "enabled_notification_listeners").orEmpty()
                 .contains(ComponentName(a, NotifService::class.java).flattenToString())
-            val battery = a.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(a.packageName)
+            val battery = Demo.on || a.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(a.packageName)
             // Android only lets the user take a permission back in App info.
             val appInfo = { a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }
             val steps = listOf(
@@ -221,7 +226,7 @@ private fun Screen(a: MainActivity) {
                     TextButton({ a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}"))) }) { Text("Open App info") }
                 }
             }
-            val inCall = a.getSystemService(AppOpsManager::class.java)
+            val inCall = if (Demo.on) Demo.allowed else a.getSystemService(AppOpsManager::class.java)
                 .unsafeCheckOpNoThrow("android:manage_ongoing_calls", android.os.Process.myUid(), a.packageName) == AppOpsManager.MODE_ALLOWED
             if (paired) CallAudio(a, prefs)
             Panel {
@@ -232,7 +237,7 @@ private fun Screen(a: MainActivity) {
             }
             if (paired) Panel {
                 Text("Computer", style = MaterialTheme.typography.titleMedium)
-                Text(prefs.name)
+                Text(computerName)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ askUnpair = true }) { Text("Unpair") }
                     // Stops Tether Link on this phone until it is opened again, as the notification's Quit does.
@@ -245,11 +250,11 @@ private fun Screen(a: MainActivity) {
     }
     if (askUnpair) AlertDialog(
         onDismissRequest = { askUnpair = false },
-        title = { Text("Unpair from ${prefs.name}?") },
+        title = { Text("Unpair from $computerName?") },
         text = { Text("If it is connected, the computer also deletes its copy of your messages. Nothing on this phone is deleted.") },
         confirmButton = { TextButton({
             askUnpair = false
-            thread { runCatching { LinkService.session?.session?.send(kotlinx.serialization.json.buildJsonObject { put("t", kotlinx.serialization.json.JsonPrimitive("unpair")) }) }
+            if (!Demo.on) thread { runCatching { LinkService.session?.session?.send(kotlinx.serialization.json.buildJsonObject { put("t", kotlinx.serialization.json.JsonPrimitive("unpair")) }) }
                 prefs.unpair(); a.stopService(Intent(a, LinkService::class.java)) }
         }) { Text("Unpair") } },
         dismissButton = { TextButton({ askUnpair = false }) { Text("Cancel") } },
@@ -287,6 +292,12 @@ private class Todo(val title: String, val why: String, val done: Boolean, val ch
 /** Where to turn on Calls and Audio for the computer, and whether they are on now. */
 @SuppressLint("MissingPermission")
 @Composable private fun CallAudio(a: MainActivity, prefs: Prefs) {
+    if (Demo.on) return Panel {
+        Text("Call audio on the computer", style = MaterialTheme.typography.titleMedium)
+        Text("This phone is paired by Bluetooth with “${Demo.computer}”. These switches are in its Bluetooth settings on this phone.")
+        Feature(Demo.allowed, "Calls", "Answer and talk through the computer's microphone and speakers", "On", "Off, or the computer is not nearby", "Turn on", {}, {})
+        Feature(Demo.allowed, "Audio", "Optional. Plays the phone's sounds on the computer", "On", "Off", "Turn on", {}, {})
+    }
     var states by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val dev = remember(tick) { Bt.computer(a, prefs.bluetooth) }.let { d -> remember(d?.address) { d } }

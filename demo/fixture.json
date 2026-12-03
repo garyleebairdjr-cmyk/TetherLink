@@ -1,0 +1,81 @@
+{
+  "_about": "Fictional data for demo mode and screenshots. Every name is made up, numbers are in the 555-01xx range reserved for fiction, emails use example.com, addresses use the 192.0.2.x documentation range. Times are minutes before now.",
+  "computer": { "name": "Demo Laptop", "ip": "192.0.2.10", "port": 47110, "bt": "00:00:00:00:00:00", "wifi": "HomeNetwork" },
+  "phone": { "name": "Demo Phone", "bt": "00:00:00:00:00:00" },
+  "pairCode": "000000",
+  "names": ["Alex Rivera", "Jordan Lee", "Sam Patel", "Taylor Brooks", "Morgan Chen", "Casey Nguyen", "Riley Garcia", "Avery Kim", "Demo Phone", "Demo Laptop", "HomeNetwork"],
+  "contacts": [
+    { "id": 1, "name": "Alex Rivera", "first": "Alex", "last": "Rivera", "company": "Rivera Design", "starred": true, "phones": [{ "value": "(801) 555-0142", "type": "mobile" }], "emails": [{ "value": "alex@example.com", "type": "home" }] },
+    { "id": 2, "name": "Jordan Lee", "first": "Jordan", "last": "Lee", "company": "", "starred": true, "phones": [{ "value": "(801) 555-0117", "type": "mobile" }, { "value": "(801) 555-0118", "type": "work" }], "emails": [{ "value": "jordan.lee@example.com", "type": "work" }] },
+    { "id": 3, "name": "Sam Patel", "first": "Sam", "last": "Patel", "company": "", "starred": false, "phones": [{ "value": "(801) 555-0123", "type": "mobile" }], "emails": [] },
+    { "id": 4, "name": "Taylor Brooks", "first": "Taylor", "last": "Brooks", "company": "Brooks Bakery", "starred": false, "phones": [{ "value": "(801) 555-0156", "type": "mobile" }], "emails": [{ "value": "taylor@example.com", "type": "work" }] },
+    { "id": 5, "name": "Morgan Chen", "first": "Morgan", "last": "Chen", "company": "", "starred": false, "phones": [{ "value": "(801) 555-0161", "type": "mobile" }], "emails": [] },
+    { "id": 6, "name": "Casey Nguyen", "first": "Casey", "last": "Nguyen", "company": "", "starred": false, "phones": [{ "value": "(801) 555-0174", "type": "home" }], "emails": [{ "value": "casey@example.com", "type": "home" }] },
+    { "id": 7, "name": "Riley Garcia", "first": "Riley", "last": "Garcia", "company": "", "starred": false, "phones": [{ "value": "(801) 555-0189", "type": "mobile" }], "emails": [] },
+    { "id": 8, "name": "Avery Kim", "first": "Avery", "last": "Kim", "company": "Kim & Co.", "starred": false, "phones": [{ "value": "(801) 555-0195", "type": "work" }], "emails": [{ "value": "avery@example.com", "type": "work" }] }
+  ],
+  "localPicture": "(801) 555-0156",
+  "threads": [
+    { "id": 101, "title": "Alex Rivera", "addresses": ["+18015550142"], "group": false, "sms": true, "unread": 2, "messages": [
+      { "out": false, "body": "Are we still on for lunch tomorrow?", "ago": 95 },
+      { "out": true, "body": "Yes! 12:30 at the usual place?", "ago": 90 },
+      { "out": false, "body": "Perfect. Here's the new menu: https://example.com/menu", "ago": 12 },
+      { "out": false, "body": "Also, can you bring the charger I left at your place?", "ago": 11 }
+    ] },
+    { "id": 102, "title": "Jordan Lee", "addresses": ["+18015550117"], "group": false, "sms": true, "unread": 0, "messages": [
+      { "out": false, "body": "Made it to the trailhead. The view is unreal.", "ago": 240 },
+      { "out": false, "body": "", "image": true, "ago": 239 },
+      { "out": true, "body": "Wow, save some of that for me next time!", "ago": 230 }
+    ], "problem": { "text": "Heading out now, see you soon", "state": "handed", "error": "Handed to the phone's messaging app; check the phone if it does not show as sent.", "ago": 3 } },
+    { "id": 103, "title": "Weekend Trip", "addresses": ["+18015550123", "+18015550156", "+18015550161"], "members": ["Sam Patel", "Taylor Brooks", "Morgan Chen"], "group": true, "sms": true, "unread": 3, "messages": [
+      { "out": false, "sender": "+18015550123", "body": "Cabin is booked for Friday and Saturday!", "ago": 300 },
+      { "out": false, "sender": "+18015550156", "body": "I'll bring breakfast for everyone.", "ago": 280 },
+      { "out": true, "body": "I can drive. Leaving at 5?", "ago": 275 },
+      { "out": false, "sender": "+18015550161", "body": "5 works. I'll bring the board games.", "ago": 40 }
+    ] },
+    { "id": 104, "title": "Casey Nguyen", "addresses": ["+18015550174"], "group": false, "sms": false, "rcs": true, "unread": 1, "route": true, "messages": [
+      { "out": false, "body": "Did you see the game last night?", "rcs": true, "ago": 30 },
+      { "out": true, "body": "Only the last quarter, what a finish!", "rcs": true, "ago": 28 },
+      { "out": false, "body": "Rematch on Sunday, want to come watch?", "rcs": true, "ago": 6 }
+    ] },
+    { "id": 105, "title": "Riley Garcia", "addresses": ["+18015550189"], "group": false, "sms": false, "rcs": true, "unread": 0, "messages": [
+      { "out": false, "body": "Thanks for the book recommendation!", "rcs": true, "ago": 1500 },
+      { "out": true, "body": "Let me know what you think of the ending.", "rcs": true, "ago": 1490 }
+    ] },
+    { "id": 106, "title": "(801) 555-0100", "addresses": ["+18015550100"], "group": false, "sms": true, "unread": 0, "messages": [
+      { "out": false, "body": "Your Demo Bank verification code is 000000. It expires in 10 minutes.", "ago": 55 }
+    ] },
+    { "id": 107, "title": "Taylor Brooks", "addresses": ["+18015550156"], "group": false, "sms": true, "unread": 0, "messages": [
+      { "out": true, "body": "Happy birthday! Hope it's a great one.", "ago": 4400 },
+      { "out": false, "body": "Thank you so much!", "ago": 4380 }
+    ] }
+  ],
+  "notifications": [
+    { "key": "n1", "pkg": "com.example.chat", "app": "Chat", "title": "Casey Nguyen", "text": "Rematch on Sunday, want to come watch?", "ago": 6, "reply": true, "thread": 104, "category": "msg", "kind": "messages", "number": "+18015550174" },
+    { "key": "n2", "pkg": "com.example.bank", "app": "Bank", "title": "Sign-in code", "text": "Your code is 000000. Don't share it with anyone.", "ago": 4, "reply": false, "category": "", "kind": "codes" },
+    { "key": "n3", "pkg": "com.example.dialer", "app": "Phone", "title": "Missed call", "text": "Morgan Chen", "ago": 20, "reply": false, "category": "missed_call", "kind": "calls", "number": "+18015550161", "open": true },
+    { "key": "n4", "pkg": "com.example.delivery", "app": "Delivery", "title": "Your package is out for delivery", "text": "Arriving today between 2 and 4 PM.", "ago": 35, "reply": false, "category": "status", "kind": "deliveries", "open": true },
+    { "key": "n5", "pkg": "com.example.calendar", "app": "Calendar", "title": "Team check-in", "text": "Starts in 15 minutes", "ago": 2, "reply": false, "category": "event", "kind": "calendar", "open": true },
+    { "key": "n6", "pkg": "com.example.shop", "app": "Shop", "title": "Weekend sale", "text": "20% off everything until Sunday.", "ago": 50, "reply": false, "category": "promo", "kind": "promotions", "open": true }
+  ],
+  "calls": [
+    { "id": 1, "number": "+18015550161", "name": "Morgan Chen", "type": "missed", "duration": 0, "ago": 20 },
+    { "id": 2, "number": "+18015550142", "name": "Alex Rivera", "type": "outgoing", "duration": 312, "ago": 130 },
+    { "id": 3, "number": "+18015550117", "name": "Jordan Lee", "type": "incoming", "duration": 1260, "ago": 260 },
+    { "id": 4, "number": "+18015550195", "name": "Avery Kim", "type": "incoming", "duration": 95, "ago": 1440 },
+    { "id": 5, "number": "+18015550100", "name": "", "type": "declined", "duration": 0, "ago": 1500 },
+    { "id": 6, "number": "+18015550174", "name": "Casey Nguyen", "type": "outgoing", "duration": 47, "ago": 2900 },
+    { "id": 7, "number": "+18015550189", "name": "Riley Garcia", "type": "missed", "duration": 0, "ago": 4300 }
+  ],
+  "incoming": { "number": "+18015550117", "name": "Jordan Lee" },
+  "rules": [
+    { "kind": "codes", "pkg": "", "app": "", "after": 15 },
+    { "kind": "promotions", "pkg": "", "app": "", "after": 0 },
+    { "kind": "", "pkg": "com.example.bank", "app": "Bank", "after": -1 }
+  ],
+  "patterns": [
+    { "pkg": "com.example.delivery", "kind": "deliveries", "app": "Delivery", "seen": 14, "dismissed": 12, "cleared": 13, "quick": 11, "opened": 1, "replied": 0, "auto": 0, "avgMinutes": 3, "busiestHour": 14, "suggest": { "after": 30, "reason": "You cleared 13 of 14 and opened 1, usually within 5 minutes." } },
+    { "pkg": "com.example.news", "kind": "news", "app": "News", "seen": 22, "dismissed": 21, "cleared": 22, "quick": 20, "opened": 0, "replied": 0, "auto": 0, "avgMinutes": 1, "busiestHour": 8, "suggest": { "after": 0, "reason": "You cleared 22 of 22 and opened none, usually within two minutes." } },
+    { "pkg": "com.example.chat", "kind": "messages", "app": "Chat", "seen": 40, "dismissed": 5, "cleared": 38, "quick": 4, "opened": 30, "replied": 18, "auto": 0, "avgMinutes": 12, "busiestHour": 19, "suggest": null }
+  ]
+}

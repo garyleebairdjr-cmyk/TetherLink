@@ -1,6 +1,6 @@
 <script>
   // Live levels while this computer carries the call: the caller, this microphone, and whether it is lowered.
-  import { invoke } from '@tauri-apps/api/core'
+  import { invoke } from './backend.js'
   let m = $state(null)
   $effect(() => {
     let live = true

@@ -12,6 +12,9 @@
   import CallBar from './CallBar.svelte'
   import BtCalls from './BtCalls.svelte'
   import Icon from './Icon.svelte'
+  import { demo } from './backend.js'
+  // A reminder that this is the fictional phone, in development builds only and never in screenshots.
+  const demoTag = demo && import.meta.env.DEV && !new URLSearchParams(location.search).has('shots')
   import { follow, primary } from './notifs.svelte.js'
   let chats = $state()
   const unread = $derived(app.threads.reduce((n, t) => n + (t.unread > 0 ? 1 : 0), 0))
@@ -63,12 +66,14 @@
   <div class="chats" hidden={pairing || !['chats', 'new'].includes(app.view)}><Chats bind:this={chats} /></div>
 </main>
 <ContactCard />
+{#if demoTag}<div class="demotag" title="Fictional data. Remove ?demo, or start without --demo, for the real phone.">Demo</div>{/if}
 {#if app.ask}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label={app.ask.text}><p>{app.ask.text}</p><div><button onclick={() => app.ask.done(false)}>Cancel</button><button class="danger" onclick={() => app.ask.done(true)}>{app.ask.yes}</button></div></div></div>{/if}
 {#if app.bt?.code}<div class="veil"><div class="dialog" role="alertdialog" aria-modal="true" aria-label="Bluetooth pairing code"><p><b>{app.bt.name || 'A device'}</b> wants to pair by Bluetooth. Does it show this code?</p><p class="btcode">{app.bt.code.slice(0, 3)} {app.bt.code.slice(3)}</p><div><button onclick={() => btAnswer(false)}>No, cancel</button><button class="primary" onclick={() => btAnswer(true)}>They match</button></div></div></div>{/if}
 {#if app.toast}<div class="toast" role="status"><span>{app.toast}</span>{#if app.undo}<button onclick={undoNow}>{app.undoLabel ?? 'Undo'}</button>{/if}</div>{/if}
 <style>
   main { flex: 1; display: flex; min-height: 0; } .chats { flex: 1; display: flex; min-width: 0; min-height: 0; } .chats[hidden] { display: none; }
   nav { width: 98px; flex: none; background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: stretch; padding: 14px 8px; gap: 6px; }
+  .demotag { position: fixed; right: 10px; bottom: 10px; z-index: 50; background: var(--warn); color: #fff; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; opacity: .85; pointer-events: none; }
   nav button { border: 0; background: none; padding: 6px 0; display: grid; justify-items: center; gap: 3px; font-size: 12px; color: var(--dim); border-radius: 10px; } nav .ic { position: relative; padding: 5px 16px; border-radius: 99px; display: grid; } nav button:hover .ic { background: var(--soft); } nav .on { color: var(--accent); font-weight: 600; } nav .on .ic { background: var(--accent-soft) !important; }
   nav .ic b { position: absolute; top: -3px; right: 2px; min-width: 18px; border-radius: 99px; background: var(--end); color: #fff; font-weight: 600; font-size: 11px; line-height: 18px; padding: 0 5px; text-align: center; } .gap { flex: 1; } .up { color: var(--go-ink) !important; }
   .update { display: flex; gap: 14px; justify-content: center; align-items: center; padding: 8px; background: var(--accent); color: var(--on-accent); } .update button { color: var(--ink); }
