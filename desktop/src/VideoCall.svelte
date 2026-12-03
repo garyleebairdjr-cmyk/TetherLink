@@ -1,7 +1,8 @@
 <script>
   // The incoming-call screen and the call screen for video and audio calls with contacts.
   import { app, saveConfig, call } from './state.svelte.js'
-  import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration, toggleShare, endShare } from './video.svelte.js'
+  import { vc, surfaces, acceptCall, declineCall, hangUp, setMic, setCam, pickCamera, listCameras, duration, toggleShare, endShare, startGroup } from './video.svelte.js'
+  import GroupCall from './GroupCall.svelte'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   let remote = $state(), self = $state(), remoteVideo = $state(), selfVideo = $state(), stage = $state(), shareCanvas = $state(), shareVideo = $state()
@@ -11,7 +12,7 @@
   const i = $derived(vc.incoming)
   const secs = $derived(c?.since ? Math.floor((app.now - c.since) / 1000) : 0)
   const browser = $derived(vc.info?.engine === 'browser')
-  $effect(() => { surfaces.remote = remote ?? null; surfaces.self = self ?? null; surfaces.remoteVideo = remoteVideo ?? null; surfaces.selfVideo = selfVideo ?? null; surfaces.share = shareCanvas ?? null; surfaces.shareVideo = shareVideo ?? null })
+  $effect(() => { if (c?.group) return; surfaces.remote = remote ?? null; surfaces.self = self ?? null; surfaces.remoteVideo = remoteVideo ?? null; surfaces.selfVideo = selfVideo ?? null; surfaces.share = shareCanvas ?? null; surfaces.shareVideo = shareVideo ?? null })
   const sh = $derived(c?.share)
   // The other side's share fills the call; their camera becomes a small tile with their name.
   const showShare = $derived(sh?.remote === 'on' && sh.viewing)
@@ -58,7 +59,8 @@
   <div class="ring" class:flash={!reduceMotion} role="alertdialog" aria-modal="true" aria-labelledby="ring-who" aria-describedby="ring-what">
     <Avatar name={i.name} size={112} />
     <h1 id="ring-who">{i.name}</h1>
-    <p id="ring-what">{i.kind === 'audio' ? 'Audio call' : 'Video call'} · Tether Link contact</p>
+    {#if i.conf}<p id="ring-what">Invites you to a group call{#if i.conf.count} with {i.conf.count} {i.conf.count === 1 ? 'person' : 'people'}{/if}{#if i.conf.names?.length}: {i.conf.names.join(', ')}{/if}</p>
+    {:else}<p id="ring-what">{i.kind === 'audio' ? 'Audio call' : 'Video call'} · Tether Link contact</p>{/if}
     <div class="answer">
       {#if i.kind !== 'audio'}<button class="big go" onclick={() => acceptCall(false)}><Icon name="video" size={26} /><span>Answer</span></button>{/if}
       <button class="big go" onclick={() => acceptCall(true)}><Icon name="phone" size={26} /><span>{i.kind === 'audio' ? 'Answer' : 'Audio only'}</span></button>
@@ -67,7 +69,7 @@
     <p class="keys">Enter answers{#if i.kind !== 'audio'}, Shift+Enter answers without camera{/if}, Esc declines.</p>
   </div>
 {/if}
-{#if c}
+{#if c && !c.group}
   <div class="call" class:full bind:this={stage} role="region" aria-label={`Call with ${c.name}`}>
     {#if sh.mine === 'on'}
       <div class="sharing" role="status"><span class="dot" aria-hidden="true"></span> You are sharing your screen with {c.name}<button onclick={endShare}>Stop sharing</button></div>
@@ -108,6 +110,7 @@
       <button class="ctl" class:offc={!c.mic} aria-pressed={!c.mic} onclick={() => setMic(!c.mic)} title="Mute (M)"><Icon name={c.mic ? 'mic' : 'micoff'} size={24} /><span>{c.mic ? 'Mute' : 'Unmute'}</span></button>
       {#if !c.audioOnly}<button class="ctl" class:offc={!c.cam} aria-pressed={!c.cam} onclick={() => setCam(!c.cam)} title="Camera (V)"><Icon name={c.cam ? 'video' : 'videooff'} size={24} /><span>{c.cam ? 'Camera off' : 'Camera on'}</span></button>{/if}
       <button class="ctl" class:live={sh.mine === 'on'} aria-pressed={sh.mine === 'on'} disabled={c.phase !== 'connected' || sh.mine === 'asking'} onclick={toggleShare} title={sh.mine === 'on' ? 'Stop sharing (S)' : 'Share a window or your screen (S). The system asks which.'}><Icon name="screen" size={24} /><span>{sh.mine === 'on' ? 'Stop sharing' : sh.mine === 'asking' ? 'Choosing…' : 'Share screen'}</span></button>
+      {#if !browser}<button class="ctl" disabled={c.phase !== 'connected'} onclick={() => startGroup(c.room)} title="Add people: this call becomes a group call"><Icon name="people" size={24} /><span>Add people</span></button>{/if}
       <button class="ctl" aria-expanded={menu} onclick={openMenu} title="Camera, microphone and speaker"><Icon name="gear" size={24} /><span>Devices</span></button>
       {#if !c.audioOnly}<button class="ctl" aria-pressed={full} onclick={toggleFull} title="Full screen (F)"><Icon name="full" size={24} /><span>{full ? 'Exit full screen' : 'Full screen'}</span></button>{/if}
       <button class="ctl hang" onclick={hangUp} title="Hang up (Ctrl+Shift+H)"><Icon name="phone" size={24} /><span>Hang up</span></button>
@@ -124,6 +127,7 @@
     {/if}
   </div>
 {/if}
+<GroupCall />
 <style>
   .ring { position: fixed; inset: 0; z-index: 20; background: var(--ink-panel); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
   .ring h1 { margin: 8px 0 0; font-size: 32px; } .ring p { margin: 0; opacity: .85; }

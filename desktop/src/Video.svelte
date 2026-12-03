@@ -2,13 +2,14 @@
   // Video calls: people who use Tether Link on their own computer or phone. No accounts: each
   // contact was added by pairing once, in person or with a link sent some other way.
   import { onMount } from 'svelte'
-  import { vc, loadVideo, startCall, pairOpen, rename, setVerified, removeContact } from './video.svelte.js'
+  import { vc, loadVideo, startCall, pairOpen, rename, setVerified, removeContact, startGroup, joinWithLink } from './video.svelte.js'
   import { demo } from './backend.js'
   import { dayLabel } from './lib.js'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   import VideoPair from './VideoPair.svelte'
-  let open = $state(null), editing = $state(false), newName = $state('')
+  let open = $state(null), editing = $state(false), newName = $state(''), joinLink = $state(''), joinName = $state(globalThis.localStorage?.getItem('tl.joinName') ?? '')
+  function join(e) { e.preventDefault(); globalThis.localStorage?.setItem('tl.joinName', joinName.trim()); joinWithLink(joinLink, joinName.trim() || 'Guest'); joinLink = '' }
   const sel = $derived(vc.contacts.find((c) => c.fp === open) ?? null)
   onMount(loadVideo)
   const RESULT = { answered: 'Answered', declined: 'Declined', busy: 'Busy', 'no-answer': 'No answer', offline: 'Not online', lost: 'Connection lost', verify: 'Could not be verified', cancelled: 'Cancelled', hangup: 'Cancelled' }
@@ -19,6 +20,16 @@
 <div class="video">
   <div class="left">
     <div class="head"><h1>Video calls</h1><button class="primary" onclick={pairOpen} disabled={demo}><Icon name="plus" size={18} /> Add contact</button></div>
+    {#if !demo && vc.info?.engine !== 'browser'}
+      <div class="group">
+        <button onclick={() => startGroup()} disabled={!!vc.call}><Icon name="people" size={18} /> Start a group call</button>
+        <form onsubmit={join}>
+          <input bind:value={joinLink} placeholder="Paste an invite link" aria-label="Invite link" />
+          <input bind:value={joinName} placeholder="Your name" maxlength="64" aria-label="Your name, shown in the call" />
+          <button disabled={!joinLink.trim() || !!vc.call}>Join</button>
+        </form>
+      </div>
+    {/if}
     {#if demo}<p class="note">Video calls are not part of the demo.</p>
     {:else if vc.info?.error}<p class="note warn">Others cannot reach this computer for calls: {vc.info.error}</p>{/if}
     <div class="rows" role="list">
@@ -88,5 +99,7 @@
   .safety { display: grid; grid-template-columns: repeat(4, auto); gap: 6px 18px; font-family: ui-monospace, monospace; font-size: 20px; margin: 0; }
   .dim { color: var(--dim); font-size: 14px; margin: 0; } .check { display: flex; gap: 8px; align-items: center; }
   .rename { display: flex; gap: 6px; } .link { border: 0; background: none; color: var(--accent); font-size: 14px; }
+  .group { display: grid; gap: 6px; } .group > button { display: inline-flex; gap: 6px; align-items: center; justify-self: start; }
+  .group form { display: flex; gap: 6px; } .group input { flex: 1; min-width: 0; }
   .hint { color: var(--dim); text-align: center; align-self: center; max-width: 360px; }
 </style>
