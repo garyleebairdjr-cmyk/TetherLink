@@ -225,6 +225,55 @@ fn speaker_loop(out: pulse::Stream, rx: Receiver<(u64, Vec<u8>)>, stop: Arc<Atom
     }
 }
 
+/// A test tone instead of the microphone, and a decoder that only counts what arrives: for tests,
+/// two copies on one computer and demo mode. Never touches a real microphone or speaker.
+pub struct Tone {
+    stop: Arc<AtomicBool>,
+    pub muted: Arc<AtomicBool>,
+    pub heard: Arc<AtomicU32>,
+    dec: std::sync::Mutex<Option<opus::Decoder>>,
+}
+impl Tone {
+    pub fn start(net: Sender<Cmd>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let muted = Arc::new(AtomicBool::new(false));
+        let (s, m) = (stop.clone(), muted.clone());
+        let _ = std::thread::Builder::new().name("tl-video-tone".into()).spawn(move || {
+            let Ok(mut enc) = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip) else { return };
+            let mut out = vec![0u8; 400];
+            let begin = std::time::Instant::now();
+            let mut k = 0u64;
+            while !s.load(Ordering::Relaxed) {
+                let quiet = m.load(Ordering::Relaxed);
+                let pcm: Vec<f32> = (0..PACKET).map(|i| {
+                    let t = (k as usize * PACKET + i) as f32 / RATE as f32;
+                    if quiet { 0.0 } else { 0.2 * (t * 440.0 * std::f32::consts::TAU).sin() }
+                }).collect();
+                if let Ok(n) = enc.encode_float(&pcm, &mut out) {
+                    if net.send(Cmd::Audio { data: out[..n].to_vec(), samples: k * TICKS }).is_err() { break; }
+                }
+                k += 1;
+                let due = begin + Duration::from_millis(k * 20);
+                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+            }
+        });
+        Self { stop, muted, heard: Default::default(), dec: std::sync::Mutex::new(opus::Decoder::new(RATE, opus::Channels::Mono).ok()) }
+    }
+    pub fn received(&self, _ts48: u64, data: Vec<u8>) {
+        let mut pcm = vec![0f32; PACKET * 3];
+        if let Some(d) = self.dec.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if d.decode_float(&data, &mut pcm, false).is_ok_and(|n| n > 0) {
+                self.heard.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+impl Drop for Tone {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// For the call screen: whether a microphone level is above silence.
 pub fn level_db(v: &AtomicU32) -> f32 {
     (v.load(Ordering::Relaxed) as f32 - 1000.0) / 10.0

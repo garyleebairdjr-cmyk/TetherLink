@@ -45,6 +45,22 @@ pub struct Config {
     pub auto_dismiss: Vec<DismissRule>,
     /// Count how notifications are handled, to suggest auto-dismiss rules. Counts only, never content.
     pub learn_patterns: bool,
+    // ---- video calls (docs/VIDEO_DESIGN.md) ----
+    /// Where other Tether Link installs reach this computer for video calls. Never the phone's port.
+    pub peer_port: u16,
+    /// The UDP ports a call may use, inclusive. Keep it small to open in a firewall.
+    pub ice_port_min: u16,
+    pub ice_port_max: u16,
+    /// The camera's name as the system shows it; empty is the first camera.
+    pub video_camera: String,
+    /// Turn the camera on when a video call starts.
+    pub video_start_camera: bool,
+    /// Largest picture this computer sends: 360, 540, 720 or 1080 lines.
+    pub video_max_res: u32,
+    /// Encrypt each audio and video frame end to end as well as the call's own encryption.
+    pub video_e2ee: bool,
+    /// Note "unknown caller, ignored" in the system log when a stranger tries to call.
+    pub log_unknown_callers: bool,
 }
 
 /// Clears matching phone notifications. The most specific rule wins: app and kind, then app, then kind.
@@ -67,6 +83,8 @@ impl Default for Config {
             notify_calls: true, notify_apps: true, mute_sounds: false, hide_content: false, close_to_tray: true, start_hidden: false,
             call_audio: "speaker".into(), call_mic: String::new(), call_speaker: String::new(), noise_suppression: true, call_mic_volume: 0,
             echo_reduce: "normal".into(), answer_with: "ask".into(), noise_level: "low".into(), mic_ducking: true, auto_gain: true, call_delay_ms: 40, auto_dismiss: vec![], learn_patterns: true,
+            peer_port: tetherlink_core::vlink::DEFAULT_PEER_PORT, ice_port_min: 47200, ice_port_max: 47299, video_camera: String::new(),
+            video_start_camera: true, video_max_res: 720, video_e2ee: true, log_unknown_callers: true,
         }
     }
 }
@@ -107,6 +125,18 @@ impl Config {
         }
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             return Err("Unknown theme".into());
+        }
+        if self.peer_port < 1024 || self.peer_port == self.port {
+            return Err("Choose a video call port between 1024 and 65535, not the phone's".into());
+        }
+        if self.ice_port_min < 1024 || self.ice_port_max < self.ice_port_min || self.ice_port_max - self.ice_port_min > 1000 {
+            return Err("Choose a call port range above 1024, at most 1000 ports wide".into());
+        }
+        if self.video_camera.chars().count() > 200 || self.video_camera.chars().any(char::is_control) {
+            return Err("Unknown camera".into());
+        }
+        if ![360, 540, 720, 1080].contains(&self.video_max_res) {
+            return Err("Unknown picture size".into());
         }
         if self.auto_dismiss.len() > 300 {
             return Err("Too many auto-dismiss rules".into());
@@ -215,6 +245,12 @@ mod tests {
         }
         for bad in [r#"{"call_mic": "x mic; rm"}"#, r#"{"call_audio": "loud"}"#, r#"{"port": 80}"#, r#"{"port": 99999}"#, r#"{"wifi": false}"#, r#"{"echo_reduce": "max"}"#, r#"{"answer_with": "both"}"#, r#"{"noise_level": "max"}"#, r#"{"call_delay_ms": 251}"#, "junk", "[]"] {
             assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).port, 50000, "{bad}");
+        }
+        let v = Config::load(&[sys.clone(), w("video", r#"{"video_max_res": 1080, "video_camera": "Front Camera (2)", "ice_port_min": 50100, "ice_port_max": 50199}"#)]);
+        assert_eq!((v.video_max_res, v.video_camera.as_str(), v.peer_port, v.video_e2ee, v.video_start_camera), (1080, "Front Camera (2)", 47111, true, true));
+        for bad in [r#"{"peer_port": 50000}"#, r#"{"peer_port": 22}"#, r#"{"video_max_res": 4320}"#, r#"{"ice_port_min": 47300, "ice_port_max": 47200}"#,
+                    r#"{"ice_port_min": 2000, "ice_port_max": 9000}"#, r#"{"video_camera": "a\nb"}"#] {
+            assert_eq!(Config::load(&[sys.clone(), w("bad", bad)]).video_max_res, 720, "{bad}");
         }
         c.save(&d).unwrap();
         assert_eq!(Config::load(&[d.join("config.json")]), c);

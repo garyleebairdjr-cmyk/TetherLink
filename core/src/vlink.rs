@@ -578,15 +578,19 @@ impl Peers {
     }
     /// The engine made our offer (caller) or answer (callee): binds its DTLS fingerprint and sends it.
     pub fn send_sdp(&self, room: &Room, sdp: &str) -> Result<()> {
-        let (body, peer) = {
+        self.send_sdp_as(room, sdp, sdp)
+    }
+    /// For tests: binds `bound` but sends `sent`, as someone changing the description on the way would.
+    #[doc(hidden)]
+    pub fn send_sdp_as(&self, room: &Room, bound: &str, sent: &str) -> Result<()> {
+        let body = {
             let calls = lock(&self.calls);
             let c = calls.get(room).ok_or_else(|| proto("no such call"))?;
             let ch = c.chan.as_ref().ok_or_else(|| proto("not connected"))?;
             let role = if c.outgoing { 0 } else { 1 };
-            let bind = ch.bind(&self.hub.identity, role, sdp, now_ms())?;
-            (json!({"t": if c.outgoing { "video.offer" } else { "video.answer" }, "sdp": sdp, "bind": bind}), c.peer)
+            let bind = ch.bind(&self.hub.identity, role, bound, now_ms())?;
+            json!({"t": if c.outgoing { "video.offer" } else { "video.answer" }, "sdp": sent, "bind": bind})
         };
-        let _ = peer;
         if self.send_body(room, body) { Ok(()) } else { Err(proto("connection lost")) }
     }
     /// Trickled ICE candidates and media state ("video.ice", "video.state", "video.share").
