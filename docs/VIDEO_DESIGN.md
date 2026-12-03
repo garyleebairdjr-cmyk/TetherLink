@@ -113,12 +113,75 @@ travel as `video.share` (`asking`, `on`, `cancelled`, `off`, `paused`); see docs
   "LKFrameEncryptionKey"), so libwebrtc's FrameCryptor could interoperate later; key per call and
   epoch, replaced on leave or remove; nothing is sent before a key is known. In server mode
   members keep only their leg to the host, which passes chat, hands and share notices on.
-- **Not done**: Android in server calls (it declines and says why; FrameCryptor in
-  `io.github.webrtc-sdk:android` is the way to add it); Windows and macOS group calls; simulcast
+- **Not done** (at the end of Phase 4; Android joins server calls since Phase 5): Windows and macOS group calls; simulcast
   (everyone gets the sender's one quality, so the slowest link limits nobody but itself, but a
   slow receiver gets frames it cannot keep up with); a `tetherlink://` link handler; handing the
   host role over.
 - Tests and what was run: docs/TESTING.md §10. Who learns what: docs/VIDEO_PRIVACY.md.
+
+## Phase 5 status (quality, latency, Call details, tests)
+
+- **Adapting to the connection.** One-to-one and mesh calls: the network side's congestion
+  control (str0m on the computer, libwebrtc's on the phone) gives an estimate; the same rules on
+  both (`desktop/src/adapt.js`, `Quality.kt`) take sound off it first, cap the camera at the
+  Settings' largest picture and pictures per second, apply data saver, and pause the camera
+  (sound continues, the other side is told) when too little is left, trying again every 20 s.
+  A shared screen keeps its size and sends fewer pictures a second first. Phone: libwebrtc's
+  default encoder factory, hardware first with software fallback (only software was seen: the
+  emulator has no hardware encoder), sound with high network priority.
+- **Not done: simulcast or SVC through the group-call server.** Each sender sends one quality,
+  limited by its own connection to the server; a slow receiver is not given a smaller copy. With
+  at most 8 people and the Settings caps this was judged acceptable for now; it is the next step
+  if server calls with slow members matter.
+- **Call details** (off until opened, both platforms): connection type, round trip, loss each
+  way, jitter, sending and receiving rates with the estimate, size and pictures a second of each
+  camera and share separately, codecs (and on the phone hardware or software encoder), the
+  encryption, and a relay's address only in part (`203.0.113.x:3478`). Nothing is logged or stored.
+- **The 40 ms speaker delay is not used by video calls.** It is the phone-call (Bluetooth) audio
+  path's look-ahead for its echo gate (`callaudio.rs`); video calls use their own sound path with
+  no added delay, and the numbers below include none.
+- **Tests added**: the soak test, the no-media check after every desktop run and `LogWatch` on the
+  phone's protocol, the quality rules on both platforms, demo scenes for every video screen
+  (`demo/fixture.json`, `desktop/src/demo/video-demo.js`, `VideoDemo.kt`). docs/TESTING.md §11.
+
+### Measured (December 2026, this laptop, debug builds, synthetic pictures, tone and screen)
+
+Two copies of the desktop app on one computer (`scripts/video-loopback.sh`,
+`scripts/video-measure.sh`, `scripts/video-soak.sh`); shaping by the app's own test shaper, applied
+by each copy to what it sends, so "5% loss" is 5% each way. **Mouth-to-ear** is the test tone from
+the sender's encoder to the receiver's playback buffer: it leaves out the microphone, the sound
+card and the speaker (typically 10 to 40 ms more; not measured here). **Picture delay** is from the
+sender's capture of a numbered frame to the receiver's drawing of it, the nearest thing measured to
+glass-to-glass: it leaves out the camera sensor and the display (typically 30 to 60 ms more; not measured here).
+
+| | Clean, local network | Through a relay (local signaling + TURN) | 5% loss | 15% loss | 2 Mbit/s cap | 500 kbit/s cap | 5% loss, +40 ms, 2 Mbit/s |
+|---|---|---|---|---|---|---|---|
+| Call set up (answer to connected) | 133 ms | 427 ms | 525 ms | 524 ms | 226 ms | 330 ms | 431 ms |
+| Camera received | 26 a second | 28 | 28 | 26 | 28 | **4** | 27 |
+| Picture delay, median / 90% | 40 / 152 ms | 27 / 48 ms | 43 / 107 ms | 148 ms / **4.2 s** | 40 / 89 ms | 143 ms / **1.9 s** | 104 / 212 ms |
+| Mouth-to-ear (tone) | 76 ms | 76 ms | 76 ms | 76 ms | 80–92 ms | 112–120 ms | 113–119 ms |
+| Share received, a second | 12 | 14 | 14 | 3–10 | 6–7 | 2.7 | 4–5 |
+| Share delay, median / 90% | 271 / 514 ms | 51 / 235 ms | 105 / 326 ms | 1.1 / 1.7 s | 145 ms / 1.1 s | 206 / 482 ms | 322 ms / 1.1 s |
+| Shared text readable (OCR, 26 px text) | yes, 100% | yes | yes | yes | yes | yes | yes |
+| CPU, caller / callee (% of one core, whole run) | 43 / 35 | 34 / 28 | 42 / 35 | 29 / 24 | 35 / 28 | 18 / 15 | 29 / 23 |
+
+- **Targets**: under 300 ms on a local network and under 500 ms across the internet. Sound meets
+  both in every case measured (76 to 120 ms plus the hardware). Pictures meet them in the median
+  everywhere, and at the 90th percentile except at 15% loss (stalls of up to about 4 s while a
+  lost keyframe is asked for again) and at 500 kbit/s (about 2 s). A share at 15% loss takes 1 to
+  2 s. These are loopback numbers: across a real network add its own delay.
+- **500 kbit/s**: sound stays clear; the camera drops to about 4 pictures a second rather than
+  pausing (the estimate stayed above the pause threshold); a share drops to under 3 a second and
+  stays sharp.
+- **Soak, 10 minutes** (3% loss, 40 ms delay, 2-minute share): the call stayed up; 26 to 28
+  pictures a second in every 10 s window; picture delay 71 ms median at the start and at the end;
+  sound 96 to 116 ms; the share arrived (1725 of 1726 pictures); memory of each copy with its web
+  views grew about 30 MB (537 to 564 MB, 543 to 576 MB), not checked over longer calls.
+- **Not measured**: a real camera and microphone (glass-to-glass with a filmed clock, a recorded
+  clap); release builds (debug builds use more CPU); a real network between two computers; the
+  phone's CPU and **battery** (no real phone was connected: TESTING.md §11 step 7). The emulator
+  runs the phone's ARM code translated, so its numbers (5 to 8 pictures a second) say nothing
+  about a phone.
 
 ## 1. What the spikes found
 
@@ -304,7 +367,7 @@ SHA-512 of the two fingerprints in sorted order (like Signal), shown on both sid
 | Noise off/low/high | Off; Low = AEC module's webrtc noise suppression; High = + RNNoise (`voice.rs`) | `noiseSuppression` on for Low/High (WebView2); High = same as Low (no RNNoise; a WASM RNNoise needs approval) | libwebrtc NS on for Low/High |
 | Even out my voice level | the existing `voice.rs` AGC | `autoGainControl` | libwebrtc AGC |
 | Microphone ducking | does not apply to video calls | — | — |
-| Speaker delay (0–250 ms) | **does not apply** to video calls (no look-ahead delay; measure in Phase 5) | — | — |
+| Speaker delay (0–250 ms) | **does not apply** to video calls (no look-ahead delay; measured in Phase 5: none is added) | — | — |
 | Mic / speaker | the same PipeWire node names (Rust plays and records itself) | device ids matched by label | system routing |
 
 Only one echo canceller runs on any call: on Linux the PipeWire one (the webview does no audio); on

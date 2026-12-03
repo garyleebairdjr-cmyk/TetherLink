@@ -3,7 +3,7 @@
 Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and message is fictional
 (see `demo/fixture.json`); `scripts/scrub-check.py` checks each picture before it is kept.
 
-## Desktop (48)
+## Desktop (59)
 
 
 ### First run and connecting
@@ -62,39 +62,55 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [desktop-30-contact-picture.png](desktop/desktop-30-contact-picture.png) | A contact with a picture kept only on this computer |
 | [desktop-31-contact-edit.png](desktop/desktop-31-contact-edit.png) | Editing a contact |
 
+### Video calls
+
+| Screenshot | Shows |
+| --- | --- |
+| [desktop-32-video-contacts.png](desktop/desktop-32-video-contacts.png) | Video calls: contacts, recent calls and a safety number |
+| [desktop-33-video-incoming.png](desktop/desktop-33-video-incoming.png) | Video calls: an incoming video call |
+| [desktop-34-video-call.png](desktop/desktop-34-video-call.png) | Video calls: a two-person call (test pattern) |
+| [desktop-35-video-call-details.png](desktop/desktop-35-video-call-details.png) | Video calls: Call details, through a relay whose address is shown only in part |
+| [desktop-36-video-their-share.png](desktop/desktop-36-video-their-share.png) | Video calls: the other person shares their phone screen (fictional) |
+| [desktop-37-video-sharing.png](desktop/desktop-37-video-sharing.png) | Video calls: you are sharing your screen |
+| [desktop-38-video-group.png](desktop/desktop-38-video-group.png) | Group call of four (test patterns) |
+| [desktop-39-video-group-share.png](desktop/desktop-39-video-group-share.png) | Group call: someone shares a computer screen (fictional) |
+| [desktop-40-video-waiting.png](desktop/desktop-40-video-waiting.png) | Group call: someone in the waiting room |
+| [desktop-41-video-invite.png](desktop/desktop-41-video-invite.png) | Group call: an invite link and its QR code (fictional link) |
+| [desktop-42-video-share-bar.png](desktop/desktop-42-video-share-bar.png) | The "You are sharing" window, above all other windows while you share |
+
 ### Settings
 
 | Screenshot | Shows |
 | --- | --- |
-| [desktop-32-settings-connection.png](desktop/desktop-32-settings-connection.png) | Settings: Connection |
-| [desktop-33-settings-calls.png](desktop/desktop-33-settings-calls.png) | Settings: Calls |
-| [desktop-34-settings-notifications.png](desktop/desktop-34-settings-notifications.png) | Settings: Notifications |
-| [desktop-35-settings-general.png](desktop/desktop-35-settings-general.png) | Settings: General |
-| [desktop-36-settings-backup.png](desktop/desktop-36-settings-backup.png) | Settings: Backup |
-| [desktop-37-settings-keyboard.png](desktop/desktop-37-settings-keyboard.png) | Settings: Keyboard |
-| [desktop-38-settings-about.png](desktop/desktop-38-settings-about.png) | Settings: About |
-| [desktop-39-settings-mic-test.png](desktop/desktop-39-settings-mic-test.png) | Settings: Calls, microphone test results |
-| [desktop-40-settings-find-delay.png](desktop/desktop-40-settings-find-delay.png) | Settings: Calls, Find best delay result |
+| [desktop-43-settings-connection.png](desktop/desktop-43-settings-connection.png) | Settings: Connection |
+| [desktop-44-settings-calls.png](desktop/desktop-44-settings-calls.png) | Settings: Calls |
+| [desktop-45-settings-notifications.png](desktop/desktop-45-settings-notifications.png) | Settings: Notifications |
+| [desktop-46-settings-general.png](desktop/desktop-46-settings-general.png) | Settings: General |
+| [desktop-47-settings-backup.png](desktop/desktop-47-settings-backup.png) | Settings: Backup |
+| [desktop-48-settings-keyboard.png](desktop/desktop-48-settings-keyboard.png) | Settings: Keyboard |
+| [desktop-49-settings-about.png](desktop/desktop-49-settings-about.png) | Settings: About |
+| [desktop-50-settings-mic-test.png](desktop/desktop-50-settings-mic-test.png) | Settings: Calls, microphone test results |
+| [desktop-51-settings-find-delay.png](desktop/desktop-51-settings-find-delay.png) | Settings: Calls, Find best delay result |
 
 ### Dark theme
 
 | Screenshot | Shows |
 | --- | --- |
-| [desktop-41-dark-chat.png](desktop/desktop-41-dark-chat.png) | Dark theme: chat |
-| [desktop-42-dark-notifications.png](desktop/desktop-42-dark-notifications.png) | Dark theme: notifications |
-| [desktop-43-dark-call.png](desktop/desktop-43-dark-call.png) | Dark theme: call on this computer |
-| [desktop-44-dark-settings-calls.png](desktop/desktop-44-dark-settings-calls.png) | Dark theme: Settings, Calls |
+| [desktop-52-dark-chat.png](desktop/desktop-52-dark-chat.png) | Dark theme: chat |
+| [desktop-53-dark-notifications.png](desktop/desktop-53-dark-notifications.png) | Dark theme: notifications |
+| [desktop-54-dark-call.png](desktop/desktop-54-dark-call.png) | Dark theme: call on this computer |
+| [desktop-55-dark-settings-calls.png](desktop/desktop-55-dark-settings-calls.png) | Dark theme: Settings, Calls |
 
 ### 1280x800
 
 | Screenshot | Shows |
 | --- | --- |
-| [desktop-45-1280-chat.png](desktop/desktop-45-1280-chat.png) | 1280x800: chat |
-| [desktop-46-1280-calls.png](desktop/desktop-46-1280-calls.png) | 1280x800: incoming call |
-| [desktop-47-1280-notifications.png](desktop/desktop-47-1280-notifications.png) | 1280x800: notifications |
-| [desktop-48-1280-settings.png](desktop/desktop-48-1280-settings.png) | 1280x800: settings |
+| [desktop-56-1280-chat.png](desktop/desktop-56-1280-chat.png) | 1280x800: chat |
+| [desktop-57-1280-calls.png](desktop/desktop-57-1280-calls.png) | 1280x800: incoming call |
+| [desktop-58-1280-notifications.png](desktop/desktop-58-1280-notifications.png) | 1280x800: notifications |
+| [desktop-59-1280-settings.png](desktop/desktop-59-1280-settings.png) | 1280x800: settings |
 
-## Android (13)
+## Android (23)
 
 
 ### Phone app
@@ -110,13 +126,28 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [android-07-setup-needed-more.png](android/android-07-setup-needed-more.png) | Call audio switches off |
 | [android-08-unpair.png](android/android-08-unpair.png) | Unpairing asks first |
 
+### Phone video calls
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-09-video-contacts.png](android/android-09-video-contacts.png) | Video calls: contacts and group calls |
+| [android-10-video-quality.png](android/android-10-video-quality.png) | Video calls: Picture quality |
+| [android-11-video-incoming.png](android/android-11-video-incoming.png) | An incoming video call |
+| [android-12-video-call.png](android/android-12-video-call.png) | A two-person video call (test pattern) |
+| [android-13-video-details.png](android/android-13-video-details.png) | Call details, through a relay whose address is shown only in part |
+| [android-14-video-their-share.png](android/android-14-video-their-share.png) | The computer shares its screen (fictional) |
+| [android-15-video-sharing.png](android/android-15-video-sharing.png) | This phone shares its screen |
+| [android-16-video-group.png](android/android-16-video-group.png) | A group call of four (test patterns) |
+| [android-17-video-waiting.png](android/android-17-video-waiting.png) | Group call: someone in the waiting room |
+| [android-18-video-invite.png](android/android-18-video-invite.png) | Group call: an invite link and its QR code (fictional link) |
+
 ### Dark theme
 
 | Screenshot | Shows |
 | --- | --- |
-| [android-09-dark-not-paired.png](android/android-09-dark-not-paired.png) | Dark theme: Not paired yet: scan the computer's code |
-| [android-10-dark-pair-bluetooth.png](android/android-10-dark-pair-bluetooth.png) | Dark theme: Pairing by Bluetooth, with the computer listed |
-| [android-11-dark-pair-code.png](android/android-11-dark-pair-code.png) | Dark theme: Comparing the 6-digit code |
-| [android-12-dark-connected.png](android/android-12-dark-connected.png) | Dark theme: Connected, everything allowed |
-| [android-13-dark-connected-more.png](android/android-13-dark-connected-more.png) | Dark theme: Call audio, in-call controls and the computer |
+| [android-19-dark-not-paired.png](android/android-19-dark-not-paired.png) | Dark theme: Not paired yet: scan the computer's code |
+| [android-20-dark-pair-bluetooth.png](android/android-20-dark-pair-bluetooth.png) | Dark theme: Pairing by Bluetooth, with the computer listed |
+| [android-21-dark-pair-code.png](android/android-21-dark-pair-code.png) | Dark theme: Comparing the 6-digit code |
+| [android-22-dark-connected.png](android/android-22-dark-connected.png) | Dark theme: Connected, everything allowed |
+| [android-23-dark-connected-more.png](android/android-23-dark-connected-more.png) | Dark theme: Call audio, in-call controls and the computer |
 

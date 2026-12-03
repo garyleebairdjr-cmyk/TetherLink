@@ -39,4 +39,12 @@ agreed, no screenshots of a real desktop or phone in reports.
 - [ ] Call someone whose device is off: "not online" within a few seconds, no endless ringing.
 - [ ] "Local network only" on: a contact on another network cannot be called; same network still works.
 
+**Group calls and picture quality**
+- [ ] Three or four people: grid, mute, raise hand, chat; a guest by link waits until let in.
+- [ ] Through your group-call server (if you run one): the phone joins and both sides see each other.
+- [ ] Call details (computer: Devices → Call details; phone: Details): the connection and numbers look right.
+- [ ] Picture quality / Settings → Video: 360p or data saver on, the other side sees a smaller picture.
+- [ ] A slow connection (e.g. a weak hotspot): sound continues, the camera pauses and comes back.
+- [ ] Phone battery: note the level before and after a 10-minute video call.
+
 **Note for each test:** devices and versions, network (same Wi-Fi?), what failed, and the time.

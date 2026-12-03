@@ -129,3 +129,11 @@
   the share tile takes the screen when space is short. Chat is not stored unless you save
   it, and only the computer can save it. Through a server, chat passes through the host's
   device. Only Linux and the phone listed in [TESTING.md](TESTING.md) §10 were run.
+- **Picture quality (Phase 5).** Pictures adapt to the connection in two-person and mesh calls;
+  through a group-call server each sender sends **one quality** (no simulcast), so a member on a
+  slow link gets pictures it may not keep up with. At 15% packet loss pictures stall for up to
+  about 4 s at times; at 500 kbit/s the camera drops to about 4 pictures a second; sound stayed
+  clear in every case measured, and shared text stayed readable (numbers: VIDEO_DESIGN.md, Phase 5
+  status, all on one computer with synthetic media). On the phone, the sound-only fallback was
+  tried only with a debug override, the hardware encoder only on paper (the emulator has none),
+  and battery use was not measured. Call details are shown only when opened and never stored.

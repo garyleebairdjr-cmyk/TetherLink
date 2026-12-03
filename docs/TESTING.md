@@ -410,6 +410,55 @@ Status at the end of Phase 4:
 | 3 | Eight through the server, a ninth refused | **pass** (automated, loopback, alone on the CPU) |
 | 4 | Two computers and your phone in a mesh: invite with one tap, the phone's grid, chat, raise hand, mute-all, remove; a share from a computer and, if possible, from the phone | not run (you) |
 | 5 | The group-call server on another computer and two computers through it across real networks | not run (you) |
-| 6 | A phone invited to a call through the server: it declines and says why | **pass** (automated, Kotlin against the desktop core); not seen on a real phone |
+| 6 | A phone in a call through the server (Phase 5: it joins as a member; an older phone app declines and says why) | **pass** (automated, Kotlin against the desktop core; by hand on an emulator, see above); not seen on a real phone |
 | 7 | Screen readers (Orca, TalkBack) in the group-call window | not run |
 | 8 | Windows, macOS | not run (they have no group calls) |
+
+## 11. Picture quality, Call details and long calls (Phase 5)
+
+Synthetic pictures, tone and screens only. The measured numbers and what they mean are in
+[VIDEO_DESIGN.md](VIDEO_DESIGN.md), "Phase 5 status".
+
+### Automated
+`./scripts/test.sh` runs these and ends with a list of what passed and what it skipped, and why:
+
+- `desktop/src/adapt.test.js`, `desktop/src/details.test.js` and the Kotlin `QualityTest`: the
+  same rules on both platforms (Settings limits, data saver, a share keeps its size and drops
+  pictures a second first, sound-only fallback with its hold and retry times, the Call details
+  lines, relay addresses shown only in part).
+- **No media left behind**: `scripts/check-no-media.py` after every loopback and soak run (no
+  session descriptions, ICE candidates, long encoded blobs or media files in the logs or the data
+  folders, and no app file changed elsewhere), and `LogWatch` in the Kotlin interop tests (every
+  line the phone's protocol logs).
+- **Soak** (`scripts/video-soak.sh`, about 12 minutes; `SKIP_SOAK=1` leaves it out, listed as
+  skipped): two copies in a 10-minute call over the app's own shaper (3% loss, 40 ms delay each
+  way, no sudo), with a two-minute share in the middle.
+- Skipped and said so: the loopback and soak runs without Xephyr or a desktop session; a real
+  coturn relay (needs Docker); anything on a phone (below).
+
+### By hand on an emulator (not in `test.sh`)
+- Sound-only fallback on the phone: a debug build reads an estimate from
+  `files/test-bwe` (`run-as link.tether.app sh -c 'echo 100000 > /data/data/link.tether.app/files/test-bwe'`).
+  December 2026: the camera paused about 6 s later with the note on the call screen, the computer
+  showed "pictures are paused", and the camera came back about 9 s after the file was removed.
+  The emulator's own network shaping does not reach its Wi-Fi, so this was not tried with a
+  real slow network.
+- Call details on the phone in a call with a desktop copy: local network, about 12 ms round
+  trip, the phone's camera 270×480 to 360×640 at 5 to 7 pictures a second (translated ARM code
+  on an x86 emulator), software encoder, receiving 1280×720.
+- Demo scenes and screenshots: `scripts/screenshots.sh` (desktop in Playwright, Android on the
+  emulator), then `scripts/scrub-check.py` on every picture.
+
+### Self-test plan (needs you for the steps marked "you")
+
+| # | Step | Result |
+|---|------|--------|
+| 1 | 10-minute call with a share over 3% loss and 40 ms delay: stays up, no creeping delay, no growing memory | **pass** (automated, loopback) |
+| 2 | 5% and 15% loss, 500 kbit/s and 2 Mbit/s caps: what happens, and whether shared text stays readable | measured, see VIDEO_DESIGN.md |
+| 3 | Nothing about a call in logs or on disk | **pass** (automated, desktop and the phone's protocol) |
+| 4 | Call details on both, numbers plausible | desktop: loopback; phone: emulator |
+| 5 | Phone: a slow real network pauses the camera and sound continues; Picture quality choices take effect | fallback only with the debug override; you, on a real phone |
+| 6 | Phone: hardware encoder chosen (Call details says "hardware") | not run: the emulator has only software (you, on a real phone) |
+| 7 | Phone battery over 10 minutes: a video call, and a share to the computer | not run (you, on a real phone) |
+| 8 | Latency with a real camera and microphone (a clock filmed, a clap recorded) | not run (you) |
+
