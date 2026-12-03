@@ -151,7 +151,14 @@ const C = {
   vc_extra: () => {}, vc_media_up: () => {}, vc_mute: () => {}, vc_level: () => null, vc_frame: () => {}, vc_keyframe: () => {},
   vc_subscribe: () => {}, vc_sound_again: () => {}, vc_selftest_report: () => {},
   vc_share_asking: () => {}, vc_sharing: () => {}, vc_share_stop: () => {},
-  vc_net_state: () => ({ signal: { state: 'off' }, turnUser: '', turnPass: false }), vc_turn_login: () => {}, vc_net_test: () => 'STUN reached: stun.example.test.', vc_ice: () => ({ config: {}, login: {} }),
+  // Group calls are not part of the demo either.
+  vc_volume: () => {}, vc_levels: () => ({}), vc_conf_state: () => null, vc_extra_all: () => {},
+  vc_conf_start: () => { throw new Error('Not in the demo') }, vc_conf_join: () => { throw new Error('Not in the demo') },
+  vc_conf_invite: () => {}, vc_conf_link: () => { throw new Error('Not in the demo') }, vc_conf_revoke: () => {}, vc_conf_admit: () => {},
+  vc_conf_remove: () => {}, vc_conf_lock: () => {}, vc_conf_waiting_room: () => {}, vc_conf_mute_all: () => {}, vc_conf_end: () => {},
+  vc_conf_leave: () => {}, vc_conf_hand: () => {}, vc_chat: () => {}, vc_conf_use_sfu: () => { throw new Error('Not in the demo') },
+  vc_sfu_secret: () => {},
+  vc_net_state: () => ({ signal: { state: 'off' }, turnUser: '', turnPass: false, sfuSecret: false }), vc_turn_login: () => {}, vc_net_test: () => 'STUN reached: stun.example.test.', vc_ice: () => ({ config: {}, login: {} }),
   // Call audio.
   audio_devices: () => ({ mics: [{ name: 'demo_mic_builtin', label: 'Built-in Microphone' }, { name: 'demo_mic_usb', label: 'USB Headset Microphone' }],
     speakers: [{ name: 'demo_spk_builtin', label: 'Built-in Speakers' }, { name: 'demo_spk_usb', label: 'USB Headset' }], phone: true,
