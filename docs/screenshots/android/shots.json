@@ -58,7 +58,7 @@
       "file": "android-10-dark-pair-bluetooth.png",
       "caption": "Dark theme: Pairing by Bluetooth, with the computer listed",
       "group": "Dark theme",
-      "text": "        Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts   "
+      "text": "        Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts Add, change and delete contacts and their pictures from the computer   "
     },
     {
       "file": "android-11-dark-pair-code.png",
