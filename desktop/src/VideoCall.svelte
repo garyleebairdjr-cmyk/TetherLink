@@ -143,10 +143,10 @@
   .call { position: fixed; inset: 0; z-index: 15; background: #10131d; color: #fff; display: flex; flex-direction: column; }
   .top { display: flex; gap: 14px; align-items: center; padding: 12px 18px; font-size: 15px; } .top .dim { opacity: .7; font-size: 13px; }
   .lock { display: inline-flex; gap: 4px; align-items: center; background: #ffffff1a; border-radius: 99px; padding: 3px 10px; font-size: 13px; }
-  .area { flex: 1; position: relative; display: grid; min-height: 0; }
-  .remote { position: relative; display: grid; place-items: center; min-height: 0; grid-area: 1 / 1; }
+  .area { flex: 1; position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; overflow: hidden; }
+  .remote { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; overflow: hidden; grid-area: 1 / 1; }
   .remote.tile { position: absolute; left: 16px; top: 16px; width: 240px; height: 135px; border-radius: 12px; overflow: hidden; background: #222; box-shadow: 0 4px 16px #0008; z-index: 2; }
-  .share { grid-area: 1 / 1; position: relative; display: grid; place-items: center; min-height: 0; background: #000; }
+  .share { grid-area: 1 / 1; position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; overflow: hidden; background: #000; }
   .share canvas, .share video { width: 100%; height: 100%; object-fit: contain; }
   .label { position: absolute; left: 8px; bottom: 8px; background: #000a; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
   .share .label { left: 16px; bottom: 16px; font-size: 14px; }

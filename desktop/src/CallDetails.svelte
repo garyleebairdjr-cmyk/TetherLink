@@ -13,10 +13,10 @@
     if (!c) return []
     if (!vc.conf) {
       const first = Object.values(m.inn ?? {})[0]
-      return [{ name: c.name, lines: details({ stats: c.stats, path: c.path, out: m.out, inn: first }) }]
+      return [{ name: c.name, lines: details({ stats: c.stats, path: c.pathKind, out: m.out, inn: first }) }]
     }
     const viaServer = vc.conf.mode === 'sfu'
-    return Object.values(vc.legs).map((l) => ({ name: nameOf(l.fp), lines: details({ stats: l.stats, path: l.path, out: m.out, inn: m.inn?.[l.leg], viaServer }) }))
+    return Object.values(vc.legs).map((l) => ({ name: nameOf(l.fp), lines: details({ stats: l.stats, path: l.pathKind, out: m.out, inn: m.inn?.[l.leg], viaServer }) }))
   })
 </script>
 

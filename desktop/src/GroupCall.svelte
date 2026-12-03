@@ -177,7 +177,7 @@
             </div>
             <h2>Room</h2>
             {#if conf.mode === 'mesh' && conf.sfuSet}
-              <p class="dim">Up to 4 people connect to each other directly. To have up to 8 people, move the call to your group-call server; phones in the call cannot follow it yet and leave.</p>
+              <p class="dim">Up to 4 people connect to each other directly. To have up to 8 people, move the call to your group-call server. Everyone moves with it, phones too; a phone with an older Tether Link leaves.</p>
               <div class="row"><button onclick={useServer}>Move to the group-call server</button></div>
             {/if}
             <label class="check"><input type="checkbox" checked={conf.waitingRoom} onchange={(e) => setWaitingRoom(e.target.checked)} /> People with a link wait until I let them in</label>
@@ -226,11 +226,11 @@
   .warnp { background: #8a5a00; }
   .meshwarn { margin: 0 18px 6px; font-size: 13px; background: #6b4b00; border-radius: 8px; padding: 6px 10px; }
   .body { flex: 1; display: flex; min-height: 0; }
-  .stage { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; padding: 8px; gap: 8px; }
-  .grid { flex: 1; display: grid; gap: 8px; grid-auto-rows: minmax(0, 1fr); }
-  .main { flex: 1; display: grid; min-height: 0; }
+  .stage { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 8px; gap: 8px; }
+  .grid { flex: 1; display: grid; gap: 8px; grid-auto-rows: minmax(0, 1fr); min-height: 0; }
+  .main { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
   .strip { display: flex; gap: 8px; height: 120px; flex: none; overflow-x: auto; } .strip .tile { width: 200px; flex: none; }
-  .tile { position: relative; background: #1d2130; border-radius: 12px; overflow: hidden; display: grid; place-items: center; min-height: 0; outline: 3px solid transparent; }
+  .tile { position: relative; background: #1d2130; border-radius: 12px; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; outline: 3px solid transparent; }
   .tile.speaking { outline-color: #6fd08c; }
   .tile.sharetile { background: #000; }
   .tile canvas { width: 100%; height: 100%; object-fit: contain; grid-area: 1 / 1; } .mirror { transform: scaleX(-1); } .hide { display: none; }
