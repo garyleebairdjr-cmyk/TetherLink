@@ -424,7 +424,9 @@ impl Engine {
         if let Some(s) = lock(&self.sfu).as_mut() { s.epoch = Some(epoch); }
     }
     fn sfu_start(self: &Arc<Self>) -> Result<(), String> {
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| "no runtime".to_string())?;
+        // Called from the app's command threads, which have no Tokio runtime of their own (tests
+        // run inside one): join through the app's runtime then.
+        let handle = tokio::runtime::Handle::try_current().ok();
         let (tx, rx) = mpsc::channel();
         let cfg = lock(&self.net).clone();
         let net = rtc::start(&cfg, tx)?;
@@ -441,7 +443,10 @@ impl Engine {
         let me = self.clone();
         std::thread::Builder::new().name("tl-sfu-join".into()).spawn(move || {
             let r = orx.recv_timeout(Duration::from_secs(3)).map_err(|_| "the network side did not answer".to_string()).and_then(|r| r)
-                .and_then(|offer| handle.block_on(me.peers.sfu_join(offer)).map_err(|e| e.to_string()))
+                .and_then(|offer| match &handle {
+                    Some(h) => h.block_on(me.peers.sfu_join(offer)),
+                    None => tauri::async_runtime::block_on(me.peers.sfu_join(offer)),
+                }.map_err(|e| e.to_string()))
                 .and_then(|answer| {
                     let (t, r) = mpsc::channel();
                     ntx.send(rtc::Cmd::Remote(answer, t)).map_err(|_| "the call is over".to_string())?;
