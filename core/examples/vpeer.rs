@@ -57,6 +57,12 @@ async fn main() {
                 "confadmit" => say(match p.conf_admit(&unb64_32(&arg(1)).unwrap()) { Ok(()) => "ADMITTED".into(), Err(e) => format!("ERR {e}") }),
                 "confremove" => say(match p.conf_remove(&unb64_32(&arg(1)).unwrap()) { Ok(()) => "REMOVED".into(), Err(e) => format!("ERR {e}") }),
                 "confend" => say(match p.conf_end() { Ok(()) => "ENDED".into(), Err(e) => format!("ERR {e}") }),
+                // A group-call server's address and a test secret (nothing listens there; the
+                // switch only tells everyone in the call).
+                "confsfu" => {
+                    p.set_sfu(Some((arg(1), b"CHANGE_ME-test-secret-not-real".to_vec())));
+                    say(match p.conf_use_sfu() { Ok(()) => "SFU".into(), Err(e) => format!("ERR {e}") })
+                }
                 "confkey" => say(format!("KEY {}", p.conf_key().map(|k| k.1 as i64).unwrap_or(-1))),
                 "confstate" => say(format!("STATE {}", p.conf_state())),
                 "chat" => say(match p.chat(format!("{} {}", arg(1), arg(2)).trim()) { Ok(()) => "CHATTED".into(), Err(e) => format!("ERR {e}") }),

@@ -81,6 +81,20 @@ class ConfInteropTest {
         assertNull(phone.confKey())
     }
 
+    @Test fun a_call_moved_to_a_group_call_server_ends_on_the_phone_with_the_reason() {
+        pairWithDesktop(phone)
+        cmd("confstart"); wait("CONF ")
+        cmd("confinvite ${Crypto.b64(phone.key.fingerprint)}")
+        assertTrue(phone.accept(event(events, "vcall.incoming").str("room"), false))
+        event(events, "vconf") { phone.confKey() != null }
+        cmd("confsfu sfu.example.test:47300/${Crypto.b64(ByteArray(32) { 9 })}")
+        assertEquals("SFU", wait("SFU").trim())
+        val ended = event(events, "vconf.ended")
+        assertEquals("sfu", ended.str("reason"))
+        assertTrue("cannot join" in ended.str("words"), ended.str("words"))
+        assertNull(phone.confKey())
+    }
+
     @Test fun the_phone_hosts_and_the_desktop_joins_with_a_link_through_the_waiting_room() {
         phone.confStart()
         val link = phone.confLink(60)

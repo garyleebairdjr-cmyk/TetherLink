@@ -123,10 +123,13 @@ fun isLocalAddr(a: String): Boolean {
         (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc)
 }
 
+/** Why a phone leaves or cannot join a call through a group-call server. */
+const val SFU_WORDS = "Phones cannot join calls through a group-call server yet; a computer can."
 fun reasonWords(r: String) = when (r) {
     "declined" -> "Declined"; "busy" -> "Busy"; "no-answer" -> "No answer"; "hangup" -> "Call ended"; "offline" -> "Not online"
     "lost" -> "Connection lost"; "verify" -> "This call could not be verified, so it was ended."; "cancelled" -> "Cancelled"
-    "removed" -> "The host removed you from the call."; "ended" -> "The host ended the call for everyone."; else -> "Call ended"
+    "removed" -> "The host removed you from the call."; "ended" -> "The host ended the call for everyone."
+    "sfu" -> "The host moved the call to a group-call server. $SFU_WORDS"; else -> "Call ended"
 }
 
 class Peers(
@@ -837,6 +840,14 @@ class Peers(
         val info = b["conf"] as JsonObject
         val id = try { VideoCrypto.unb64(info.str("id")).also { require(it.size == 16) } } catch (e: Exception) { return }
         val mode = ConfMode.parse(info.str("mode"))
+        if (mode == ConfMode.SFU) {
+            // This phone cannot send its media encrypted frame by frame yet (docs/LIMITS.md).
+            end(room, "busy", true)
+            val wasJoining = synchronized(lock) { joining?.takeIf { it.invite.conf.contentEquals(id) }?.also { joining = null } != null }
+            if (wasJoining) ev("vconf.join", "state" to "refused", "words" to SFU_WORDS)
+            ev("vconf.note", "words" to "${nameOf(fp)} invited you to a group call through a group-call server. $SFU_WORDS")
+            return
+        }
         val leg: Boolean? = synchronized(lock) {
             val memberLeg = conf?.let { it.id.contentEquals(id) && it.has(fp) && !it.ended } == true
             val j = joining
@@ -928,7 +939,7 @@ class Peers(
             }
             "conf.hand" -> if (legConf != null) ev("vconf.hand", "from" to b64(fp), "up" to ((b["up"] as? JsonPrimitive)?.booleanOrNull == true))
             "conf.fwd" -> onForward(fp, b)
-            "conf.leave" -> {}
+            "conf.leave", "conf.token", "conf.relay" -> {}
             else -> {
                 // The other side of a two-person call made it a group call: join that room.
                 if (b.type == "conf.roster") synchronized(lock) {
@@ -948,6 +959,7 @@ class Peers(
                     Applied.RemovedMe -> confOver("removed")
                     Applied.Ended -> confOver("ended")
                     Applied.MuteAll -> ev("vconf.muteall", "words" to "The host muted everyone. Unmute when you want to talk.")
+                    is Applied.Mode -> if (r.mode == ConfMode.SFU) confOver("sfu") else emitConf()
                     else -> emitConf()
                 }
             }
