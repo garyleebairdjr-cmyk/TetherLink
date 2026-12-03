@@ -164,7 +164,12 @@ struct SfuConn {
     tx: mpsc::Sender<Value>,
     /// Who sits in which seat on the server (the seat decides where their media arrives).
     seats: HashMap<Fingerprint, u32>,
+    /// The host was seen on the server; `host_gone` counts its seat's absences (see `watch_host`).
+    host_seen: bool,
+    host_gone: Option<u64>,
 }
+/// How long the host's seat on a group-call server may stay empty before the host counts as gone.
+pub const HOST_GONE: Duration = Duration::from_secs(20);
 /// This device joining someone's group call with a link, until it is let in.
 struct Joining {
     invite: Invite,
@@ -1266,6 +1271,29 @@ impl Peers {
     fn to_all_legs(&self, body: &Value) {
         for (room, _) in self.legs() { self.send_body(&room, body.clone()); }
     }
+    /// In a call through the server, the link to the host carries no media, so nothing else
+    /// notices a host that vanished (its app quit, its network went): when the host's seat on the
+    /// server has been empty for HOST_GONE, its link is taken as ended.
+    fn watch_host(self: &Arc<Self>, gen: u64) {
+        let Some(host) = lock(&self.conf).as_ref().filter(|c| !c.is_host()).map(|c| c.host) else { return };
+        let mark = {
+            let mut g = lock(&self.sfu);
+            let Some(c) = g.as_mut().filter(|c| c.gen == gen) else { return };
+            if c.seats.contains_key(&host) { c.host_seen = true; c.host_gone = None; return }
+            if !c.host_seen || c.host_gone.is_some() { return }
+            let m = rand::random::<u64>();
+            c.host_gone = Some(m);
+            m
+        };
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(HOST_GONE).await;
+            if !lock(&me.sfu).as_ref().is_some_and(|c| c.gen == gen && c.host_gone == Some(mark)) { return }
+            eprintln!("video: the host left the group-call server and did not come back");
+            let rooms: Vec<Room> = me.legs().into_iter().filter(|(_, f)| *f == host).map(|(r, _)| r).collect();
+            for r in rooms { me.end(&r, "offline", false); }
+        });
+    }
     /// A leg of the group call ended.
     fn leg_ended(&self, id: &ConfId, fp: &Fingerprint) {
         let (host, gone_host) = {
@@ -1498,7 +1526,7 @@ impl Peers {
         }).await.map_err(|_| proto("The group-call server did not answer."))??;
         let gen = self.gen.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = mpsc::channel::<Value>(32);
-        *lock(&self.sfu) = Some(SfuConn { gen, tx, seats: HashMap::new() });
+        *lock(&self.sfu) = Some(SfuConn { gen, tx, seats: HashMap::new(), host_seen: false, host_gone: None });
         let me = self.clone();
         tokio::spawn(async move {
             let (mut r, mut w) = tokio::io::split(s);
@@ -1519,6 +1547,7 @@ impl Peers {
                         Some("sfu.seats") => {
                             let seats: HashMap<Fingerprint, u32> = v["seats"].as_object().map(|m| m.iter().filter_map(|(f, n)| Some((unb64_32(f).ok()?, n.as_u64()? as u32))).collect()).unwrap_or_default();
                             if let Some(c) = lock(&me.sfu).as_mut().filter(|c| c.gen == gen) { c.seats = seats; }
+                            me.watch_host(gen);
                             me.emit_conf();
                         }
                         Some("sfu.kicked") => return Ok(()),
