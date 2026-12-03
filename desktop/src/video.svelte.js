@@ -280,7 +280,7 @@ function groupEvent(e) {
       else { if (l.share === 'on') media.e.remoteShareGone?.(l.leg); l.share = e.state; l.note = shareWords(e.state, nameOf(l.fp)); l.noteAt = Date.now() }
       break
     case 'vcall.stats': if (l) l.stats = e; break
-    case 'vcall.path': if (l) l.path = e.words; break
+    case 'vcall.path': if (l) { l.path = e.words; l.pathKind = e.path } break
     case 'vcall.bitrate': media.bitrate(e.bps, e.leg); break
     case 'vcall.keyframe': media.keyframe(!!e.screen); break
     case 'vcall.ended': if (l) { media.legGone(l.leg); delete vc.legs[e.room] } break
@@ -392,7 +392,7 @@ export function videoEvent(e) {
       }
       break
     case 'vcall.media': if (mine(e)) { vc.call.phase = 'connected'; vc.call.words = 'Connected'; vc.call.since = Date.now(); vc.call.connectMs = e.connectMs; media.connected() } break
-    case 'vcall.path': if (mine(e)) vc.call.path = e.words; break
+    case 'vcall.path': if (mine(e)) { vc.call.path = e.words; vc.call.pathKind = e.path } break
     // A STUN or TURN server that did not work; the call may still connect another way.
     case 'vcall.note': if (mine(e)) say(e.words); break
     case 'vcall.net': if (mine(e)) { vc.call.words = e.words; vc.call.phase = e.words.startsWith('Reconnecting') ? 'reconnecting' : vc.call.phase } break
@@ -880,6 +880,34 @@ const media = {
 }
 
 // ---------- self-test (debug builds with the test pattern only) ----------
+/**
+ * The soak test's caller (debug builds, test pattern only): keeps the call up for `minutes`,
+ * shares the fictional screen for two minutes in the middle, and every 10 s notes what arrived.
+ */
+async function soak(minutes, start, wait, report) {
+  const samples = []
+  const end = performance.now() + minutes * 60_000
+  const shareAt = performance.now() + Math.max(0, minutes / 2 - 1) * 60_000
+  let shareState = 'before', path = vc.call?.path
+  while (performance.now() < end) {
+    counts.delays.length = 0
+    const s0 = counts.shown, t = performance.now()
+    await wait(10_000)
+    if (shareState === 'before' && performance.now() >= shareAt) { await toggleShare(); shareState = 'on'; var shareFrom = counts.shareSent, shareStart = performance.now() }
+    else if (shareState === 'on' && performance.now() - shareStart >= Math.min(120_000, minutes * 60_000 / 4)) {
+      var shareSent = counts.shareSent - shareFrom, shareSecs = (performance.now() - shareStart) / 1000
+      endShare(); shareState = 'done'
+    }
+    const st = vc.call?.stats
+    path = vc.call?.path ?? path
+    samples.push({ at: Math.round((t - (end - minutes * 60_000)) / 1000), phase: vc.call?.phase ?? 'none', fps: Math.round((counts.shown - s0) / ((performance.now() - t) / 1000) * 10) / 10,
+      delay: summary(counts.delays), tone: st?.toneDelayMs ?? null, bwe: st?.bweKbps ?? null, rtt: st?.rttMs ?? null, sharing: shareState === 'on' })
+    if (!vc.call) break
+  }
+  hangUp()
+  report({ role: 'soak', minutes, ...start, path, samples, share: { sent: shareSent ?? 0, secs: shareSecs ?? 0 } })
+}
+
 export async function selftest() {
   const mode = vc.info?.selftest
   if (!mode) return
@@ -941,7 +969,10 @@ export async function selftest() {
       share: { states: counts.shareStates, sessions: counts.shareSessions.map((x) => ({ frames: x.frames, fps: Math.round(x.frames / x.secs * 10) / 10 })), delays: summary(counts.shareDelays), clearedAfterStop: counts.cleared ?? 0 } })
     return
   }
-  let addr = mode.slice('caller:'.length), found = 'address'
+  // soak:MINUTES:ADDRESS holds the call that long (scripts/video-soak.sh); caller:ADDRESS is the
+  // short loopback test.
+  const soakMin = mode.startsWith('soak:') ? Number(mode.split(':')[1]) || 10 : 0
+  let addr = soakMin ? mode.split(':').slice(2).join(':') : mode.slice('caller:'.length), found = 'address'
   await wait(2000)
   if (addr === 'nearby') {
     // Find the other copy the way a person would: Add contact > Nearby (mDNS on this network).
@@ -968,6 +999,8 @@ export async function selftest() {
   const firstAt = performance.now()
   const pic = await until(() => counts.shown > 0, 10_000)
   const firstPicture = Math.round(performance.now() - t0)
+  if (soakMin) return soak(soakMin, { setupMs: setup, firstPictureMs: Math.round(performance.now() - t0), connected: up, picture: pic }, wait, report)
+    .catch((e) => report({ role: 'soak', error: 'the soak test stopped: ' + (e?.message ?? e) }))
   counts.delays.length = 0
   const s0 = counts.shown, e0 = counts.sent
   await wait(10_000)
