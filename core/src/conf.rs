@@ -721,8 +721,12 @@ mod tests {
         assert!(c.can_add().is_ok(), "with a group-call server there is room");
         c.locked = true;
         assert!(c.can_add().unwrap_err().contains("locked"));
-        // Who dials whom: the later one.
+        // Through a server, members dial nobody but keep their leg to the host.
         let mut view = Conf::joined(c.id, c.host, ids[2].fingerprint(), Mode::Mesh);
+        view.apply(&c.host, &c.roster()).unwrap();
+        assert!(view.to_dial().is_empty());
+        // In a mesh, who dials whom: the later one.
+        c.mode = Mode::Mesh;
         view.apply(&c.host, &c.roster()).unwrap();
         let dial: Vec<u32> = view.to_dial().iter().map(|m| m.order).collect();
         assert_eq!(dial, vec![0, 1]);
