@@ -183,6 +183,18 @@ glass-to-glass: it leaves out the camera sensor and the display (typically 30 to
   runs the phone's ARM code translated, so its numbers (5 to 8 pictures a second) say nothing
   about a phone.
 
+### Known issues (to come back to)
+
+- **A server call sometimes never shows as connected on the computer.** In 2 of 7 runs of the
+  emulator test in docs/TESTING.md §10 (desktop `TETHERLINK_SELFTEST=host-sfu`, the emulator
+  answering), the desktop host never reached `sfuUp` after the call moved to the group-call
+  server; the self-test waits 60 s for it (`desktop/src/video.svelte.js`, `until(() =>
+  vc.conf?.sfuUp ...)`). Both failures came right after the phone had left a stale call; not seen
+  again in the 5 runs after that, and not tried on a real phone. Cause unknown. Places to look:
+  the server still holding the old call's seat or join token, the host's move to the server racing
+  the phone's leave, and the host's leg to the server not retrying ICE. Reproduce first: repeat
+  the run several times with the phone leaving a call just before each.
+
 ## 1. What the spikes found
 
 | Question | Result | Evidence |
