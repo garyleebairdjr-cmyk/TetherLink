@@ -59,7 +59,9 @@ fn code_number(s: &str) -> bool {
                 i += 1;
             }
             let joined = |j: Option<&u8>| j.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b',' || *c == b'/' || *c == b':');
-            if (4..=8).contains(&(i - start)) && !joined(start.checked_sub(1).and_then(|j| b.get(j))) && !joined(b.get(i)) {
+            // A full stop or comma after the digits ends a sentence unless a digit follows ("482913." but not "1,250.00").
+            let after = b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'/' || (matches!(c, b'.' | b',' | b':') && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())));
+            if (4..=8).contains(&(i - start)) && !joined(start.checked_sub(1).and_then(|j| b.get(j))) && !after {
                 return true;
             }
         } else {
@@ -202,6 +204,8 @@ mod tests {
         assert!(!code_number("total 1,250.00 at 10:30"));
         assert!(!code_number("call 5551234567"));
         assert!(code_number("g-482913 is your code"));
+        assert!(code_number("your code is 482913."));
+        assert_eq!(kind(&n("com.example.bank", "", "", "Sign-in code", "Your code is 482913. Don't share it.")), "codes");
         assert_eq!(kind(&n("com.bank", "", "", "Login", "New login from Chrome")), "other");
     }
 
