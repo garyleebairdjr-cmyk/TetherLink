@@ -2,6 +2,7 @@ package link.tether.protocol
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertNull
 import link.tether.protocol.Ui.Person
 import link.tether.protocol.Ui.Seg
@@ -68,5 +69,33 @@ class UiTest {
     @Test fun colours_are_steady_per_person() {
         assertEquals(23, Ui.hue("Jordan Lee")) // the same as the desktop's hue()
         assertEquals(7, Ui.hue(""))
+    }
+
+    private fun card(id: Long, name: String, vararg phones: String, editable: Boolean = true) = Ui.Card(id, name, "", phones.toList(), emptyList(), editable)
+
+    @Test fun contacts_are_found_by_name_or_number() {
+        val list = listOf(card(1, "Ana Lopez", "+1 (555) 010-0123"), card(2, "Luis", "555-010-0199", "88022"), card(3, "luis", "5550100155"), card(4, "Mo", "555-010-0199"))
+        assertEquals(listOf(list[2]), Ui.findContacts(list, "0155") { it })
+        assertEquals(listOf(list[0]), Ui.findContacts(list, "ana") { it })
+        assertEquals(list, Ui.findContacts(list, " ") { it })
+    }
+
+    @Test fun contact_edits_are_checked_before_saving() {
+        assertEquals("", Ui.contactProblem("Ana", "", "", listOf(""), emptyList()))
+        assertTrue(Ui.contactProblem("", "", "", emptyList(), emptyList()).contains("name or a number"))
+        assertTrue(Ui.contactProblem("", "", "", listOf("call me"), emptyList()).contains("not a phone"))
+        assertTrue(Ui.contactProblem("", "", "", emptyList(), listOf("x")).contains("not an e-mail"))
+    }
+
+    @Test fun duplicates_share_a_number_or_a_full_name_never_just_a_first_name() {
+        val l = listOf(card(1, "Ana Lopez", "+1 555-010-0123"), card(2, "Mom", "5550100123"), card(3, "ana  lopez"), card(4, "Luis"), card(5, "Luis"),
+            card(6, "Ro Only", "5550100123", editable = false))
+        assertEquals(listOf(listOf(1L, 2L, 3L)), Ui.findDuplicates(l) { it }.map { g -> g.map { it.id } })
+    }
+
+    @Test fun contacts_are_listed_under_a_letter() {
+        assertEquals("A", Ui.letter("ana"))
+        assertEquals("#", Ui.letter("555"))
+        assertEquals("#", Ui.letter(""))
     }
 }

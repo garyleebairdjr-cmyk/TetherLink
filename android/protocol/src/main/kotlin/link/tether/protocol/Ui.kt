@@ -137,4 +137,55 @@ object Ui {
         fun p(x: Long) = x.toString().padStart(2, '0')
         return if (s >= 3600) "${s / 3600}:${p(s / 60 % 60)}:${p(s % 60)}" else "${s / 60}:${p(s % 60)}"
     }
+
+    /** What the contact rules need of a contact; the app maps its own contacts to this. */
+    data class Card(val id: Long, val name: String, val company: String = "", val phones: List<String> = emptyList(),
+                    val emails: List<String> = emptyList(), val editable: Boolean = true)
+
+    /** Contacts whose name, company, e-mail or number matches, as the desktop's findContacts(). */
+    fun <T> findContacts(list: List<T>, text: String, card: (T) -> Card): List<T> {
+        val q = text.trim().lowercase()
+        if (q.isEmpty()) return list
+        val digits = if (DIGITY.matches(q)) q.filter { it.isDigit() } else ""
+        return list.filter { x ->
+            val c = card(x)
+            "${c.name} ${c.company}".lowercase().contains(q) || c.emails.any { it.lowercase().contains(q) } ||
+                (digits.isNotEmpty() && c.phones.any { it.filter(Char::isDigit).contains(digits) })
+        }
+    }
+
+    private val PHONE_OK = Regex("^[\\d+\\-() .*#,;/x]*\\d[\\d+\\-() .*#,;/x]*$")
+    private val MAIL_OK = Regex("^[^\\s@]+@[^\\s@]+$")
+
+    /** The first problem worth showing before saving a contact, or "". */
+    fun contactProblem(first: String, last: String, company: String, phones: List<String>, emails: List<String>): String {
+        phones.firstOrNull { it.isNotBlank() && !PHONE_OK.matches(it) }?.let { return "\"$it\" is not a phone number." }
+        emails.firstOrNull { it.isNotBlank() && !MAIL_OK.matches(it.trim()) }?.let { return "\"$it\" is not an e-mail address." }
+        if ((listOf(first, last, company) + phones + emails).none { it.isNotBlank() }) return "Enter a name or a number."
+        return ""
+    }
+
+    /** Groups of contacts that look like one person: a shared number or the same full name. Only changeable ones. */
+    fun <T> findDuplicates(list: List<T>, card: (T) -> Card): List<List<T>> {
+        val up = IntArray(list.size) { it }
+        fun root(i: Int): Int { var r = i; while (up[r] != r) r = up[r]; up[i] = r; return r }
+        val seen = HashMap<String, Int>()
+        fun link(k: String, i: Int) { val j = seen[k]; if (j != null) up[root(i)] = root(j) else seen[k] = i }
+        list.forEachIndexed { i, x ->
+            val c = card(x)
+            c.phones.forEach { p -> numberKey(p).takeIf { it.isNotEmpty() }?.let { link("n$it", i) } }
+            val name = c.name.trim().lowercase().replace(Regex("\\s+"), " ")
+            // One word is too often two different people.
+            if (name.contains(' ') && !DIGITY.matches(name)) link("a$name", i)
+        }
+        val groups = LinkedHashMap<Int, MutableList<T>>()
+        list.forEachIndexed { i, x -> if (card(x).editable) groups.getOrPut(root(i)) { ArrayList() } += x }
+        return groups.values.filter { it.size in 2..10 }
+    }
+
+    /** The heading a contact is listed under: its first letter, or "#". */
+    fun letter(name: String): String {
+        val l = name.trim().firstOrNull()?.uppercaseChar() ?: return "#"
+        return if (l.isLetter()) l.toString() else "#"
+    }
 }
