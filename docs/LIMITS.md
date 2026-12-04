@@ -84,7 +84,12 @@
   connection and call audio on the computer are Linux-only: they use BlueZ and PipeWire. Texts,
   notifications, contacts and answering or declining calls (with the audio on the phone) go over
   Wi-Fi on every platform. Clickable buttons on desktop notifications are Linux-only too.
-- **iPhone** is not supported; see [IOS.md](IOS.md).
+- **iPhone** is not supported yet. An iPhone version is coming but is not built and has no date;
+  iOS limits what it can do ([IOS.md](IOS.md)).
+- **Video and audio calls need Tether Link at both ends.** Both people must have Tether Link
+  installed: on both Android phones for a phone-to-phone call, or on a computer. It does not call
+  ordinary phone numbers or other apps, and iPhone users cannot be called until the iPhone version
+  exists.
 - **Video calls (Phase 1).** Without servers set up (Phase 3, below), calls go directly between
   devices, so both must be on the same network or reachable from each other. Others reach a
   computer on TCP 47111 and UDP 47200 to 47299, which a firewall can block. A phone can receive calls while Tether
@@ -165,4 +170,4 @@ Not built, and not planned in this project (details: [VIDEO_DESIGN.md](VIDEO_DES
 carrier video calls (Android gives apps no access to Duo, VoLTE or ViLTE video); calling real phone
 numbers through a provider such as Twilio or Telnyx (later, optional, needs an account); answering
 the phone's calls from a computer when the phone is far away (a later "remote link"); remote
-control of a shared screen; an iPhone app ([IOS.md](IOS.md)).
+control of a shared screen. (An iPhone app is coming, separately: [IOS.md](IOS.md).)

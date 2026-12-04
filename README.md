@@ -24,7 +24,7 @@ More in [docs/screenshots](docs/screenshots/INDEX.md). Every name, number and me
 | Windows 10/11 (.msi, .exe) | Yes | Yes | No | No | Compiles, not tested |
 | macOS 11+ (.dmg) | Yes | Yes | No | No | Compiles, not tested |
 | Android 10+ (phone) | | | | | Tested; no store listing yet |
-| iPhone | No: iOS gives apps no access to texts, calls or notifications. See [docs/IOS.md](docs/IOS.md). | | | | |
+| iPhone | Coming: an iPhone version is planned but not built yet, and has no date. iOS gives apps no access to texts, calls or other apps' notifications, so it will do less than Android. See [docs/IOS.md](docs/IOS.md). | | | | Not built |
 
 Video calls and screen sharing (beta), as far as they were actually run:
 
@@ -55,7 +55,7 @@ default apps, so RCS replies go through Google Messages' notification, new group
 group MMS, and ordinary phone calls ring and are handled in the Phone app.
 
 - **Chats:** search, unread, pictures, links, replies by SMS, group MMS or Google Messages; new chats; mark read or unread; hide from Tether Link.
-- **Calls:** the call log with Recent and Missed, call back, text, video, add to contacts, a dial pad.
+- **Calls:** the call log with Recent and Missed, call back, text, video, add to contacts, a dial pad. Video shows only for people who also have Tether Link and are paired with you as a video contact.
 - **Contacts:** favorites and A to Z, add, edit, delete, pictures, copy or move between the phone and Google, find and merge duplicates.
 - **Notifications:** sorted by kind, reply, open, dismiss; auto-dismiss rules that run on the phone even with the computer off; suggestions; a week's history kept only on the phone.
 
@@ -64,6 +64,12 @@ run and what is left: [docs/TESTING.md](docs/TESTING.md) §12 to §14; plan and 
 [docs/PHONE_UI.md](docs/PHONE_UI.md). Pictures: [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md).
 
 ## Video calls (beta)
+
+**Both people must have Tether Link.** A video or audio call goes from one Tether Link to another:
+phone to phone, that means Tether Link installed on both Android phones (a computer running
+Tether Link works too). You cannot call someone who does not have it, and it does not call
+ordinary phone numbers, FaceTime or WhatsApp. iPhone users cannot be called yet: the iPhone
+version is coming but not built.
 
 1. **Add a contact.** Both people open Video → Add contact and scan the QR code or compare a
    6-digit code. Only paired contacts can call you.
@@ -83,7 +89,8 @@ run and what is left: [docs/TESTING.md](docs/TESTING.md) §12 to §14; plan and 
 
 **Not part of Tether Link:** the phone's own carrier video calls (Android gives apps no access);
 calling real phone numbers through a paid provider; answering the phone's calls from a computer
-when the phone is far away; remote control of a shared screen; an iPhone app. A call rings only
+when the phone is far away; remote control of a shared screen. An iPhone app is coming but is not
+built yet ([docs/IOS.md](docs/IOS.md)). A call rings only
 while Tether Link runs on the device called; there is no push service. Some apps (banking, paid
 video) show as a black rectangle when shared: that is the system's protected-content rule.
 

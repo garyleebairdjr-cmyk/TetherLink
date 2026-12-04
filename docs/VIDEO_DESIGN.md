@@ -590,8 +590,9 @@ and docs/LIMITS.md.
 - **Remote control of a shared screen** (mouse, keyboard or touch on the other device). A possible
   later phase, not started. A share is view-only; no message lets one side act on the other's
   screen, and no Android AccessibilityService or desktop input injection is used.
-- **iPhone.** Same limits as docs/IOS.md. A future iOS app could do app-to-app video and ReplayKit
-  screen sharing, because WebRTC and CallKit work for an app's own VoIP calls; a separate project.
+- **iPhone.** An iPhone version is coming (not built, no date), with the limits in docs/IOS.md.
+  It can do app-to-app video and ReplayKit screen sharing, because WebRTC and CallKit work for an
+  app's own VoIP calls; a separate project from this one. Until then iPhone users cannot be called.
 - **Ringing when the app is not running.** There is no push service: a phone rings only while
   Tether Link's service runs there (paired with a computer, or the Video calls screen open), and a
   computer only while the app runs (it can start at login). UnifiedPush is a possible later option.

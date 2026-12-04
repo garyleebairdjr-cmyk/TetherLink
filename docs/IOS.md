@@ -1,7 +1,10 @@
 # iPhone
 
-There is no iPhone version and none is planned for this release. This page says why, and what a
-limited one could do.
+**An iPhone version is coming.** It is not built yet and has no date. This page says what iOS
+allows, and so what the iPhone version can and cannot do compared with Android.
+
+Until it exists, iPhone users cannot use Tether Link at all, including video calls: a call needs
+Tether Link at both ends.
 
 ## What iOS does not allow
 
@@ -30,7 +33,7 @@ Intel Unison, macOS itself) do it from the **computer**, which poses as a Blueto
 - **HFP** (hands-free) carries calls, as for a car: answer, decline, dial and call audio. Tether
   Link's desktop side already uses HFP for Android calls.
 
-## What a limited iPhone version could be
+## What the iPhone version can be
 
 A desktop-only mode with no iPhone app: pair the computer with the iPhone by Bluetooth, then
 notifications and incoming texts through ANCS, replies through MAP where iOS allows, and calls
@@ -46,5 +49,5 @@ app-to-app video and audio calls with Tether Link users (WebRTC runs on iOS, and
 for an app's own VoIP calls), and could share the iPhone's screen with ReplayKit's broadcast
 extension. It would still need a running app or a push service to ring (iOS suspends background
 apps; VoIP push needs Apple's push service), and would reuse the same contact pairing, call
-handshake and frame encryption as the Android app. That is a separate project; nothing for it is
-built here.
+handshake and frame encryption as the Android app, so iPhone and Android users could call each
+other once it exists. That is a separate project; nothing for it is built yet.

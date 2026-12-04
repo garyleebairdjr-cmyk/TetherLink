@@ -74,8 +74,9 @@ Not in Phase 2, and why:
   over an ordinary phone call's screen. Tether Link's own video and audio calls have their screen.
 - Export to vCard or CSV and Import pictures, which the computer has, are not on the phone (the
   phone's own Contacts app exports); they can be added if wanted.
-- The Video button appears once the Video tab has loaded the video contacts in this session, and
-  matches by name only.
+- The Video button on Calls and Contacts appears only for people who also have Tether Link and
+  are paired with you as a video contact (both people must have Tether Link); it matches the
+  video contact by name.
 
 Files: `Home.kt` (tabs), `SettingsScreen.kt` (the old main screen), `Chats.kt` and `ChatData.kt`
 (Chats), `People.kt` and `PeopleData.kt` (Calls and Contacts), `NotifsTab.kt` and `NotifCenter.kt`

@@ -59,7 +59,10 @@ internet you use servers you run yourself.
 
 ## What's new
 
-- **Video and audio calls** with contacts you pair once by QR code or a 6-digit code.
+- **Video and audio calls** with contacts you pair once by QR code or a 6-digit code. Both people
+  must have Tether Link: on both Android phones for a phone-to-phone call, or on a computer.
+- **The phone app as a full app**: Chats, Calls, Contacts, Video and Notifications on the phone
+  itself, with Settings behind the gear (beta, run on the Android emulator).
 - **Screen sharing both ways**: a window or the whole screen from the computer, the phone's screen
   from Android. View-only.
 - **Group calls**: up to 4 people directly, up to 8 through your own group-call server; invite
@@ -76,6 +79,8 @@ internet you use servers you run yourself.
   drops to a few pictures a second. Sound stays clear.
 - Through a group-call server each sender sends one quality (no simulcast).
 - A call rings only while Tether Link runs on the device called (no push service).
+- No iPhone version yet: it is coming, not built, and has no date, so iPhone users cannot be
+  called ([IOS.md](IOS.md)).
 - Occasionally a computer hosting a server group call never shows it as connected (seen in 2 of 7
   test runs); hang up and call again.
 
