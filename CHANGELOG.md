@@ -35,6 +35,12 @@
 ### Fixes
 - A sign-in code at the end of a sentence ("Your code is 482913.") is now sorted as a sign-in
   code on the computer too; before, the full stop hid it.
+- Group calls: the computer could freeze when two people's connections in a group call were set
+  up at the same moment (two locks taken in opposite orders). Found as a test that hung for 25
+  minutes on a busy machine.
+- Group calls: two members could end up never seeing or hearing each other. A call-setup
+  message that arrived just after a newer one was thrown away as a replay; it is now accepted,
+  once, if it is at most 64 messages late, on the computer and the phone.
 
 ### Development
 - Two-copy loopback, measurement and 10-minute soak scripts (`scripts/video-*.sh`), a check that

@@ -276,11 +276,16 @@ pub struct Channel {
     tx: [u8; 32],
     rx: [u8; 32],
     tx_seq: u64,
+    /// The highest number received, and which of the 64 before it were received too.
     rx_seq: Option<u64>,
+    rx_seen: u64,
 }
+/// How far back an envelope may arrive late. Two threads can send on one call at once, and the
+/// host's forwarding adds another path, so envelopes can overtake each other.
+const REPLAY_WINDOW: u64 = 64;
 impl Channel {
     fn new(room: Room, me: Fingerprint, peer: Fingerprint, tx: [u8; 32], rx: [u8; 32]) -> Self {
-        Self { room, me, peer, tx, rx, tx_seq: 0, rx_seq: None }
+        Self { room, me, peer, tx, rx, tx_seq: 0, rx_seq: None, rx_seen: 0 }
     }
     pub fn seal(&mut self, body: &Value) -> Value {
         let seq = self.tx_seq;
@@ -288,7 +293,8 @@ impl Channel {
         let ct = seal(&self.tx, &self.me, &self.peer, &self.room, seq, body.to_string().as_bytes());
         json!({"t":"vc.env","room":b64(&self.room),"from":b64(&self.me),"to":b64(&self.peer),"seq":seq,"ct":b64(&ct)})
     }
-    /// Opens an envelope; refuses tampering, other rooms and anything not newer than the last one.
+    /// Opens an envelope; refuses tampering, other rooms, any number seen before, and anything older
+    /// than the window. One that arrives a little late, after a newer one, is still opened.
     pub fn open(&mut self, env: &Value) -> std::result::Result<Value, Refused> {
         let room: Room = unb64_n(&env["room"]).map_err(|_| Refused::Malformed)?;
         let from = unb64_32(env["from"].as_str().unwrap_or("")).map_err(|_| Refused::Malformed)?;
@@ -297,15 +303,26 @@ impl Channel {
             return Err(Refused::NotForMe);
         }
         let seq = env["seq"].as_u64().ok_or(Refused::Malformed)?;
-        if self.rx_seq.is_some_and(|s| seq <= s) {
-            return Err(Refused::Replayed);
+        if let Some(top) = self.rx_seq {
+            if seq == top || (seq < top && (top - seq > REPLAY_WINDOW || self.rx_seen >> (top - seq - 1) & 1 == 1)) {
+                return Err(Refused::Replayed);
+            }
         }
         let ct = unb64(&env["ct"]).map_err(|_| Refused::Malformed)?;
         if ct.len() > MAX_BODY {
             return Err(Refused::Malformed);
         }
         let plain = open(&self.rx, &from, &to, &room, seq, &ct).ok_or(Refused::BadSignature)?;
-        self.rx_seq = Some(seq);
+        // Only now, once it opened: a forged envelope must not mark a number as seen.
+        match self.rx_seq {
+            Some(top) if seq < top => self.rx_seen |= 1 << (top - seq - 1),
+            Some(top) => {
+                let up = seq - top;
+                self.rx_seen = if up > REPLAY_WINDOW { 0 } else { (self.rx_seen << (up - 1) << 1) | 1 << (up - 1) };
+                self.rx_seq = Some(seq);
+            }
+            None => self.rx_seq = Some(seq),
+        }
         serde_json::from_slice(&plain).map_err(|_| Refused::Malformed)
     }
 
@@ -430,6 +447,24 @@ mod tests {
         assert_eq!(cb.open(&env), Err(Refused::Replayed));
         assert_eq!(ca.open(&cb.seal(&json!({"t":"video.accept"}))).unwrap()["t"], "video.accept");
         assert_eq!(ca.open(&env), Err(Refused::NotForMe), "our own envelope reflected back");
+
+        // Envelopes that overtake each other are all opened, each once; none older than the window.
+        let (e1, e2, e3) = (ca.seal(&json!({"n":1})), ca.seal(&json!({"n":2})), ca.seal(&json!({"n":3})));
+        assert_eq!(cb.open(&e3).unwrap()["n"], 3);
+        assert_eq!(cb.open(&e1).unwrap()["n"], 1, "a late one still opens");
+        assert_eq!(cb.open(&e1), Err(Refused::Replayed), "but only once");
+        assert_eq!(cb.open(&e3), Err(Refused::Replayed));
+        assert_eq!(cb.open(&e2).unwrap()["n"], 2);
+        assert_eq!(cb.open(&e2), Err(Refused::Replayed));
+        let old = ca.seal(&json!({"n":"old"}));
+        for _ in 0..REPLAY_WINDOW { ca.seal(&json!({})); }
+        assert!(cb.open(&ca.seal(&json!({}))).is_ok());
+        assert_eq!(cb.open(&old), Err(Refused::Replayed), "older than the window");
+        let mut forged = ca.seal(&json!({}));
+        forged["ct"] = json!(b64(&[0u8; 40]));
+        let real = ca.seal(&json!({"n":"real"}));
+        assert_eq!(cb.open(&forged), Err(Refused::BadSignature));
+        assert_eq!(cb.open(&real).unwrap()["n"], "real", "a forged envelope does not use up its number");
 
         // Binding: the answer's DTLS fingerprint signed by b, checked by a against b's pinned cert.
         let sdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\nm=video\r\na=fingerprint:sha-256 aa:bb\r\n";

@@ -75,6 +75,24 @@ class VideoCryptoTest {
         assertEquals(Refused.BAD_SIGNATURE, assertFailsWith<RefusedException> { cb.open(bad) }.why)
         assertEquals("video.accept", ca.open(cb.seal(buildJsonObject { put("t", "video.accept") })).type)
 
+        // Envelopes that overtake each other are all opened, each once; none older than the window. As peer.rs.
+        fun n(x: Int) = buildJsonObject { put("n", x) }
+        fun JsonObject.n() = (this["n"] as JsonPrimitive).content.toInt()
+        val (e1, e2, e3) = Triple(ca.seal(n(1)), ca.seal(n(2)), ca.seal(n(3)))
+        assertEquals(3, cb.open(e3).n())
+        assertEquals(1, cb.open(e1).n(), "a late one still opens")
+        assertEquals(Refused.REPLAYED, assertFailsWith<RefusedException> { cb.open(e1) }.why)
+        assertEquals(Refused.REPLAYED, assertFailsWith<RefusedException> { cb.open(e3) }.why)
+        assertEquals(2, cb.open(e2).n())
+        val old = ca.seal(n(0))
+        repeat(Channel.WINDOW.toInt()) { ca.seal(n(9)) }
+        assertEquals(9, cb.open(ca.seal(n(9))).n())
+        assertEquals(Refused.REPLAYED, assertFailsWith<RefusedException> { cb.open(old) }.why, "older than the window")
+        val forgedEnv = JsonObject(ca.seal(n(5)).let { it + ("ct" to JsonPrimitive(Crypto.b64(ByteArray(40)))) })
+        val real = ca.seal(n(7))
+        assertEquals(Refused.BAD_SIGNATURE, assertFailsWith<RefusedException> { cb.open(forgedEnv) }.why)
+        assertEquals(7, cb.open(real).n(), "a forged envelope does not use up its number")
+
         val sdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\nm=video\r\na=fingerprint:sha-256 aa:bb\r\n"
         val bind = cb.bind(b, 1, sdp, now)
         assertEquals(Refused.BAD_SIGNATURE, assertFailsWith<RefusedException> { ca.checkBind(certB, 0, sdp, bind, ra, now) }.why)

@@ -750,6 +750,11 @@ mod tests {
     /// removes one: its legs end everywhere and it receives nothing more.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn four_in_a_group_call_get_everyones_media_and_a_removed_one_gets_nothing_more() {
+        // A call that never completes fails the test instead of stalling the suite. (The 25-minute hang
+        // seen once was a deadlock between two locks in vlink.rs, now fixed; a time limit cannot catch that.)
+        tokio::time::timeout(Duration::from_secs(120), four_in_a_group_call()).await.expect("the group-of-four test took over 2 minutes");
+    }
+    async fn four_in_a_group_call() {
         let _turn = HEAVY.lock().await;
         let h = side("Host laptop").await;
         let mut others = vec![side("Laptop A").await, side("Laptop B").await, side("Laptop C").await];
@@ -820,7 +825,8 @@ mod tests {
         eventually("C's legs all ended", || !c.engine.in_call()).await;
         for s in all.iter().take(3) {
             eventually("the others dropped their leg with C", || s.engine.legs().len() == 2 && conf_legs(s).len() == 2).await;
-            assert_eq!(s.peers.conf_key().unwrap().1, epoch + 1, "a new key for those still in");
+            // The new key follows the removal in a message of its own, so it can come a moment later.
+            eventually("a new key for those still in", || s.peers.conf_key().map(|k| k.1) == Some(epoch + 1)).await;
         }
         assert!(c.peers.conf_key().is_none());
         while c.frames.try_recv().is_ok() {}

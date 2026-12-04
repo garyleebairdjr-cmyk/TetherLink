@@ -963,7 +963,10 @@ impl Peers {
                 let Some(cert) = self.cert_of(fp) else { return };
                 let st = lock(&self.calls).get_mut(&room).filter(|c| c.peer == *fp).and_then(|c| c.started.take());
                 let Some(st) = st else { return };
-                match st.finish(&v, &cert, &mut lock(&self.replay), now_ms()) {
+                // The replay lock is let go before the calls lock is taken: elsewhere they are taken the other
+                // way round, and holding both here deadlocked when two legs of a group call set up at once.
+                let done = st.finish(&v, &cert, &mut lock(&self.replay), now_ms());
+                match done {
                     Ok(ch) => {
                         let (kind, conf) = {
                             let mut calls = lock(&self.calls);

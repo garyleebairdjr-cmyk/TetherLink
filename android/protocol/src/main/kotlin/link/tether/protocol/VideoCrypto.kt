@@ -190,8 +190,14 @@ object VideoHandshake {
 
 /** An open, encrypted, two-way signaling channel for one call. */
 class Channel(val room: ByteArray, val me: ByteArray, val peer: ByteArray, private val tx: ByteArray, private val rx: ByteArray) {
+    companion object {
+        /** How far back an envelope may arrive late: a group call's host forwards on another path. As core/src/peer.rs. */
+        const val WINDOW = 64L
+    }
     private var txSeq = 0L
+    /** The highest number received, and which of the [WINDOW] before it were received too. */
     private var rxSeq = -1L
+    private var rxSeen = 0L
 
     @Synchronized fun seal(body: JsonObject): JsonObject {
         val seq = txSeq++
@@ -205,11 +211,22 @@ class Channel(val room: ByteArray, val me: ByteArray, val peer: ByteArray, priva
             catch (e: Exception) { throw RefusedException(Refused.MALFORMED) }
         if (!r.contentEquals(room) || !f.contentEquals(peer) || !t.contentEquals(me)) throw RefusedException(Refused.NOT_FOR_ME)
         val seq = (env["seq"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 } ?: throw RefusedException(Refused.MALFORMED)
-        if (seq <= rxSeq) throw RefusedException(Refused.REPLAYED)
+        // One that arrives a little late, after a newer one, is still opened; each number only once.
+        if (rxSeq >= 0 && (seq == rxSeq || (seq < rxSeq && (rxSeq - seq > WINDOW || (rxSeen ushr (rxSeq - seq - 1).toInt()) and 1L == 1L))))
+            throw RefusedException(Refused.REPLAYED)
         val ct = VideoCrypto.unb64(env.str("ct"))
         if (ct.size > VideoCrypto.MAX_BODY) throw RefusedException(Refused.MALFORMED)
         val plain = VideoCrypto.open(rx, f, t, r, seq, ct) ?: throw RefusedException(Refused.BAD_SIGNATURE)
-        rxSeq = seq
+        // Only now, once it opened: a forged envelope must not mark a number as seen.
+        when {
+            rxSeq < 0 -> rxSeq = seq
+            seq < rxSeq -> rxSeen = rxSeen or (1L shl (rxSeq - seq - 1).toInt())
+            else -> {
+                val up = seq - rxSeq
+                rxSeen = if (up > WINDOW) 0L else ((rxSeen shl (up - 1).toInt()) shl 1) or (1L shl (up - 1).toInt())
+                rxSeq = seq
+            }
+        }
         return try { Json.parseToJsonElement(plain.decodeToString()).jsonObject } catch (e: Exception) { throw RefusedException(Refused.MALFORMED) }
     }
 
