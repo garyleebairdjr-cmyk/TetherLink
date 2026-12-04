@@ -54,6 +54,7 @@ fun Home(a: ComponentActivity) {
     }
     val addContact = { n: String -> draft = Draft(phones = listOf(CVal(n, "mobile"))) }
     remember { NotifCenter.start(a) }
+    remember { if (!Demo.on) Video.preload(a) }
     var notifRules by rememberSaveable { mutableStateOf(scene == "notifs-rules") }
     var notifHistory by rememberSaveable { mutableStateOf(scene == "notifs-history") }
     val notifLinks = { n: link.tether.protocol.Notifs.Note ->
@@ -99,9 +100,12 @@ fun Home(a: ComponentActivity) {
             NavigationBar {
                 TABS.forEach { (k, label) ->
                     val badge = when (k) { "chats" -> model.threads.count { it.unread > 0 }; "notifs" -> NotifCenter.live.size; else -> 0 }
+                    // With very large text the five labels do not fit: only the chosen tab shows its label, and the icons say what they are.
+                    val roomy = androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
+                    val desc = if (roomy) null else label + if (badge > 0) ", $badge" else ""
                     NavigationBarItem(tab == k, { tab = k }, {
-                        if (badge > 0) BadgedBox({ Badge { Text("$badge") } }) { Icon(Ico[ICONS[k]!!], null) } else Icon(Ico[ICONS[k]!!], null)
-                    }, label = { Text(label, maxLines = 1) })
+                        if (badge > 0) BadgedBox({ Badge { Text("$badge") } }) { Icon(Ico[ICONS[k]!!], desc) } else Icon(Ico[ICONS[k]!!], desc)
+                    }, label = { Text(label, maxLines = 1, softWrap = false) }, alwaysShowLabel = roomy)
                 }
             }
         },

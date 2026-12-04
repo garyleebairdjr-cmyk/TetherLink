@@ -1,5 +1,7 @@
 package link.tether.app
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -244,9 +246,9 @@ private fun Internet(a: ComponentActivity, close: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Note("On the same network, calls need nothing here. To call across the internet, add a STUN server, and for strict networks a TURN relay; a signaling server lets two devices find each other when neither can reach the other directly. You can run all three yourself. None is set unless you set it.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().toggleable(lan, role = Role.Switch) { lan = it; if (it) relay = false; save("lan") }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text("Local network only"); Note("No server is used, and contacts are only called at local addresses.") }
-                    Switch(lan, { lan = it; if (it) relay = false; save("lan") })
+                    Switch(lan, null)
                 }
                 Said("lan")
                 if (!lan) {
@@ -270,9 +272,9 @@ private fun Internet(a: ComponentActivity, close: () -> Unit) {
                         TextButton({ test("turn") }, enabled = busy.isEmpty() && turn.isNotBlank()) { Text(if (busy == "turn") "Testing…" else "Test") }
                     }
                     Said("turn")
-                    if (turn.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (turn.isNotBlank()) Row(Modifier.fillMaxWidth().toggleable(relay, role = Role.Switch) { relay = it; save("turn") }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text("Calls only through the relay"); Note("The other side then never learns this phone's address. Calls may be slower.") }
-                        Switch(relay, { relay = it; save("turn") })
+                        Switch(relay, null)
                     }
                     Text("Signaling server", style = MaterialTheme.typography.titleSmall)
                     Note("Paste the address your server printed when it started: HOST:PORT/FINGERPRINT. It passes call setup between your devices; it cannot read or change it, and it learns which devices are online, which calls which, and when.")

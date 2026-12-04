@@ -43,7 +43,7 @@ fun Avatar(name: String, number: String = "", group: Boolean = false, size: Dp =
             else -> {
                 val i = Ui.initials(name)
                 if (i.isEmpty()) Icon(Ico["person"], null, Modifier.size(size * .55f), tint = Color.White)
-                else Text(i, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * .38f).sp)
+                else Text(i, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * .38f / androidx.compose.ui.platform.LocalDensity.current.fontScale).sp)
             }
         }
     }
@@ -93,7 +93,8 @@ fun dayOf(ms: Long): Long = java.time.Instant.ofEpochMilli(ms).atZone(java.time.
 @Composable
 fun TabTop(title: String, settings: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) =
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1,
+            softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         actions()
         IconButton(settings) { Icon(Ico["gear"], "Settings") }
     }

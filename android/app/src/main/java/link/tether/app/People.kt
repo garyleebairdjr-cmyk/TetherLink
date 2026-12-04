@@ -31,6 +31,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,6 +131,7 @@ fun rememberVideoCall(a: ComponentActivity): (JsonObject, String) -> Unit {
     var pending by remember { mutableStateOf<Pair<JsonObject, String>?>(null) }
     fun place(c: JsonObject, kind: String) {
         if (Demo.on) return
+        Video.start(a)
         Video.startCall(c["fp"]!!.jsonPrimitive.content, c["name"]?.jsonPrimitive?.contentOrNull ?: "", kind) { err -> a.runOnUiThread { if (err != null) Toast.makeText(a, err, Toast.LENGTH_LONG).show() } }
         a.startActivity(Intent(a, VideoCallActivity::class.java))
     }
@@ -195,8 +199,8 @@ fun CallsTab(a: ComponentActivity, m: PeopleModel, settings: () -> Unit, openCon
             if (!m.canCalls) return@Column Ask("Your recent calls appear here once Tether Link may read the call log. It stays on this phone.",
                 "Allow the call log", CALL_LOG) { m.changed() }
             Search(find, { find = it }, "Search name or number")
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("recent" to "Recent", "missed" to "Missed", "contacts" to "Contacts").forEach { (k, t) -> FilterChip(filter == k, { filter = k }, { Text(t) }) }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("recent" to "Recent", "missed" to "Missed", "contacts" to "Contacts").forEach { (k, t) -> FilterChip(filter == k, { filter = k }, { Text(t, maxLines = 1, softWrap = false) }) }
             }
             if (rows.isEmpty()) Text(when {
                 !m.callsLoaded -> "Loading…"
@@ -296,8 +300,10 @@ private fun DialPad(a: ComponentActivity, m: PeopleModel, close: () -> Unit, add
                             .combinedClickable(onLongClick = { if (d == "0") number += "+" }, onClick = { number = (number + d).take(40) })
                             .semantics { contentDescription = d }) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                Text(d, fontSize = 26.sp)
-                                if (l.isNotEmpty()) Text(l, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                // The keys are a fixed size, so their digits do not grow with the text size.
+                                val k = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                                Text(d, fontSize = (26 / k).sp, lineHeight = (30 / k).sp)
+                                if (l.isNotEmpty()) Text(l, fontSize = (10 / k).sp, lineHeight = (12 / k).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -352,7 +358,7 @@ fun ContactsTab(m: PeopleModel, settings: () -> Unit, open: (Long) -> Unit, crea
             if (!m.canRead) return@Column Ask("The phone's contacts appear here once Tether Link may read them. They stay on this phone.",
                 "Allow contacts", EDIT_PEOPLE) { m.changed() }
             Search(find, { find = it }, when (list.size) { 0 -> "Search contacts"; 1 -> "Search 1 contact"; else -> "Search ${list.size} contacts" })
-            if (counts.count { it.key != "all" && it.value > 0 } > 1) Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (counts.count { it.key != "all" && it.value > 0 } > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("all" to "All", "google" to "Google", "phone" to "Phone", "other" to "Apps").forEach { (k, t) ->
                     if (k == "all" || counts[k]!! > 0) FilterChip(place == k, { place = k }, { Text("$t ${counts[k]}") })
                 }
@@ -535,9 +541,9 @@ fun ContactForm(m: PeopleModel, start: Draft, back: () -> Unit, saved: (Long) ->
             Values(d.phones, PHONE_TYPES, "Phone number", KeyboardType.Phone) { d = d.copy(phones = it) }
             Text("E-mail", fontWeight = FontWeight.SemiBold)
             Values(d.emails, EMAIL_TYPES, "E-mail address", KeyboardType.Email) { d = d.copy(emails = it) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().toggleable(d.starred, role = Role.Switch) { d = d.copy(starred = it) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Favorite", Modifier.weight(1f))
-                Switch(d.starred, { d = d.copy(starred = it) })
+                Switch(d.starred, null)
             }
             val accounts = m.book.accounts
             if (d.id == 0L && accounts.size > 1) {

@@ -168,6 +168,20 @@ object Video {
                 .map { "${it.hostAddress}:$port" }.take(6)
         }.getOrDefault(emptyList())
     }
+    /**
+     * The video contacts' names from the app's private file, so Calls and Contacts can offer
+     * Video; nothing starts listening until a call or the Video tab.
+     */
+    fun preload(c: Context) {
+        if (peers != null || contacts.isNotEmpty()) return
+        val dir = c.applicationContext.filesDir
+        thread(name = "tl-video-names") {
+            val l = runCatching { VideoStore(dir).contacts() }.getOrDefault(emptyList())
+                .map { buildJsonObject { put("fp", Crypto.b64(it.fp)); put("name", it.name) } }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { if (peers == null && contacts.isEmpty()) contacts.addAll(l.sortedBy { it.str("name").lowercase() }) }
+        }
+    }
+
     fun refreshContacts() {
         val l = peers?.contacts()?.map { it.jsonObject } ?: return
         android.os.Handler(android.os.Looper.getMainLooper()).post { contacts.clear(); contacts.addAll(l.sortedBy { it.str("name").lowercase() }) }

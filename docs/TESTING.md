@@ -567,3 +567,16 @@ Test notifications posted with `adb shell cmd notification post`, and a test tex
 | 4 | A rule for a noisy app clears it while the computer is off | not run (you) |
 | 5 | After a few days, Suggestions offers something sensible (or nothing) | not run (you) |
 | 6 | History: turning it off deletes it; Clear deletes it | not run (you) |
+
+## 15. Phone app accessibility (phone UI, Phase 4)
+
+Run on the emulator, December 2026; not in `test.sh`:
+- every demo scene of the four tabs and the video screens was read from the accessibility tree
+  (`uiautomator dump`): no tappable or switchable control without a label, and each switch reads
+  with the words beside it;
+- tap targets are at least 48 dp, except buttons cut off at the screen's edge in a screenshot;
+- at text size 200% (`settings put system font_scale 2.0`): Chats, a chat, Calls, the dial pad,
+  a contact, the edit form, Notifications and Auto-dismiss stay readable, nothing overlaps, and
+  the tab bar names its icons.
+
+Not run: TalkBack driven by hand, Switch Access, and a real phone.

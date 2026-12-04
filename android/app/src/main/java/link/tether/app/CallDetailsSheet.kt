@@ -1,5 +1,7 @@
 package link.tether.app
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -64,13 +66,13 @@ fun PictureQuality(close: () -> Unit) {
                     Quality.FRAME_RATES.forEach { r -> FilterChip(fps == r, { fps = r; save() }, { Text("$r") }) }
                 }
                 Note("On a slower connection the camera sends less by itself; these are the most it sends.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().toggleable(saver, role = Role.Switch) { saver = it; save() }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text("Data saver"); Note("A small camera picture (360p, 15 a second, at most 300 kbit/s) and a shared screen at 5 pictures a second.") }
-                    Switch(saver, { saver = it; save() })
+                    Switch(saver, null)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().toggleable(fallback, role = Role.Switch) { fallback = it; save() }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text("Sound only when too slow"); Note("When the connection cannot carry pictures, your camera pauses and sound continues; it comes back when there is room.") }
-                    Switch(fallback, { fallback = it; save() })
+                    Switch(fallback, null)
                 }
                 Note("Sound always goes first. A shared screen keeps its sharpness and sends fewer pictures a second instead.")
             }

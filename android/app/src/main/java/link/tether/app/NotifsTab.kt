@@ -82,10 +82,13 @@ fun NotifsTab(a: ComponentActivity, settings: () -> Unit, links: (Note) -> List<
 
     Scaffold(
         topBar = { Column(Modifier.statusBarsPadding()) { TabTop("Notifications", settings) {
-            if (all.isNotEmpty()) TextButton({ askAll = true }) { Text("Dismiss all") }
+            // With large text the title needs the room: Dismiss all moves into the menu.
+            val roomy = androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
+            if (all.isNotEmpty() && roomy) TextButton({ askAll = true }) { Text("Dismiss all") }
             Box {
                 IconButton({ more = true }) { Icon(Ico["dots"], "More") }
                 DropdownMenu(more, { more = false }) {
+                    if (all.isNotEmpty() && !roomy) DropdownMenuItem({ Text("Dismiss all") }, { more = false; askAll = true })
                     DropdownMenuItem({ Text("Auto-dismiss rules and suggestions") }, { more = false; rules() })
                     DropdownMenuItem({ Text("History") }, { more = false; history() })
                 }
@@ -122,7 +125,6 @@ private fun NotifCard(a: ComponentActivity, n: Note, now: Long, links: List<Noti
     val c = LocalContext.current
     var draft by rememberSaveable(n.key) { mutableStateOf("") }
     var note by remember(n.key) { mutableStateOf("") }
-    val primary = links.firstOrNull()
     Panel {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Avatar(n.app, size = 36.dp)
@@ -133,8 +135,7 @@ private fun NotifCard(a: ComponentActivity, n: Note, now: Long, links: List<Noti
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     Text(whenLabel(c, n.time, now), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (n.title.isNotEmpty()) Text(n.title, fontWeight = FontWeight.SemiBold,
-                    modifier = if (primary != null) Modifier.clickable(onClickLabel = primary.label) { follow(primary) } else Modifier)
+                if (n.title.isNotEmpty()) Text(n.title, fontWeight = FontWeight.SemiBold)
                 if (n.text.isNotEmpty()) LinkText(n.text) { NotifCenter.used(n.key) }
             }
         }

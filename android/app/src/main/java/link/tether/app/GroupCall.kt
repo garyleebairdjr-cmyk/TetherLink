@@ -1,5 +1,7 @@
 package link.tether.app
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -249,13 +251,13 @@ private fun People(close: () -> Unit) {
                 val inv = (conf?.get("invites") as? JsonArray)?.size ?: 0
                 if (inv > 0) TextButton({ Video.revokeLinks(); link = null }) { Text("Revoke all $inv link${if (inv == 1) "" else "s"}") }
                 Text("Room", style = MaterialTheme.typography.titleMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().toggleable((conf?.get("waitingRoom") as? JsonPrimitive)?.booleanOrNull != false, role = Role.Switch) { Video.waitingRoom(it) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("People with a link wait until I let them in", Modifier.weight(1f))
-                    Switch((conf?.get("waitingRoom") as? JsonPrimitive)?.booleanOrNull != false, { Video.waitingRoom(it) })
+                    Switch((conf?.get("waitingRoom") as? JsonPrimitive)?.booleanOrNull != false, null)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().toggleable((conf?.get("locked") as? JsonPrimitive)?.booleanOrNull == true, role = Role.Switch) { Video.lockRoom(it) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Lock the room: nobody new can join", Modifier.weight(1f))
-                    Switch((conf?.get("locked") as? JsonPrimitive)?.booleanOrNull == true, { Video.lockRoom(it) })
+                    Switch((conf?.get("locked") as? JsonPrimitive)?.booleanOrNull == true, null)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ Video.muteAll() }) { Text("Mute everyone") }

@@ -69,6 +69,22 @@ demo scene; not yet on a real phone with real data (the self-tests in TESTING.md
 Phase 3 was run on the emulator with test notifications from the shell and a test text; not yet
 on a real phone (TESTING.md §14).
 
+**Phase 4, finish** (December 2026):
+- Calls and Contacts know your video contacts from the start (their names are read from the
+  app's private file; nothing starts listening until a call or the Video tab), and Video from
+  there starts the video side first.
+- Accessibility pass on the emulator (TESTING.md §15): every tappable control has a label; each
+  switch reads with its label, including six on the video screens; the notification title is no
+  longer a small second tap target (the same link is a full-size button); at the largest text
+  size the tab bar shows the chosen tab's label and names every icon, initials and dial keys keep
+  their size, filters scroll instead of wrapping, and Dismiss all moves into the menu.
+- README, LIMITS and the release notes describe the phone app; both people need Tether Link for
+  a call; the iPhone version is coming (not built).
+
+Not done in this project, and not hidden: Export and Import pictures for contacts on the phone;
+TalkBack was not driven by hand (labels were checked from the screen's accessibility tree); no
+real-phone run of any of the four tabs yet.
+
 Not in Phase 2, and why:
 - In-call controls (mute, speaker, keypad, hold) are the Phone app's: a companion app cannot take
   over an ordinary phone call's screen. Tether Link's own video and audio calls have their screen.
