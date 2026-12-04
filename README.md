@@ -46,6 +46,23 @@ Video calls and screen sharing (beta), as far as they were actually run:
 - Pairs with a QR code, or with a short code you compare on both screens. Pairing is one time. After that, each side checks the other's identity.
 - Video calls, audio calls and screen sharing with other people who use Tether Link on a computer or an Android phone (beta). No account; encrypted end to end. On the same network they need nothing else; across the internet they use STUN, TURN or signaling servers you run yourself ([docs/VIDEO_SELFHOST.md](docs/VIDEO_SELFHOST.md)), and none by default. Who can see what: [docs/VIDEO_PRIVACY.md](docs/VIDEO_PRIVACY.md).
 
+## The phone app (beta)
+
+The Android app works on its own too, with the same tabs as the computer: **Chats, Calls,
+Contacts, Video and Notifications**. Pairing, permissions and call audio are under **Settings**
+(the gear). It is a companion, not a replacement: Google Messages and the Phone app stay your
+default apps, so RCS replies go through Google Messages' notification, new groups are sent as
+group MMS, and ordinary phone calls ring and are handled in the Phone app.
+
+- **Chats:** search, unread, pictures, links, replies by SMS, group MMS or Google Messages; new chats; mark read or unread; hide from Tether Link.
+- **Calls:** the call log with Recent and Missed, call back, text, video, add to contacts, a dial pad.
+- **Contacts:** favorites and A to Z, add, edit, delete, pictures, copy or move between the phone and Google, find and merge duplicates.
+- **Notifications:** sorted by kind, reply, open, dismiss; auto-dismiss rules that run on the phone even with the computer off; suggestions; a week's history kept only on the phone.
+
+Tested on the Android emulator with test data; not yet on a real phone with real data. What was
+run and what is left: [docs/TESTING.md](docs/TESTING.md) §12 to §14; plan and limits:
+[docs/PHONE_UI.md](docs/PHONE_UI.md). Pictures: [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md).
+
 ## Video calls (beta)
 
 1. **Add a contact.** Both people open Video → Add contact and scan the QR code or compare a
@@ -136,7 +153,7 @@ A full pass on a real phone is written out in [docs/TESTING.md](docs/TESTING.md)
 Demo mode shows a fictional phone from [demo/fixture.json](demo/fixture.json) and touches nothing real: no network, no Bluetooth, no cache.
 
 - Desktop: `tetherlink --demo` (or `TETHERLINK_DEMO=1`), or open `http://localhost:5183/?demo` while `npm run dev` runs in `desktop/`.
-- Android, debug builds only: `adb shell am start -S -n link.tether.app/.MainActivity --es demo connected` (scenes: `unpaired`, `unpaired-bt`, `code`, `connected`, `setup`, `unpair`).
+- Android, debug builds only: `adb shell am start -S -n link.tether.app/.MainActivity --es demo connected` (Settings scenes: `unpaired`, `unpaired-bt`, `code`, `connected`, `setup`, `unpair`; tab scenes: `chats`, `chat`, `calls`, `contacts`, `contact`, `notifs` and more, listed in `android/app/src/main/java/link/tether/app/Demo.kt`).
 
 ## Layout
 
