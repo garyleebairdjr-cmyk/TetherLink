@@ -148,7 +148,8 @@ without a call):
 (`audioOnly`), `video.decline`, `video.busy`, `video.hangup` (`reason`; `verify` when a check
 failed), `video.offer` / `video.answer` (`sdp`, `bind` = {`ts`, `nonce`, `sig`} over the SDP's
 DTLS fingerprint), `video.ice` (unused: descriptions carry all candidates), `video.state`
-(`camera`, `mic`), `video.share` (Phase 2). An offer comes only from the caller and an answer only
+(`camera`, `mic`, and `slow` when the sender paused its camera because its connection is too slow;
+sound continues), `video.share` (Phase 2). An offer comes only from the caller and an answer only
 from the callee, each only after `video.accept`; a description whose binding fails ends the call
 with `verify` on both sides.
 
@@ -260,5 +261,7 @@ connection whose first message starts with `sfu.` goes to it.
   "LKFrameEncryptionKey", 100 000 rounds); the key index is the epoch modulo 16 (libwebrtc's key ring); the previous key
   is kept for frames in flight. A frame that does not decrypt is dropped, and nothing is sent
   before a key is known.
-- Phones do not take part yet: a phone declines a ring for a call through a server and leaves a
-  call that moves to one, saying why.
+- Phones take part as members (libwebrtc's FrameCryptor, the same frame layout and key
+  derivation). A phone cannot host a call through a server; a phone app built before server support declines
+  a ring for such a call and leaves a call that moves to one, saying why.
+- No simulcast or SVC: each sender sends one quality to the server.

@@ -47,3 +47,39 @@ The phone app is still installed from a debug build over USB; see `docs/TESTING.
 
 Install over 0.5.7; settings, pairing and messages are kept. Update the phone app to 0.6.0 as well:
 answering and switching calls from the computer needs it. Pairing stays as it is.
+
+---
+
+# Tether Link 0.7.0 (proposed; draft section, not published)
+
+**Video calls and screen sharing, free, with no account (beta).** Call other people who use
+Tether Link on a computer or an Android phone, share your screen with them, or hold a group call.
+Everything is encrypted end to end; on the same network nothing else is needed, and across the
+internet you use servers you run yourself.
+
+## What's new
+
+- **Video and audio calls** with contacts you pair once by QR code or a 6-digit code.
+- **Screen sharing both ways**: a window or the whole screen from the computer, the phone's screen
+  from Android. View-only.
+- **Group calls**: up to 4 people directly, up to 8 through your own group-call server; invite
+  links, a waiting room, chat, raised hands. Phones join server calls.
+- **Calls across the internet** with your own STUN, TURN and signaling servers
+  ([VIDEO_SELFHOST.md](VIDEO_SELFHOST.md)); what each can see: [VIDEO_PRIVACY.md](VIDEO_PRIVACY.md).
+- **Picture quality** that adapts to the connection, and **Call details** for the numbers.
+
+## Known issues
+
+- Only Ubuntu (`.deb`) and the Android emulator were run with video. Windows and macOS have
+  two-person calls only, written but not compiled with video or run; no group calls there.
+- On a poor connection (15% loss) pictures can stall for a few seconds; on 500 kbit/s the camera
+  drops to a few pictures a second. Sound stays clear.
+- Through a group-call server each sender sends one quality (no simulcast).
+- A call rings only while Tether Link runs on the device called (no push service).
+- Occasionally a computer hosting a server group call never shows it as connected (seen in 2 of 7
+  test runs); hang up and call again.
+
+## Upgrading
+
+Install over 0.6.0; settings, pairing and messages are kept. Both people need this version for
+video calls; an older phone app declines group calls through a server and says why.

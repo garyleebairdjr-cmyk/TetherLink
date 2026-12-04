@@ -11,6 +11,19 @@ and the test APK, grant `READ_SMS` and `READ_CONTACTS`, then:
 
 The pairing test is skipped unless you pass it a running interop server.
 
+Video calls and screen sharing, each also run by `test.sh` unless noted (details in §7 to §11):
+
+| Command | What it does | Section |
+|---|---|---|
+| `scripts/video-loopback.sh` | two copies on this computer pair, call and share (hidden display, needs Xephyr); `--show` on this desktop; `--internet` through a local signaling server and TURN relay | §7, §8, §9 |
+| `scripts/video-measure.sh` | the Phase 5 numbers: loopback clean, with loss and with bandwidth caps (about 6 minutes; not in `test.sh`) | §11 |
+| `scripts/video-soak.sh` | a 10-minute call with a share over a shaped network, then the no-media check (`SKIP_SOAK=1 ./scripts/test.sh` skips it) | §11 |
+| `cargo test --workspace` | the core, the desktop's video engine and `tetherlink-signal` (signaling and group-call server); 8 people through the server is an ignored test that `test.sh` runs alone, as it needs the whole CPU | §7, §9, §10 |
+| `./gradlew :protocol:test` | the phone's protocol against the desktop's (interop tests need the variables `test.sh` sets) | §7, §10 |
+
+`test.sh` ends with a list of what passed and what was skipped, and why (coturn and a real phone
+are always skipped: they need you).
+
 ### Echo test vectors
 `testvectors/audio/` holds three synthetic speech-like recordings (16 kHz mono, made by
 `cargo test write_test_vectors -- --ignored`; no real voices). `echo_reduction_on_test_vectors`

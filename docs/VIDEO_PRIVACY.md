@@ -7,8 +7,9 @@ anyone's takes part either: on the same network, calls go directly between the d
 
 The servers you can add yourself (STUN, a TURN relay, a signaling server; see
 [VIDEO_SELFHOST.md](VIDEO_SELFHOST.md)) never get the keys. They still learn things *about* a
-call, and that is what this table is for. It describes the app as it is at the end of Phase 4
-(two-person calls, group calls, invite links and the optional group-call server).
+call, and that is what this table is for. It describes the app as it is at the end of Phase 5
+(two-person calls, group calls, invite links and the optional group-call server, which phones
+join as members).
 
 | Who | Can learn | Cannot learn |
 | --- | --- | --- |
@@ -17,7 +18,7 @@ call, and that is what this table is for. It describes the app as it is at the e
 | **Your signaling server** (if you set one) | the IP address of every device connected to it, which Tether Link identities (key fingerprints) are online and when, which identity calls which and when, and how big the setup messages are | the call setup's contents: the SDP, the network addresses inside it, names, media. It cannot change or forge setup messages: they are signed and encrypted, and a changed one is refused. It can drop or delay them, so it can stop a call from starting |
 | **A STUN server** (if you set one) | your public IP address and port, and the time each call starts | who you call, anything in the call |
 | **A TURN relay** (if you set one) | the IP addresses of both ends as it sees them, when calls happen, how long, how much is sent, and the relay login | what is said or shown: media stays DTLS-SRTP encrypted end to end through it |
-| **A group-call server (SFU)** (if the host set one and moved the call to it) | everyone's IP address, which keys are in which call, when, how much each person sends and when they talk (packet sizes and timing), whether a frame is a keyframe and its first bytes (the codec header) | the pictures, sound and shared screens: every frame is encrypted on the sender's device with the call's key, which the server never gets. There is no mode without that encryption, so the app has no "the server can see this call" state; phones, which cannot encrypt frame by frame yet, do not join such calls |
+| **A group-call server (SFU)** (if the host set one and moved the call to it) | everyone's IP address, which keys are in which call, when, how much each person sends and when they talk (packet sizes and timing), whether a frame is a keyframe and its first bytes (the codec header) | the pictures, sound and shared screens: every frame is encrypted on the sender's device with the call's key, which the server never gets. There is no mode without that encryption, so the app has no "the server can see this call" state; phones join with the same frame encryption (an older phone app declines such calls) |
 | **The host of a group call** | who is in the call and their key fingerprints, names and local addresses; every member's chat, raised hands and share notices when the call goes through a server (the host passes them on); who knocked with a link | your media in a mesh call is sent to each person directly; the host can remove you, end the call, mute everyone (you unmute yourself) and lock the room, nothing more |
 | **Another member of a group call** | your picture, voice, shares and chat; your name and key fingerprint (from the host's list, also if you are not their contact); in a mesh call, your IP addresses | your contacts, anything outside the call |
 | **Someone with an invite link** (if it leaks) | until it expires or the host revokes it: that a call exists, the host's key fingerprint, the signaling server and the host's local addresses written in it; they can ask to join and wait in the waiting room under any name they choose | the call itself: the link does not hold the call's key; the host sees "guest" and the name they typed and decides. With the waiting room off, anyone with the link is let in at once |

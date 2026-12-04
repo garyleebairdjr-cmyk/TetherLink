@@ -1,8 +1,10 @@
 # Video calls, conferences and screen sharing: design (Phase 0)
 
-Status: **proposal, nothing built yet.** Phase 0 of the plan on branch `feature/video-calls`. The
-experiments behind every claim are in `spikes/` (throwaway, synthetic media only). Where a statement
-is reasoned rather than measured, it says so.
+Status: **built through Phase 5, beta, not released**, on branch `feature/video-calls`. The status
+sections just below say what was built and measured in each phase; sections 1 to 16 are the Phase 0
+design they started from, kept as written where it still holds. What is out of scope is in
+section 17. The experiments behind the Phase 0 claims are in `spikes/` (throwaway, synthetic media
+only). Where a statement is reasoned rather than measured, it says so.
 
 
 ## Phase 1 status (what was built)
@@ -489,8 +491,8 @@ Decision for you: str0m SFU (recommended) vs LiveKit.
 
 ## 12. Remote control
 
-Out of scope for Phases 1 to 4. Remote control of a shared screen is only listed as a possible
-later phase; there is no code, no stub and no setting for it.
+Out of scope for this project. Remote control of a shared screen is only listed as a possible
+later phase (section 17); there is no code, no stub and no setting for it.
 
 ## 13. Threat model (who can see what)
 
@@ -567,3 +569,33 @@ keys (Section 4). It does let the thief pose as that device until the contact is
 | 4. Group: mesh, invites, waiting room, SFU | 4–6 | SFU and simulcast |
 | 5. Quality, stats, soak, demo, screenshots | 2–3 | measurements on the phone |
 | 6. Docs | 1 | — |
+
+## 17. Out of scope
+
+Written down so nobody mistakes these for missing work. The same list, shorter, is in the README
+and docs/LIMITS.md.
+
+- **Carrier video calls** (the phone's own Duo, VoLTE or ViLTE video). Android gives ordinary apps
+  no API to place, answer or capture them. Not possible; not attempted.
+- **Calling real phone numbers** (PSTN) through a provider such as Twilio or Telnyx. A later step:
+  it needs an account and costs money, so it would be optional and set up by the user. The identity
+  and rendezvous layer was kept general (any identity can be reached by fingerprint through a
+  signaling server) so a gateway could become one more reachable identity.
+- **Answering the phone's calls from a laptop when the phone is far away** (a remote link). Later.
+  The new connection layer could carry it as described in section 4 ("Later remote link"): the
+  phone and computer already trust each other's identity, so they would meet on the signaling
+  server like two video contacts, connect with ICE (STUN, TURN when needed) and DTLS bound to the
+  pinned identities, and run the existing phone-link messages over a data channel; call audio
+  would go as an Opus track instead of Bluetooth. Nothing for it is built.
+- **Remote control of a shared screen** (mouse, keyboard or touch on the other device). A possible
+  later phase, not started. A share is view-only; no message lets one side act on the other's
+  screen, and no Android AccessibilityService or desktop input injection is used.
+- **iPhone.** Same limits as docs/IOS.md. A future iOS app could do app-to-app video and ReplayKit
+  screen sharing, because WebRTC and CallKit work for an app's own VoIP calls; a separate project.
+- **Ringing when the app is not running.** There is no push service: a phone rings only while
+  Tether Link's service runs there (paired with a computer, or the Video calls screen open), and a
+  computer only while the app runs (it can start at login). UnifiedPush is a possible later option.
+- **Protected content.** Some Android apps (banking, paid video) and some desktop players mark
+  their windows secure; a share then shows a black rectangle for them. That is the system's rule,
+  not a Tether Link bug. A whole-screen share also shows notifications and every other window:
+  prefer a single window on the computer when the picker offers it.

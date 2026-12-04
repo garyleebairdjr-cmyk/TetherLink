@@ -38,3 +38,13 @@ through HFP. No message history, no group or picture messages, no contacts editi
 needs BlueZ GATT client work for ANCS and a MAP client; macOS and Windows have their own stacks.
 
 It is a separate project of its own size, not a port of the Android app.
+
+## Video calls and screen sharing
+
+These are different: they are the app's **own** calls, not the phone's. A future iOS app could do
+app-to-app video and audio calls with Tether Link users (WebRTC runs on iOS, and CallKit is meant
+for an app's own VoIP calls), and could share the iPhone's screen with ReplayKit's broadcast
+extension. It would still need a running app or a push service to ring (iOS suspends background
+apps; VoIP push needs Apple's push service), and would reuse the same contact pairing, call
+handshake and frame encryption as the Android app. That is a separate project; nothing for it is
+built here.

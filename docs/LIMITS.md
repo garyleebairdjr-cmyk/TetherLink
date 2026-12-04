@@ -137,3 +137,23 @@
   status, all on one computer with synthetic media). On the phone, the sound-only fallback was
   tried only with a debug override, the hardware encoder only on paper (the emulator has none),
   and battery use was not measured. Call details are shown only when opened and never stored.
+- **Ringing needs the app running.** There is no push service. A phone rings for a video call only
+  while Tether Link's service runs there (paired with a computer, or the Video calls screen open);
+  a computer only while the app runs.
+- **Shares are view-only** and show what the system lets them: apps that mark their screens
+  secure (banking, paid video) appear as a black rectangle; that is Android's or the desktop's
+  protected-content rule. A whole-screen share includes notifications and every other window;
+  on the computer, prefer sharing a single window. Sharing needs the system's consent each time
+  (the desktop portal picker on Wayland, Android's MediaProjection sheet).
+- **Packages for video.** Video calls and screen sharing were run only from the `.deb` and debug
+  builds on Ubuntu, with synthetic pictures in a nested X server (Xephyr); the real Wayland and
+  X11 pickers were not driven by hand. The AppImage and `.rpm` were built but not run with video; whether the AppImage can reach
+  the screen-capture portal and PipeWire from its sandbox is not known.
+
+## Out of scope for video calls
+
+Not built, and not planned in this project (details: [VIDEO_DESIGN.md](VIDEO_DESIGN.md) section 17):
+carrier video calls (Android gives apps no access to Duo, VoLTE or ViLTE video); calling real phone
+numbers through a provider such as Twilio or Telnyx (later, optional, needs an account); answering
+the phone's calls from a computer when the phone is far away (a later "remote link"); remote
+control of a shared screen; an iPhone app ([IOS.md](IOS.md)).

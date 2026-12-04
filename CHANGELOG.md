@@ -1,5 +1,31 @@
 # Changelog
 
+## Next version (proposed 0.7.0, not released yet)
+
+### Video calls and screen sharing (beta)
+- **Video and audio calls** between Tether Link users on a computer or an Android phone, with no
+  account. Contacts pair once with a QR code or a 6-digit code; calls are encrypted end to end
+  (DTLS-SRTP bound to the paired identities). Mute, camera off, audio only, camera and microphone
+  pickers, front and back camera on the phone, call log.
+- **Screen sharing both ways**: a window or the whole screen from the computer (the system's
+  picker), the phone's screen from Android; zoom and pan on the phone; view-only.
+- **Across the internet** with servers you run yourself: STUN, a TURN relay, and the new
+  `tetherlink-signal` signaling server; none by default. "Calls only through the relay" hides
+  your address from the other person.
+- **Group calls**: up to 4 people directly, up to 8 through `tetherlink-signal --sfu` with every
+  frame encrypted end to end; invite links and QR codes, a waiting room, chat, raised hands, mute
+  everyone, remove, lock. Phones join server calls as members.
+- **Picture quality** adapts to the connection (sound first; a share keeps its sharpness and
+  drops pictures a second; the camera pauses on a very slow link), with limits in Settings and
+  on the phone's Picture quality screen. **Call details** on both.
+- Settings → Video calls and Video calls and the internet; a switch to turn off all pop-ups.
+
+### Development
+- Two-copy loopback, measurement and 10-minute soak scripts (`scripts/video-*.sh`), a check that
+  no media, session descriptions or addresses reach logs or disk, and `test.sh` lists what it
+  skipped and why.
+- Demo scenes and screenshots for every video screen, with drawn test pictures.
+
 ## 0.6.0 (not released yet)
 
 ### Calls
