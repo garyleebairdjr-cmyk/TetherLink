@@ -14,7 +14,8 @@ import java.util.concurrent.CompletableFuture
  *
  *     adb shell am start -S -n link.tether.app/.MainActivity --es demo <scene>
  *
- * Scenes: unpaired, unpaired-bt, code, connected, setup, unpair.
+ * Settings scenes: unpaired, unpaired-bt, code, connected, setup, unpair. Tab scenes: chats,
+ * chats-unread, chats-select, chat, chat-group, chat-rcs, chat-new (see [Home]).
  */
 object Demo {
     @Volatile var scene: String? = null
@@ -22,6 +23,9 @@ object Demo {
     var computer = "Demo Laptop"
         private set
     var code = "000000"
+        private set
+    /** demo/fixture.json, for the Chats, Calls, Contacts and Notifications tabs. */
+    var fixture: kotlinx.serialization.json.JsonObject? = null
         private set
 
     val on get() = scene != null
@@ -31,12 +35,17 @@ object Demo {
         if (a.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         runCatching {
             val f = Json.parseToJsonElement(a.assets.open("fixture.json").bufferedReader().use { it.readText() }).jsonObject
+            fixture = f
             computer = f["computer"]!!.jsonObject["name"]!!.jsonPrimitive.content
             code = f["pairCode"]!!.jsonPrimitive.content
         }
         scene = s
+        // Each scene starts from the fixture as it is: nothing read or hidden in an earlier scene.
+        a.getSharedPreferences("chats-demo", android.content.Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    /** Scenes of the old main screen, which is now Settings. */
+    val settings get() = scene in setOf("unpaired", "unpaired-bt", "code", "connected", "setup", "unpair")
     val paired get() = scene !in setOf("unpaired", "unpaired-bt", "code")
     val connected get() = paired
     /** Every permission and switch is on, except in the setup scene. */

@@ -41,7 +41,7 @@ class VideoActivity : ComponentActivity() {
         if (!VideoDemo.start(this)) Video.start(this)
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { Contacts(this) }
+                Surface(Modifier.fillMaxSize()) { VideoHome(this) }
             }
         }
     }
@@ -52,8 +52,9 @@ class VideoActivity : ComponentActivity() {
 fun callPermissions(kind: String) = if (kind == "audio") arrayOf(Manifest.permission.RECORD_AUDIO)
     else arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
 
+/** The video-calls screen: its own activity, and the Video tab of the main screen. */
 @Composable
-private fun Contacts(a: VideoActivity) {
+fun VideoHome(a: ComponentActivity, top: (@Composable () -> Unit)? = null) {
     var adding by remember { mutableStateOf(false) }
     var internet by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf(VideoDemo.quality) }
@@ -80,7 +81,8 @@ private fun Contacts(a: VideoActivity) {
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
         Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Video calls", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (top != null) Box(Modifier.weight(1f)) { top() }
+                else Text("Video calls", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Button({ adding = true }) { Text("Add contact") }
             }
             if (Video.listenError.isNotEmpty()) Text(Video.listenError, color = MaterialTheme.colorScheme.error)
@@ -120,7 +122,7 @@ private fun Contacts(a: VideoActivity) {
 }
 
 @Composable
-private fun AddContact(a: VideoActivity, close: () -> Unit) {
+private fun AddContact(a: ComponentActivity, close: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -209,7 +211,7 @@ private fun Details(c: JsonObject, close: () -> Unit) {
 
 /** Settings for calls across the internet. Everything starts empty; each server's role is said plainly. */
 @Composable
-private fun Internet(a: VideoActivity, close: () -> Unit) {
+private fun Internet(a: ComponentActivity, close: () -> Unit) {
     val now = NetVideo.cfg
     var lan by remember { mutableStateOf(now.lanOnly) }
     var stun by remember { mutableStateOf(now.stun.joinToString("\n")) }
@@ -300,7 +302,7 @@ private fun Internet(a: VideoActivity, close: () -> Unit) {
 
 /** Start a group call, or join one with an invite link (pasted, or read from its QR code). */
 @Composable
-private fun GroupStart(a: VideoActivity) {
+private fun GroupStart(a: ComponentActivity) {
     var link by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(a.getSharedPreferences("video", 0).getString("joinName", "") ?: "") }
     val joining by Video.joining

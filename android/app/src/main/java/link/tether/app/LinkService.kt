@@ -305,17 +305,7 @@ class Backend(private val c: LinkService) : PhoneBackend {
     override fun page(thread: Long, before: Long, limit: Int) = m.page(thread, before, limit)
     override fun part(id: Long, chunk: (ByteArray, Boolean) -> Unit) = m.part(id, chunk)
 
-    override fun send(cid: String, thread: Long, addresses: List<String>, text: String, mode: String): Pair<String, String> {
-        if (text.isBlank() || text.length > 5000) return "failed" to "Message is empty or too long"
-        if (mode == "reply") {
-            // Never falls back to SMS on its own: the user chose how this is sent.
-            val r = NotifService.routes[thread] ?: return "failed" to "No Google Messages reply is available for this chat"
-            return NotifService.reply(c, r.action, text)
-        }
-        // The thread's own recipients are authoritative; the computer's list is only for new chats.
-        val to = if (thread > 0) m.addresses(thread) else addresses
-        return sender.send(to, text)
-    }
+    override fun send(cid: String, thread: Long, addresses: List<String>, text: String, mode: String) = sendText(c, sender, thread, addresses, text, mode)
     override fun notifReply(key: String, text: String): Pair<String, String> {
         val a = NotifService.shown[key]?.reply ?: return "failed" to "That notification is gone"
         return NotifService.reply(c, a, text)

@@ -194,6 +194,11 @@ class Messages(private val c: Context) {
         return m
     }
 
+    /** Unread incoming messages of a chat newer than [since], for chats Tether Link has opened before. */
+    fun unreadSince(thread: Long, since: Long): Int =
+        query(SMS, arrayOf("_id"), "thread_id=$thread AND type=1 AND read=0 AND date>$since") { 1 }.size +
+            query(MMS, arrayOf("_id"), "thread_id=$thread AND msg_box=1 AND read=0 AND m_type=132 AND date>${since / 1000}") { 1 }.size
+
     /** Real recipients of one conversation; empty for group RCS, which SMS cannot reach. */
     fun addresses(thread: Long): List<String> {
         val ids = query(Uri.parse("content://mms-sms/conversations?simple=true"), arrayOf("recipient_ids"), "_id=$thread") { it.getString(0) ?: "" }
