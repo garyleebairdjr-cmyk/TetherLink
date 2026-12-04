@@ -10,7 +10,7 @@
       "file": "android-02-pair-bluetooth.png",
       "caption": "Pairing by Bluetooth, with the computer listed",
       "group": "Phone app",
-      "text": "         Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts   "
+      "text": "         Connect this phone to your computer to read and answer texts, notifications and calls there.  Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  "
     },
     {
       "file": "android-03-pair-code.png",
@@ -70,7 +70,7 @@
       "file": "android-12-video-call.png",
       "caption": "A two-person video call (test pattern)",
       "group": "Phone video calls",
-      "text": "         &#128274; Encrypted Jordan Lee 4:18      Mute   Camera off   Flip   Speaker   Share   Add people   Details   Hang up  "
+      "text": "         &#128274; Encrypted Jordan Lee 4:20      Mute   Camera off   Flip   Speaker   Share   Add people   Details   Hang up  "
     },
     {
       "file": "android-13-video-details.png",
@@ -82,19 +82,19 @@
       "file": "android-14-video-their-share.png",
       "caption": "The computer shares its screen (fictional)",
       "group": "Phone video calls",
-      "text": "            Jordan Lee  &#128274; Encrypted Jordan Lee 4:19     Jordan Lee's screen  Fit to screen   Fit to width   Stop viewing   Mute   Camera off   Flip   Speaker   Share   Add people   Details   Hang up  "
+      "text": "            Jordan Lee  &#128274; Encrypted Jordan Lee 4:20     Jordan Lee's screen  Fit to screen   Fit to width   Stop viewing   Mute   Camera off   Flip   Speaker   Share   Add people   Details   Hang up  "
     },
     {
       "file": "android-15-video-sharing.png",
       "caption": "This phone shares its screen",
       "group": "Phone video calls",
-      "text": "          You are sharing your screen  Stop  &#128274; Encrypted Jordan Lee 4:19      Mute   Camera off   Flip   Speaker   Stop sharing   Add people   Details   Hang up  "
+      "text": "          You are sharing your screen  Stop  &#128274; Encrypted Jordan Lee 4:20      Mute   Camera off   Flip   Speaker   Stop sharing   Add people   Details   Hang up  "
     },
     {
       "file": "android-16-video-group.png",
       "caption": "A group call of four (test patterns)",
       "group": "Phone video calls",
-      "text": "       &#128274; Encrypted Group \u00b7 4 4:19 With 4 people your camera goes out 3 times (about 3.6 Mbit/s up). Turn the camera off if the call stutters.    You    Jordan Lee   Pin     Sam Patel \u00b7 muted   Pin     Taylor Brooks \u00b7 guest   Pin    Mute   Camera off   Speaker   Share   Raise hand   People   Chat   Details   Leave  "
+      "text": "       &#128274; Encrypted Group \u00b7 4 4:20 With 4 people your camera goes out 3 times (about 3.6 Mbit/s up). Turn the camera off if the call stutters.    You    Jordan Lee   Pin     Sam Patel \u00b7 muted   Pin     Taylor Brooks \u00b7 guest   Pin    Mute   Camera off   Speaker   Share   Raise hand   People   Chat   Details   Leave  "
     },
     {
       "file": "android-17-video-waiting.png",
@@ -118,7 +118,7 @@
       "file": "android-20-dark-pair-bluetooth.png",
       "caption": "Dark theme: Pairing by Bluetooth, with the computer listed",
       "group": "Dark theme",
-      "text": "         Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  Edit contacts   "
+      "text": "         Connect this phone to your computer to read and answer texts, notifications and calls there.  Pair with your computer On the computer, open Tether Link, choose Wi-Fi or Bluetooth, and follow the steps until it shows a code. Then scan it here.  Scan code  By Bluetooth Only if you choose Bluetooth on the computer. \u2713  Nearby devices allowed \u2713  Bluetooth is on \u2713  Paired with a computer by Bluetooth  Open Bluetooth settings  Then scan the code above, or tap your computer while it shows its code:  Demo Laptop  By address   Address shown on the computer   Pair with a 6-digit code   Setup Everything is allowed.  Texts and contacts Read and send texts, and show names \u2713  Allowed  Change  "
     },
     {
       "file": "android-21-dark-pair-code.png",
@@ -142,37 +142,37 @@
       "file": "android-24-chats.png",
       "caption": "Chats: every texting chat on the phone",
       "group": "Phone app: Chats",
-      "text": "            Search chats  All   Unread     CN Casey Nguyen 7:52 PM Rematch on Sunday, want to come watch?  1   AR Alex Rivera 7:47 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:18 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:03 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:08 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much! Chats              Chats      Calls      Contacts      Video      Notifications    "
+      "text": "            Search chats  All   Unread     CN Casey Nguyen 8:18 PM Rematch on Sunday, want to come watch?  1   AR Alex Rivera 8:13 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:44 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:29 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:34 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much! Chats              Chats      Calls      Contacts      Video      Notifications    "
     },
     {
       "file": "android-25-chat.png",
       "caption": "A chat, with a link",
       "group": "Phone app: Chats",
-      "text": "         Also, can you bring the charger I left at your place? 7:47 PM \u00b7 SMS  Perfect. Here's the new menu: https://example.com/menu 7:46 PM \u00b7 SMS  Yes! 12:30 at the usual place? 6:28 PM \u00b7 SMS Today  Are we still on for lunch tomorrow? 6:23 PM \u00b7 SMS     AR Alex Rivera +1 (801) 555-0142            Message    Send as SMS \u00b7 Carrier rates may apply. "
+      "text": "         Also, can you bring the charger I left at your place? 8:13 PM \u00b7 SMS  Perfect. Here's the new menu: https://example.com/menu 8:12 PM \u00b7 SMS  Yes! 12:30 at the usual place? 6:54 PM \u00b7 SMS Today  Are we still on for lunch tomorrow? 6:49 PM \u00b7 SMS     AR Alex Rivera +1 (801) 555-0142            Message    Send as SMS \u00b7 Carrier rates may apply. "
     },
     {
       "file": "android-26-chat-picture.png",
       "caption": "A chat with a picture, and a reply handed to Google Messages",
       "group": "Phone app: Chats",
-      "text": "         Heading out now, see you soon Handed to Google Messages. It shows here once it is in the chat.  Remove   Wow, save some of that for me next time! 4:08 PM \u00b7 SMS   3:59 PM \u00b7 MMS Today  Made it to the trailhead. The view is unreal. 3:58 PM \u00b7 SMS     JL Jordan Lee +1 (801) 555-0117            Message    Send as SMS \u00b7 Carrier rates may apply. "
+      "text": "         Heading out now, see you soon Handed to Google Messages. It shows here once it is in the chat.  Remove   Wow, save some of that for me next time! 4:34 PM \u00b7 SMS   4:25 PM \u00b7 MMS Today  Made it to the trailhead. The view is unreal. 4:24 PM \u00b7 SMS     JL Jordan Lee +1 (801) 555-0117            Message    Send as SMS \u00b7 Carrier rates may apply. "
     },
     {
       "file": "android-27-chat-group.png",
       "caption": "A group chat",
       "group": "Phone app: Chats",
-      "text": "         MC  Morgan Chen 5 works. I'll bring the board games. 7:19 PM \u00b7 MMS  I can drive. Leaving at 5? 3:24 PM \u00b7 MMS  TB  Taylor Brooks I'll bring breakfast for everyone. 3:19 PM \u00b7 MMS Today  SP  Sam Patel Cabin is booked for Friday and Saturday! 2:59 PM \u00b7 MMS     Weekend Trip 3 people         Message    Send as group MMS \u00b7 Carrier rates may apply. "
+      "text": "         MC  Morgan Chen 5 works. I'll bring the board games. 7:44 PM \u00b7 MMS  I can drive. Leaving at 5? 3:49 PM \u00b7 MMS  TB  Taylor Brooks I'll bring breakfast for everyone. 3:44 PM \u00b7 MMS Today  SP  Sam Patel Cabin is booked for Friday and Saturday! 3:24 PM \u00b7 MMS     Weekend Trip 3 people         Message    Send as group MMS \u00b7 Carrier rates may apply. "
     },
     {
       "file": "android-28-chat-rcs.png",
       "caption": "An RCS chat answered through Google Messages' notification",
       "group": "Phone app: Chats",
-      "text": "         Rematch on Sunday, want to come watch? 7:53 PM \u00b7 RCS  Only the last quarter, what a finish! 7:31 PM \u00b7 RCS Today  Did you see the game last night? 7:29 PM \u00b7 RCS     CN Casey Nguyen +1 (801) 555-0174            Message    Reply via Messages "
+      "text": "         Rematch on Sunday, want to come watch? 8:19 PM \u00b7 RCS  Only the last quarter, what a finish! 7:57 PM \u00b7 RCS Today  Did you see the game last night? 7:55 PM \u00b7 RCS     CN Casey Nguyen +1 (801) 555-0174            Message    Reply via Messages "
     },
     {
       "file": "android-29-chats-select.png",
       "caption": "Two chats selected",
       "group": "Phone app: Chats",
-      "text": "            Search chats  All   Unread     Casey Nguyen 7:53 PM Rematch on Sunday, want to come watch?  1   Alex Rivera 7:48 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:19 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:04 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:09 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much!    2 selected  Select all             Chats      Calls      Contacts      Video      Notifications    "
+      "text": "            Search chats  All   Unread     Casey Nguyen 8:19 PM Rematch on Sunday, want to come watch?  1   Alex Rivera 8:14 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:45 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:30 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:35 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much!    2 selected  Select all             Chats      Calls      Contacts      Video      Notifications    "
     },
     {
       "file": "android-30-chat-new.png",
@@ -184,13 +184,61 @@
       "file": "android-31-dark-chats.png",
       "caption": "Dark theme: Chats",
       "group": "Dark theme",
-      "text": "            Search chats  All   Unread     CN Casey Nguyen 7:53 PM Rematch on Sunday, want to come watch?  1   AR Alex Rivera 7:48 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:19 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:04 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:09 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much! Chats              Chats      Calls      Contacts      Video      Notifications    "
+      "text": "            Search chats  All   Unread     CN Casey Nguyen 8:19 PM Rematch on Sunday, want to come watch?  1   AR Alex Rivera 8:14 PM Also, can you bring the charger I left at your place?  2   Weekend Trip 7:45 PM 5 works. I'll bring the board games.  3   (801) 555-0100 7:30 PM Your Demo Bank verification code is 000000. It expires in 10 minutes.   JL Jordan Lee 4:35 PM Wow, save some of that for me next time!   RG Riley Garcia Dec 2 Let me know what you think of the ending.   TB Taylor Brooks Nov 30 Thank you so much! Chats              Chats      Calls      Contacts      Video      Notifications    "
     },
     {
       "file": "android-32-dark-chat.png",
       "caption": "Dark theme: a chat",
       "group": "Dark theme",
-      "text": "         Also, can you bring the charger I left at your place? 7:48 PM \u00b7 SMS  Perfect. Here's the new menu: https://example.com/menu 7:47 PM \u00b7 SMS  Yes! 12:30 at the usual place? 6:29 PM \u00b7 SMS Today  Are we still on for lunch tomorrow? 6:24 PM \u00b7 SMS     AR Alex Rivera +1 (801) 555-0142            Message    Send as SMS \u00b7 Carrier rates may apply. "
+      "text": "         Also, can you bring the charger I left at your place? 8:14 PM \u00b7 SMS  Perfect. Here's the new menu: https://example.com/menu 8:13 PM \u00b7 SMS  Yes! 12:30 at the usual place? 6:55 PM \u00b7 SMS Today  Are we still on for lunch tomorrow? 6:50 PM \u00b7 SMS     AR Alex Rivera +1 (801) 555-0142            Message    Send as SMS \u00b7 Carrier rates may apply. "
+    },
+    {
+      "file": "android-33-calls.png",
+      "caption": "Calls: the phone's call log",
+      "group": "Phone app: Calls and Contacts",
+      "text": "            Search name or number  Recent   Missed   Contacts   Today   MC Morgan Chen Missed 8:05 PM   AR Alex Rivera Outgoing \u00b7 5 min 6:15 PM   JL Jordan Lee Incoming \u00b7 21 min 4:05 PM Yesterday   AK Avery Kim Incoming \u00b7 1 min 8:25 PM   +1 (801) 555-0100 Declined 7:25 PM Tuesday, December 1   CN Casey Nguyen Outgoing \u00b7 47 s 8:05 PM Monday, November 30   RG Riley Garcia Missed Calls             Chats       Calls      Contacts      Video      Notifications    "
+    },
+    {
+      "file": "android-34-calls-dial.png",
+      "caption": "The dial pad, with the contact it matches",
+      "group": "Phone app: Calls and Contacts",
+      "text": "             (801) 555-0142 Alex Rivera   1   2 ABC   3 DEF   4 GHI   5 JKL   6 MNO   7 PQRS   8 TUV   9 WXYZ   *   0 +   #     Calls go out through this phone's Phone app. "
+    },
+    {
+      "file": "android-35-contacts.png",
+      "caption": "Contacts: favorites first, then A to Z",
+      "group": "Phone app: Calls and Contacts",
+      "text": "            Search 8 contacts  Favorites   AR Alex Rivera Rivera Design    JL Jordan Lee (801) 555-0117  A   AR Alex Rivera Rivera Design    AK Avery Kim Kim &amp; Co. C   CN Casey Nguyen (801) 555-0174 J   JL Jordan Lee (801) 555-0117  M   MC Morgan Chen (801) 555-0161 R Contacts                Chats      Calls       Contacts      Video      Notifications    "
+    },
+    {
+      "file": "android-36-contact.png",
+      "caption": "A contact: call, message, numbers and e-mail",
+      "group": "Phone app: Calls and Contacts",
+      "text": "                     AR Alex Rivera Rivera Design  Call   Message    (801) 555-0142 Mobile        alex@example.com Home Saved in: This phone only "
+    },
+    {
+      "file": "android-37-contact-edit.png",
+      "caption": "Editing a contact",
+      "group": "Phone app: Calls and Contacts",
+      "text": "          Edit contact  Save   Alex  First name  Rivera  Last name  Rivera Design  Company  Phone numbers (801) 555-0142    Mobile      Add phone number  E-mail alex@example.com    Home      Add e-mail address  Favorite    "
+    },
+    {
+      "file": "android-38-contacts-duplicates.png",
+      "caption": "Duplicates, merged as the phone's own Merge does",
+      "group": "Phone app: Calls and Contacts",
+      "text": "          Duplicates  Contacts with the same number, or the same full name. Merging shows them as one contact, as the phone's own Merge does; nothing is deleted.   SP Sam P. (801) 555-0123  SP Sam Patel (801) 555-0123  Merge 2  "
+    },
+    {
+      "file": "android-39-dark-calls.png",
+      "caption": "Dark theme: Calls",
+      "group": "Dark theme",
+      "text": "            Search name or number  Recent   Missed   Contacts   Today   MC Morgan Chen Missed 8:06 PM   AR Alex Rivera Outgoing \u00b7 5 min 6:16 PM   JL Jordan Lee Incoming \u00b7 21 min 4:06 PM Yesterday   AK Avery Kim Incoming \u00b7 1 min 8:26 PM   +1 (801) 555-0100 Declined 7:26 PM Tuesday, December 1   CN Casey Nguyen Outgoing \u00b7 47 s 8:06 PM Monday, November 30   RG Riley Garcia Missed Calls             Chats       Calls      Contacts      Video      Notifications    "
+    },
+    {
+      "file": "android-40-dark-contact.png",
+      "caption": "Dark theme: a contact",
+      "group": "Dark theme",
+      "text": "                     AR Alex Rivera Rivera Design  Call   Message    (801) 555-0142 Mobile        alex@example.com Home Saved in: This phone only "
     }
   ],
   "failed": []

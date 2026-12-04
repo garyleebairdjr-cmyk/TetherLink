@@ -110,7 +110,7 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [desktop-58-1280-notifications.png](desktop/desktop-58-1280-notifications.png) | 1280x800: notifications |
 | [desktop-59-1280-settings.png](desktop/desktop-59-1280-settings.png) | 1280x800: settings |
 
-## Android (32)
+## Android (40)
 
 
 ### Phone app
@@ -169,4 +169,22 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | --- | --- |
 | [android-31-dark-chats.png](android/android-31-dark-chats.png) | Dark theme: Chats |
 | [android-32-dark-chat.png](android/android-32-dark-chat.png) | Dark theme: a chat |
+
+### Phone app: Calls and Contacts
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-33-calls.png](android/android-33-calls.png) | Calls: the phone's call log |
+| [android-34-calls-dial.png](android/android-34-calls-dial.png) | The dial pad, with the contact it matches |
+| [android-35-contacts.png](android/android-35-contacts.png) | Contacts: favorites first, then A to Z |
+| [android-36-contact.png](android/android-36-contact.png) | A contact: call, message, numbers and e-mail |
+| [android-37-contact-edit.png](android/android-37-contact-edit.png) | Editing a contact |
+| [android-38-contacts-duplicates.png](android/android-38-contacts-duplicates.png) | Duplicates, merged as the phone's own Merge does |
+
+### Dark theme
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-39-dark-calls.png](android/android-39-dark-calls.png) | Dark theme: Calls |
+| [android-40-dark-contact.png](android/android-40-dark-contact.png) | Dark theme: a contact |
 

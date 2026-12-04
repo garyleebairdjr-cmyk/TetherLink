@@ -89,6 +89,17 @@ $A shell cmd uimode night yes >/dev/null
 shot chats        "dark-chats"    "Dark theme: Chats" "Dark theme"
 shot chat         "dark-chat"     "Dark theme: a chat" "Dark theme"
 $A shell cmd uimode night no >/dev/null
+t='Phone app: Calls and Contacts'
+shot calls        "calls"         "Calls: the phone's call log" "$t"
+shot calls-dial   "calls-dial"    "The dial pad, with the contact it matches" "$t"
+shot contacts     "contacts"      "Contacts: favorites first, then A to Z" "$t"
+shot contact      "contact"       "A contact: call, message, numbers and e-mail" "$t"
+shot contact-edit "contact-edit"  "Editing a contact" "$t"
+shot contacts-duplicates "contacts-duplicates" "Duplicates, merged as the phone's own Merge does" "$t"
+$A shell cmd uimode night yes >/dev/null
+shot calls        "dark-calls"    "Dark theme: Calls" "Dark theme"
+shot contact      "dark-contact"  "Dark theme: a contact" "Dark theme"
+$A shell cmd uimode night no >/dev/null
 demo exit
 $A shell am force-stop link.tether.app
 

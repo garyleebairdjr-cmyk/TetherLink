@@ -508,3 +508,33 @@ Texts from test numbers with `adb emu sms send 5550123 "…"`, permissions grant
 | 5 | A picture message: it shows; tap opens it large; long-press saves it to Downloads | not run (you) |
 | 6 | Mark read: the Google Messages notification for that chat is cleared | not run (you) |
 | 7 | With the computer connected, texts sent from the computer still work (the shared send path) | not run (you) |
+
+## 13. The phone app's own Calls and Contacts (phone UI, Phase 2)
+
+### Automated
+- `UiTest`: contact search, the checks before saving, duplicates and list letters, with the
+  desktop's own cases from `lib.test.js`.
+
+### On the emulator (run, December 2026; not in `test.sh`)
+Fictional numbers only; the test contacts and picture were removed afterwards:
+- a missed call (`adb emu gsm call 5550111`, then `gsm cancel`) shows in Recent and Missed;
+  "Add to contacts" from it saves a contact that Android stores, and the call then shows its name;
+- favorite, edit (adding an e-mail), and delete change Android's contacts;
+- the dial pad places a call through the Phone app; the call log shows it as outgoing;
+- two contacts with the same full name are found as duplicates and merged into one;
+- a picture chosen in the photo picker is saved to the contact and shown;
+- Message on a contact opens a new chat to that person;
+- demo scenes `calls`, `calls-missed`, `calls-dial`, `contacts`, `contact`, `contact-edit`,
+  `contact-new`, `contacts-duplicates`, light and dark.
+
+### Self-test plan (you, on your phone)
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Calls lists your recent calls with names and pictures; Missed shows only missed ones | not run (you) |
+| 2 | Call back from Calls, and from the dial pad; the Phone app takes the call | not run (you) |
+| 3 | Contacts lists Google and phone contacts; the chips count them; search finds by number | not run (you) |
+| 4 | Edit a test contact you made: change, favorite, picture; Google Contacts on the web shows it | not run (you) |
+| 5 | Move a test contact from Google to the phone and back | not run (you) |
+| 6 | Find duplicates on your real list: check the groups make sense before merging any | not run (you) |
+| 7 | A video contact with the same name as a phone contact shows Video on its page | not run (you) |

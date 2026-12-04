@@ -35,10 +35,31 @@ for a "go".
 
 ## Status
 
-**Phase 1 built** (December 2026): tabs, Settings, Video tab, Chats. Run on the Android emulator
-with test texts and in every demo scene; not yet run on a real phone with real chats (that is the
-self-test in TESTING.md §12). Calls, Contacts and Notifications tabs say they come next.
+**Phase 1 built** (December 2026): tabs, Settings, Video tab, Chats.
+
+**Phase 2 built** (December 2026): Calls and Contacts.
+- Calls: the call log with Recent, Missed and Contacts, search, days; a tap shows Call, Message,
+  Video (for a Tether Link video contact with the same name), Open contact or Add to contacts,
+  Copy number; a dial pad (long-press 0 for +) that shows the contact a number belongs to.
+- Contacts: favorites, then A to Z; search by name, company, e-mail or number; All, Google, Phone
+  and Apps; a contact's page with call, message and video, numbers and e-mails, favorite, edit,
+  delete, add, change or remove a picture, copy or move between the phone and Google; new and edit
+  forms as on the computer (including "add this number to someone you already have"); find and
+  merge duplicates (shown as one, as the phone's own Merge does; nothing deleted).
+- The changes go through `ContactBook`, the code that already changes contacts for the computer.
+
+Both phases were run on the Android emulator (test texts, a test call, test contacts) and in every
+demo scene; not yet on a real phone with real data (the self-tests in TESTING.md §12 and §13).
+Notifications says it comes next.
+
+Not in Phase 2, and why:
+- In-call controls (mute, speaker, keypad, hold) are the Phone app's: a companion app cannot take
+  over an ordinary phone call's screen. Tether Link's own video and audio calls have their screen.
+- Export to vCard or CSV and Import pictures, which the computer has, are not on the phone (the
+  phone's own Contacts app exports); they can be added if wanted.
+- The Video button appears once the Video tab has loaded the video contacts in this session, and
+  matches by name only.
 
 Files: `Home.kt` (tabs), `SettingsScreen.kt` (the old main screen), `Chats.kt` and `ChatData.kt`
-(Chats), `DemoChats.kt`, `Widgets.kt` (avatars, dates), `Ico.kt`, `Theme.kt`;
-`protocol/Ui.kt` with `UiTest`.
+(Chats), `People.kt` and `PeopleData.kt` (Calls and Contacts), `DemoChats.kt`, `Widgets.kt`
+(avatars, dates), `Ico.kt`, `Theme.kt`; `protocol/Ui.kt` with `UiTest`.
