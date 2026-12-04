@@ -538,3 +538,32 @@ Fictional numbers only; the test contacts and picture were removed afterwards:
 | 5 | Move a test contact from Google to the phone and back | not run (you) |
 | 6 | Find duplicates on your real list: check the groups make sense before merging any | not run (you) |
 | 7 | A video contact with the same name as a phone contact shows Video on its page | not run (you) |
+
+## 14. The phone app's own Notifications (phone UI, Phase 3)
+
+### Automated
+- `NotifsTest`: kinds, sign-in codes, rules (most specific wins, keep), the sweeper, links, what
+  is learned and the suggestions, with the cases of `kinds.rs`, `patterns.rs` and `lib.test.js`.
+  The new case "Your code is 482913." is in `kinds.rs` too.
+
+### On the emulator (run, December 2026; not in `test.sh`)
+Test notifications posted with `adb shell cmd notification post`, and a test text:
+- they appear, sorted ("Your code is 482913." as Sign-in codes), with the kind filters;
+- Reply on a Google Messages notification sent the text; Android stored it as sent to 555-0177;
+- Dismiss clears it from the phone's shade; History shows "Dismissed in Tether Link";
+- a rule "Everything from Shell, right away" cleared the ones showing and each new one within a
+  few seconds, and still did after the app was restarted;
+- Open chat opened the matching chat; Open in Messages brought Google Messages forward;
+- History keeps a code's kind but not the code;
+- demo scenes `notifs`, `notifs-rule`, `notifs-rules`, `notifs-history`, light and dark.
+
+### Self-test plan (you, on your phone)
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Your real notifications are listed and sorted sensibly; note any kind that is wrong | not run (you) |
+| 2 | Reply to a WhatsApp or Messages notification from the tab | not run (you) |
+| 3 | Open in the app opens the right screen of that app | not run (you) |
+| 4 | A rule for a noisy app clears it while the computer is off | not run (you) |
+| 5 | After a few days, Suggestions offers something sensible (or nothing) | not run (you) |
+| 6 | History: turning it off deletes it; Clear deletes it | not run (you) |

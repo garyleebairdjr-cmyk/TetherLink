@@ -62,7 +62,9 @@
   notification; new groups go as group MMS; read and hidden marks are Tether Link's own (Mark as
   read also presses the chat's notification), so Google Messages keeps its own unread state;
   pictures can be viewed and saved, not sent. The Calls tab places calls through the Phone app,
-  which keeps the in-call screen. The Notifications tab is not built yet (docs/PHONE_UI.md).
+  which keeps the in-call screen. Auto-dismiss rules made on the phone and on the computer are
+  two separate lists; both apply. Replying to a notification works only while its app still
+  offers a reply.
 
 # Later (v2)
 - **Call audio on Windows and macOS** through Bluetooth hands-free. Windows needs a packaged app

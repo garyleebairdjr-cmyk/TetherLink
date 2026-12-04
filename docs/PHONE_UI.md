@@ -50,7 +50,24 @@ for a "go".
 
 Both phases were run on the Android emulator (test texts, a test call, test contacts) and in every
 demo scene; not yet on a real phone with real data (the self-tests in TESTING.md §12 and §13).
-Notifications says it comes next.
+
+**Phase 3 built** (December 2026): Notifications.
+- The phone's notifications sorted into the computer's kinds (`protocol/Notifs.kt` ports
+  `kinds.rs`, `patterns.rs` and the rules and links in `lib.js`, with their tests), with filters,
+  reply (the notification's own reply), the links the computer shows (open chat, call back,
+  text, Calls) plus **Open in the app** itself, dismiss, dismiss all.
+- **Auto-dismiss rules made on the phone**, kept on the phone and applied by the phone's
+  listener, so they work with the computer off. The computer's own rules still apply when it is
+  connected; the two sets are not merged or shown in each other's lists.
+- **Suggestions** from counts per app and kind (never words), as on the computer; on the phone,
+  Android says whether a notification was tapped, swiped away or withdrawn, so "opened on the
+  phone" counts as opened, which the computer cannot tell.
+- **History**: notifications that have gone, how they went, for 7 days and at most 300, in the
+  app's private files (not backed up); sign-in codes are kept without the code; a switch turns it
+  off and Clear deletes it.
+
+Phase 3 was run on the emulator with test notifications from the shell and a test text; not yet
+on a real phone (TESTING.md §14).
 
 Not in Phase 2, and why:
 - In-call controls (mute, speaker, keypad, hold) are the Phone app's: a companion app cannot take
@@ -61,5 +78,6 @@ Not in Phase 2, and why:
   matches by name only.
 
 Files: `Home.kt` (tabs), `SettingsScreen.kt` (the old main screen), `Chats.kt` and `ChatData.kt`
-(Chats), `People.kt` and `PeopleData.kt` (Calls and Contacts), `DemoChats.kt`, `Widgets.kt`
-(avatars, dates), `Ico.kt`, `Theme.kt`; `protocol/Ui.kt` with `UiTest`.
+(Chats), `People.kt` and `PeopleData.kt` (Calls and Contacts), `NotifsTab.kt` and `NotifCenter.kt`
+(Notifications), `DemoChats.kt`, `Widgets.kt`
+(avatars, dates), `Ico.kt`, `Theme.kt`; `protocol/Ui.kt` with `UiTest`, `protocol/Notifs.kt` with `NotifsTest`.

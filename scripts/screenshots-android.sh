@@ -100,6 +100,14 @@ $A shell cmd uimode night yes >/dev/null
 shot calls        "dark-calls"    "Dark theme: Calls" "Dark theme"
 shot contact      "dark-contact"  "Dark theme: a contact" "Dark theme"
 $A shell cmd uimode night no >/dev/null
+t='Phone app: Notifications'
+shot notifs         "notifs"         "Notifications: sorted by kind, with reply, open and dismiss" "$t"
+shot notifs-rule    "notifs-rule"    "Auto-dismiss notifications like this one" "$t"
+shot notifs-rules   "notifs-rules"   "Auto-dismiss rules, and what the history suggests" "$t"
+shot notifs-history "notifs-history" "A week's history, kept only on the phone" "$t"
+$A shell cmd uimode night yes >/dev/null
+shot notifs         "dark-notifs"    "Dark theme: Notifications" "Dark theme"
+$A shell cmd uimode night no >/dev/null
 demo exit
 $A shell am force-stop link.tether.app
 

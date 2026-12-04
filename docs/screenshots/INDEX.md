@@ -110,7 +110,7 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [desktop-58-1280-notifications.png](desktop/desktop-58-1280-notifications.png) | 1280x800: notifications |
 | [desktop-59-1280-settings.png](desktop/desktop-59-1280-settings.png) | 1280x800: settings |
 
-## Android (40)
+## Android (45)
 
 
 ### Phone app
@@ -187,4 +187,19 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | --- | --- |
 | [android-39-dark-calls.png](android/android-39-dark-calls.png) | Dark theme: Calls |
 | [android-40-dark-contact.png](android/android-40-dark-contact.png) | Dark theme: a contact |
+
+### Phone app: Notifications
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-41-notifs.png](android/android-41-notifs.png) | Notifications: sorted by kind, with reply, open and dismiss |
+| [android-42-notifs-rule.png](android/android-42-notifs-rule.png) | Auto-dismiss notifications like this one |
+| [android-43-notifs-rules.png](android/android-43-notifs-rules.png) | Auto-dismiss rules, and what the history suggests |
+| [android-44-notifs-history.png](android/android-44-notifs-history.png) | A week's history, kept only on the phone |
+
+### Dark theme
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-45-dark-notifs.png](android/android-45-dark-notifs.png) | Dark theme: Notifications |
 

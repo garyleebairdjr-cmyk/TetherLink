@@ -20,6 +20,22 @@
   on the phone's Picture quality screen. **Call details** on both.
 - Settings → Video calls and Video calls and the internet; a switch to turn off all pop-ups.
 
+### The phone app as a full app (beta)
+- Tabs as on the computer: **Chats, Calls, Contacts, Video, Notifications**; pairing,
+  permissions and call audio move to **Settings** (the gear). Tether Link stays a companion:
+  Google Messages and the Phone app remain the defaults.
+- **Chats**: the phone's texts with search, unread, pictures, links, group MMS, replies through
+  Google Messages' notification for RCS, new chats, mark read or unread, hide.
+- **Calls**: the call log with filters, call back, text, video, add to contacts, a dial pad.
+- **Contacts**: favorites and A to Z, details, add, edit, delete, pictures, copy or move between
+  the phone and Google, find and merge duplicates.
+- **Notifications**: sorted by kind, reply, open, dismiss, auto-dismiss rules kept on the phone
+  (they work without the computer), suggestions from how you handle each app, a week's history.
+
+### Fixes
+- A sign-in code at the end of a sentence ("Your code is 482913.") is now sorted as a sign-in
+  code on the computer too; before, the full stop hid it.
+
 ### Development
 - Two-copy loopback, measurement and 10-minute soak scripts (`scripts/video-*.sh`), a check that
   no media, session descriptions or addresses reach logs or disk, and `test.sh` lists what it
