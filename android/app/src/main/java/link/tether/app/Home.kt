@@ -23,6 +23,8 @@ private val ICONS = mapOf("chats" to "chat", "calls" to "phone", "contacts" to "
 @Composable
 fun Home(a: ComponentActivity) {
     val scene = Demo.scene ?: VideoDemo.scene
+    // A video demo scene sets up the Video tab's contacts and sheets before it is first drawn.
+    remember { if (scene?.startsWith("video-") == true) VideoDemo.start(a) }
     var tab by rememberSaveable { mutableStateOf(when {
         scene == null -> "chats"
         scene.startsWith("video-") -> "video"

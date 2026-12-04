@@ -35,4 +35,10 @@ for a "go".
 
 ## Status
 
-Phase 1 in progress.
+**Phase 1 built** (December 2026): tabs, Settings, Video tab, Chats. Run on the Android emulator
+with test texts and in every demo scene; not yet run on a real phone with real chats (that is the
+self-test in TESTING.md §12). Calls, Contacts and Notifications tabs say they come next.
+
+Files: `Home.kt` (tabs), `SettingsScreen.kt` (the old main screen), `Chats.kt` and `ChatData.kt`
+(Chats), `DemoChats.kt`, `Widgets.kt` (avatars, dates), `Ico.kt`, `Theme.kt`;
+`protocol/Ui.kt` with `UiTest`.

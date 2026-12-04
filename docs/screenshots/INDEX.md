@@ -110,7 +110,7 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [desktop-58-1280-notifications.png](desktop/desktop-58-1280-notifications.png) | 1280x800: notifications |
 | [desktop-59-1280-settings.png](desktop/desktop-59-1280-settings.png) | 1280x800: settings |
 
-## Android (23)
+## Android (32)
 
 
 ### Phone app
@@ -150,4 +150,23 @@ Made by `scripts/screenshots.sh` from demo mode. Every name, number, address and
 | [android-21-dark-pair-code.png](android/android-21-dark-pair-code.png) | Dark theme: Comparing the 6-digit code |
 | [android-22-dark-connected.png](android/android-22-dark-connected.png) | Dark theme: Connected, everything allowed |
 | [android-23-dark-connected-more.png](android/android-23-dark-connected-more.png) | Dark theme: Call audio, in-call controls and the computer |
+
+### Phone app: Chats
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-24-chats.png](android/android-24-chats.png) | Chats: every texting chat on the phone |
+| [android-25-chat.png](android/android-25-chat.png) | A chat, with a link |
+| [android-26-chat-picture.png](android/android-26-chat-picture.png) | A chat with a picture, and a reply handed to Google Messages |
+| [android-27-chat-group.png](android/android-27-chat-group.png) | A group chat |
+| [android-28-chat-rcs.png](android/android-28-chat-rcs.png) | An RCS chat answered through Google Messages' notification |
+| [android-29-chats-select.png](android/android-29-chats-select.png) | Two chats selected |
+| [android-30-chat-new.png](android/android-30-chat-new.png) | A new chat: recipients from contacts |
+
+### Dark theme
+
+| Screenshot | Shows |
+| --- | --- |
+| [android-31-dark-chats.png](android/android-31-dark-chats.png) | Dark theme: Chats |
+| [android-32-dark-chat.png](android/android-32-dark-chat.png) | Dark theme: a chat |
 

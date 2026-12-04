@@ -475,3 +475,36 @@ Synthetic pictures, tone and screens only. The measured numbers and what they me
 | 7 | Phone battery over 10 minutes: a video call, and a share to the computer | not run (you, on a real phone) |
 | 8 | Latency with a real camera and microphone (a clock filmed, a clap recorded) | not run (you) |
 
+
+## 12. The phone app's own Chats (phone UI, Phase 1)
+
+Plan and status: [PHONE_UI.md](PHONE_UI.md). The phone is a companion: Google Messages stays the
+default texting app.
+
+### Automated
+- `UiTest` (in `./gradlew :protocol:test`, so in `test.sh`): the phone's chat rules (links, send
+  choices, grouping by day and sender, phone formatting, recipient suggestions, colours) with the
+  desktop's own cases from `lib.test.js`.
+
+### On the emulator (run, December 2026; not in `test.sh`)
+Texts from test numbers with `adb emu sms send 5550123 "…"`, permissions granted with `pm grant`:
+- the chats appear in the list, live, with unread counts; a link is underlined and opens;
+- a reply is sent as SMS and Android stores it in the chat; a new chat to a new number (555-0188,
+  555-0199) is sent, stored, and opens;
+- opening a chat clears its unread count and a newer message brings it back (1, then 0 after
+  opening, then 1 again);
+- hiding a chat removes it; a new message brings it back showing only that message;
+- demo scenes (`--es demo chats|chat|chat-picture|chat-group|chat-rcs|chats-select|chat-new`) in
+  light and dark, in `scripts/screenshots-android.sh`.
+
+### Self-test plan (you, on your phone)
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Chats lists your real chats with names and pictures; search finds one by name and by text | not run (you) |
+| 2 | Send an SMS to yourself or a friend who agreed; it shows as sent, and in Google Messages too | not run (you) |
+| 3 | An RCS chat with a fresh notification: "Reply via Messages" sends it; after dismissing the notification the chat says so | not run (you) |
+| 4 | A group MMS chat: the sender's name shows on each message; "Send as group MMS" works | not run (you) |
+| 5 | A picture message: it shows; tap opens it large; long-press saves it to Downloads | not run (you) |
+| 6 | Mark read: the Google Messages notification for that chat is cleared | not run (you) |
+| 7 | With the computer connected, texts sent from the computer still work (the shared send path) | not run (you) |

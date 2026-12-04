@@ -74,6 +74,20 @@ for theme in light dark; do
     shot video-invite      "video-invite"      "Group call: an invite link and its QR code (fictional link)" "$v" 2
   fi
 done
+# The phone app's own tabs (docs/PHONE_UI.md), after the screens above so their numbers stay:
+# fictional chats from demo/fixture.json.
+t='Phone app: Chats'
+$A shell cmd uimode night no >/dev/null
+shot chats        "chats"         "Chats: every texting chat on the phone" "$t"
+shot chat         "chat"          "A chat, with a link" "$t"
+shot chat-picture "chat-picture"  "A chat with a picture, and a reply handed to Google Messages" "$t"
+shot chat-group   "chat-group"    "A group chat" "$t"
+shot chat-rcs     "chat-rcs"      "An RCS chat answered through Google Messages' notification" "$t"
+shot chats-select "chats-select"  "Two chats selected" "$t"
+shot chat-new     "chat-new"      "A new chat: recipients from contacts" "$t"
+$A shell cmd uimode night yes >/dev/null
+shot chats        "dark-chats"    "Dark theme: Chats" "Dark theme"
+shot chat         "dark-chat"     "Dark theme: a chat" "Dark theme"
 $A shell cmd uimode night no >/dev/null
 demo exit
 $A shell am force-stop link.tether.app
