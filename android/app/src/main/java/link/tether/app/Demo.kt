@@ -16,7 +16,8 @@ import java.util.concurrent.CompletableFuture
  *
  * Settings scenes: unpaired, unpaired-bt, code, connected, setup, unpair. Tab scenes: chats,
  * chats-unread, chats-select, chat, chat-picture, chat-group, chat-rcs, chat-new, calls, calls-missed,
- * calls-dial, contacts, contact, contact-edit, contact-new, contacts-duplicates (see [Home]).
+ * calls-dial, contacts, contact, contact-edit, contact-new, contacts-duplicates, notifs, notifs-rule,
+ * notifs-rules, notifs-history (see [Home]).
  */
 object Demo {
     @Volatile var scene: String? = null
@@ -44,6 +45,7 @@ object Demo {
         // Each scene starts from the fixture as it is: nothing read or hidden in an earlier scene.
         a.getSharedPreferences("chats-demo", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         PeopleData.forgetDemo()
+        NotifCenter.reset()
     }
 
     /** Scenes of the old main screen, which is now Settings. */

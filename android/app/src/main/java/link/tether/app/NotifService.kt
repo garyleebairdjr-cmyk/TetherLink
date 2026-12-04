@@ -10,6 +10,7 @@ import android.os.HandlerThread
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.serialization.json.*
+import link.tether.protocol.Notifs
 import link.tether.protocol.Routes
 import java.util.concurrent.ConcurrentHashMap
 
@@ -19,11 +20,23 @@ class NotifService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
-        handler.post { try { activeNotifications?.forEach { posted(it) } } catch (_: SecurityException) {} }
+        NotifCenter.start(this)
+        resend()
+        handler.postDelayed(sweep, 60_000)
     }
+    /** The phone's own auto-dismiss rules are checked every minute. */
+    private val sweep = object : Runnable { override fun run() { NotifCenter.sweep(); handler.postDelayed(this, 60_000) } }
+    fun resend() = handler.post { try { activeNotifications?.forEach { posted(it) } } catch (_: SecurityException) {} }
+    fun cancel(key: String) = handler.post { try { cancelNotification(key) } catch (_: SecurityException) {} }
+    fun cancelAll() = handler.post { try { cancelAllNotifications() } catch (_: SecurityException) {} }
+    fun later(f: () -> Unit) = handler.post(f)
     override fun onListenerDisconnected() { instance = null }
-    override fun onDestroy() { instance = null; thread.quitSafely() }
+    override fun onDestroy() { instance = null; handler.removeCallbacks(sweep); thread.quitSafely() }
     override fun onNotificationPosted(n: StatusBarNotification) { handler.post { posted(n) } }
+    override fun onNotificationRemoved(n: StatusBarNotification, ranking: RankingMap?, reason: Int) {
+        handler.post { NotifCenter.removed(n.key, reason) }
+        onNotificationRemoved(n)
+    }
     override fun onNotificationRemoved(n: StatusBarNotification) {
         handler.post {
             handler.removeCallbacksAndMessages(n.key)
@@ -59,6 +72,10 @@ class NotifService : NotificationListenerService() {
             }
         }
         item.json = j(null)
+        // The phone's own Notifications tab.
+        val note = { t: Long? -> Notifs.Note(s.key, s.packageName, item.app, title.take(200), text.take(4000), s.postTime, n.category ?: "", n.channelId ?: "",
+            number(e, newest), t, item.reply != null, item.open != null || packageManager.getLaunchIntentForPackage(s.packageName) != null) }
+        NotifCenter.posted(note(null))
         handler.removeCallbacksAndMessages(s.key)
         if (s.packageName !in MESSAGING) return LinkService.post { item.json!! }
         // Texts: find their conversation. The database row can appear after the notification.
@@ -70,6 +87,7 @@ class NotifService : NotificationListenerService() {
             val t = try { Routes.match(text, time, sender, m.recentIncoming(), m::nameOf) } catch (x: SecurityException) { null }
             if (t == null && i < WAITS.size) { handler.postAtTime({ attempt(i + 1) }, s.key, android.os.SystemClock.uptimeMillis() + WAITS[i]); return }
             item.json = j(t)
+            if (t != null) NotifCenter.posted(note(t))
             if (t != null && item.reply != null) routes[t] = Route(s.key, item.reply)
             LinkService.post { item.json!! }
             LinkService.post { routesJson() }

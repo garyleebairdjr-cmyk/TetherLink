@@ -28,6 +28,7 @@ fun Home(a: ComponentActivity) {
         scene.startsWith("video-") -> "video"
         scene.startsWith("calls") -> "calls"
         scene.startsWith("contact") -> "contacts"
+        scene.startsWith("notifs") -> "notifs"
         else -> "chats"
     }) }
     var settings by rememberSaveable { mutableStateOf(Demo.settings) }
@@ -52,6 +53,24 @@ fun Home(a: ComponentActivity) {
         if (same != null) thread = same.id else { textTo = listOf(Ui.Person(ChatData.nameOf(a, n) ?: "", n)); composing = true }
     }
     val addContact = { n: String -> draft = Draft(phones = listOf(CVal(n, "mobile"))) }
+    remember { NotifCenter.start(a) }
+    var notifRules by rememberSaveable { mutableStateOf(scene == "notifs-rules") }
+    var notifHistory by rememberSaveable { mutableStateOf(scene == "notifs-history") }
+    val notifLinks = { n: link.tether.protocol.Notifs.Note ->
+        link.tether.protocol.Notifs.links(n, model.threads.map { link.tether.protocol.Notifs.Chat(it.id, it.title, it.addresses, it.group) }) { name ->
+            people.book.list.firstOrNull { it.name.equals(name, true) }?.phones?.firstOrNull()?.value ?: ""
+        }
+    }
+    val follow = { l: link.tether.protocol.Notifs.Link, n: link.tether.protocol.Notifs.Note ->
+        if (l.to != "phone") NotifCenter.used(n.key)
+        when (l.to) {
+            "chat" -> { tab = "chats"; thread = l.thread }
+            "text" -> text(l.number!!)
+            "call" -> placeCall(a, l.number!!)
+            "calls" -> tab = "calls"
+            else -> if (!NotifCenter.open(a, n)) android.widget.Toast.makeText(a, "${n.app} has nothing to open for this one.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     // The video side runs while the app is open, as the old Video calls screen did.
     LaunchedEffect(tab) { if (tab == "video" && !VideoDemo.start(a) && !Demo.on) Video.start(a) }
 
@@ -59,6 +78,8 @@ fun Home(a: ComponentActivity) {
         BackHandler { settings = false }
         return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { SettingsScreen(a) { settings = false } }
     }
+    if (notifRules) return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { NotifRules { notifRules = false } }
+    if (notifHistory) return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { NotifHistory { notifHistory = false } }
     draft?.let { d -> return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         ContactForm(people, d, { draft = null }) { id -> draft = null; if (id != 0L) contact = id }
     } }
@@ -77,7 +98,7 @@ fun Home(a: ComponentActivity) {
         bottomBar = {
             NavigationBar {
                 TABS.forEach { (k, label) ->
-                    val badge = if (k == "chats") model.threads.count { it.unread > 0 } else 0
+                    val badge = when (k) { "chats" -> model.threads.count { it.unread > 0 }; "notifs" -> NotifCenter.live.size; else -> 0 }
                     NavigationBarItem(tab == k, { tab = k }, {
                         if (badge > 0) BadgedBox({ Badge { Text("$badge") } }) { Icon(Ico[ICONS[k]!!], null) } else Icon(Ico[ICONS[k]!!], null)
                     }, label = { Text(label, maxLines = 1) })
@@ -100,18 +121,8 @@ fun Home(a: ComponentActivity) {
                 }
                 "calls" -> CallsTab(a, people, openSettings, { contact = it }, addContact, text)
                 "contacts" -> ContactsTab(people, openSettings, { contact = it }, { draft = Draft(phones = listOf(CVal("", "mobile"))) }) { duplicates = true }
-                else -> Later("Notifications", openSettings, "The phone's notifications sorted by kind, with reply, open, dismiss and auto-dismiss rules.", null) {}
+                else -> NotifsTab(a, openSettings, notifLinks, follow, { notifRules = true }) { notifHistory = true }
             }
         }
-    }
-}
-
-/** A tab that is not built yet: said plainly, with where to go meanwhile. */
-@Composable
-private fun Later(title: String, settings: () -> Unit, what: String, go: String?, onGo: () -> Unit) = Column(Modifier.statusBarsPadding()) {
-    TabTop(title, settings)
-    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Not built yet. Coming next: $what")
-        if (go != null) OutlinedButton(onGo) { Text(go) }
     }
 }
