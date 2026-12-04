@@ -1,7 +1,5 @@
 package link.tether.app
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -28,6 +26,8 @@ fun Home(a: ComponentActivity) {
     var tab by rememberSaveable { mutableStateOf(when {
         scene == null -> "chats"
         scene.startsWith("video-") -> "video"
+        scene.startsWith("calls") -> "calls"
+        scene.startsWith("contact") -> "contacts"
         else -> "chats"
     }) }
     var settings by rememberSaveable { mutableStateOf(Demo.settings) }
@@ -36,6 +36,22 @@ fun Home(a: ComponentActivity) {
     var composing by rememberSaveable { mutableStateOf(scene == "chat-new") }
     var textTo by remember { mutableStateOf<List<Ui.Person>>(emptyList()) }
     WatchTexts(model)
+    val people = remember { PeopleModel(a) }
+    WatchPeople(people)
+    var contact by rememberSaveable { mutableStateOf(if (scene == "contact" || scene == "contact-edit") 1L else null) }
+    var draft by remember { mutableStateOf<Draft?>(null) }
+    var duplicates by rememberSaveable { mutableStateOf(scene == "contacts-duplicates") }
+    LaunchedEffect(people.loaded) {
+        if (scene == "contact-edit" && draft == null) people.byId(1)?.let { draft = PeopleData.draft(it) }
+        if (scene == "contact-new" && draft == null) draft = Draft(phones = listOf(CVal("(801) 555-0130", "mobile")))
+    }
+    // Message from Calls or Contacts: a chat with that number, or a new one.
+    val text = { n: String ->
+        val same = model.threads.firstOrNull { !it.group && it.addresses.size == 1 && Ui.numberKey(it.addresses[0]) == Ui.numberKey(n) }
+        tab = "chats"; contact = null
+        if (same != null) thread = same.id else { textTo = listOf(Ui.Person(ChatData.nameOf(a, n) ?: "", n)); composing = true }
+    }
+    val addContact = { n: String -> draft = Draft(phones = listOf(CVal(n, "mobile"))) }
     // The video side runs while the app is open, as the old Video calls screen did.
     LaunchedEffect(tab) { if (tab == "video" && !VideoDemo.start(a) && !Demo.on) Video.start(a) }
 
@@ -43,6 +59,13 @@ fun Home(a: ComponentActivity) {
         BackHandler { settings = false }
         return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { SettingsScreen(a) { settings = false } }
     }
+    draft?.let { d -> return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        ContactForm(people, d, { draft = null }) { id -> draft = null; if (id != 0L) contact = id }
+    } }
+    if (duplicates) return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { DuplicatesScreen(people) { duplicates = false } }
+    contact?.let { id -> people.byId(id) }?.let { x -> return Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        ContactScreen(a, people, x, { contact = null }, { draft = it }, text)
+    } }
     val open = thread?.let { id -> model.threads.firstOrNull { it.id == id } }
     if (tab == "chats" && open != null) return ChatScreen(a, model, open, { thread = null }, { placeCall(a, it) }) { n ->
         thread = null; textTo = listOf(Ui.Person(ChatData.nameOf(a, n) ?: "", n)); composing = true
@@ -75,10 +98,8 @@ fun Home(a: ComponentActivity) {
                         }
                     }
                 }
-                "calls" -> Later("Calls", openSettings, "Your call log, a dial pad, and calling back or texting from it.",
-                    "Open the Phone app") { a.startActivity(Intent(Intent.ACTION_DIAL)) }
-                "contacts" -> Later("Contacts", openSettings, "Searching, viewing, adding and editing the phone's contacts, with their pictures.",
-                    "Open the phone's contacts") { runCatching { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("content://contacts/people/"))) } }
+                "calls" -> CallsTab(a, people, openSettings, { contact = it }, addContact, text)
+                "contacts" -> ContactsTab(people, openSettings, { contact = it }, { draft = Draft(phones = listOf(CVal("", "mobile"))) }) { duplicates = true }
                 else -> Later("Notifications", openSettings, "The phone's notifications sorted by kind, with reply, open, dismiss and auto-dismiss rules.", null) {}
             }
         }

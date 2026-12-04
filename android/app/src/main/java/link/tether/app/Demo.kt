@@ -15,7 +15,8 @@ import java.util.concurrent.CompletableFuture
  *     adb shell am start -S -n link.tether.app/.MainActivity --es demo <scene>
  *
  * Settings scenes: unpaired, unpaired-bt, code, connected, setup, unpair. Tab scenes: chats,
- * chats-unread, chats-select, chat, chat-group, chat-rcs, chat-new (see [Home]).
+ * chats-unread, chats-select, chat, chat-picture, chat-group, chat-rcs, chat-new, calls, calls-missed,
+ * calls-dial, contacts, contact, contact-edit, contact-new, contacts-duplicates (see [Home]).
  */
 object Demo {
     @Volatile var scene: String? = null
@@ -42,6 +43,7 @@ object Demo {
         scene = s
         // Each scene starts from the fixture as it is: nothing read or hidden in an earlier scene.
         a.getSharedPreferences("chats-demo", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        PeopleData.forgetDemo()
     }
 
     /** Scenes of the old main screen, which is now Settings. */
